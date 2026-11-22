@@ -73,12 +73,20 @@ final class MenuBarDisplayScope {
     static func allowsMenuBar(at point: NSPoint, selection: MenuBarDisplaySelection) -> Bool {
         resolvedScreens(for: selection).contains { $0.frame.contains(point) }
     }
+    private static func compositorID(for window: NSWindow) -> CGWindowID? {
+        // A status button can be hosted in an AppKit window without a Quartz window ID.
+        guard let id = CGWindowID(exactly: window.windowNumber), id != kCGNullWindowID else { return nil }
+        return id
+    }
+    private static func windowInfo(for id: CGWindowID) -> [String: Any]? {
+        let records = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]]
+        return records?.first { $0[kCGWindowNumber as String] as? Int == Int(id) }
+    }
     static func buttonScreenRect(_ button: NSStatusBarButton, includeWindowFrame: Bool = false) -> NSRect? {
         guard let window = button.window else { return nil }
         // Confinement can leave AppKit's cached frame on the formerly active bar.
         // Anchor menus to this app's actual compositor window, using screen points.
-        let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(window.windowNumber)) as? [[String: Any]]
-        if let entry = info?.first(where: { $0[kCGWindowNumber as String] as? Int == window.windowNumber }),
+        if let id = compositorID(for: window), let entry = windowInfo(for: id),
            let dictionary = entry[kCGWindowBounds as String] as? NSDictionary,
            let bounds = CGRect(dictionaryRepresentation: dictionary), let primary = NSScreen.screens.first {
             if includeWindowFrame {
@@ -92,8 +100,8 @@ final class MenuBarDisplayScope {
     }
     static func isWindowOnScreen(_ button: NSStatusBarButton) -> Bool {
         guard let window = button.window else { return false }
-        let records = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(window.windowNumber)) as? [[String: Any]]
-        return records?.first(where: { $0[kCGWindowNumber as String] as? Int == window.windowNumber })?[kCGWindowIsOnscreen as String] as? Bool == true
+        guard let id = compositorID(for: window) else { return window.isVisible }
+        return windowInfo(for: id)?[kCGWindowIsOnscreen as String] as? Bool == true
     }
     private static func screenID(_ screen: NSScreen?) -> UInt32? {
         (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
