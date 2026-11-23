@@ -33,8 +33,11 @@ struct MenuBarSettingsView: View {
                             }.labelsHidden()
                         }.padding(.trailing, 10)
                     }
-                }
-                if preferences.displaySelection.mode == .single {
+                }.disabled(!MenuBarDisplayScope.isSupported)
+                if !MenuBarDisplayScope.isSupported {
+                    Text("当前 macOS 会在可用的系统菜单栏显示指标。已保留你的屏幕选择。")
+                        .font(.system(size: 11)).foregroundColor(.secondary)
+                } else if preferences.displaySelection.mode == .single {
                     if let id = preferences.displaySelection.displayID, !screens.contains(where: { $0.id == id }) {
                         Text("选定屏幕未连接，当前临时显示在主屏；重新接入后自动恢复。")
                             .font(.system(size: 11)).foregroundColor(.secondary)
@@ -83,7 +86,8 @@ struct MenuBarSettingsView: View {
                 }.background(InterfaceStyle.raised.opacity(0.48)).cornerRadius(9)
             }
             HStack {
-                Text("默认显示在状态图标区最左侧，自动避开刘海。").font(.system(size: 11)).foregroundColor(.secondary)
+                Text(MenuBarDisplayScope.isSupported ? "默认显示在状态图标区最左侧，自动避开刘海。" : "位置由系统排列，按住 ⌘ 可拖动整个指标区。")
+                    .font(.system(size: 11)).foregroundColor(.secondary)
                 Spacer()
                 Button("恢复可见位置") { restorePosition?() }.disabled(restorePosition == nil)
                     .help("重新放置整个指标区，保留开关和内部顺序")
@@ -93,10 +97,6 @@ struct MenuBarSettingsView: View {
                     Text("系统状态监控已暂停，顶部显示「—」。").font(.system(size: 11)).foregroundColor(.secondary)
                     Button("开启监控") { monitor.enabled = true }
                 }
-            }
-            if !MenuBarDisplayScope.isSupported && screens.count > 1 && preferences.displaySelection.mode == .single {
-                Text("当前 macOS 暂不支持限定屏幕，菜单栏入口已隐藏。可切换为所有屏幕，或从 Dock / 快捷键打开 iTools。")
-                    .font(.system(size: 11)).foregroundColor(.secondary)
             }
             Text("开启任意指标时隐藏主图标，全部关闭时显示工具箱图标。指标始终相邻，可直接拖动或按住 ⌘ 拖动调整内部顺序；开关和重启保留排序。显示范围和目标屏幕自动保存，热插拔不改变指标选择。网速两行左对齐，点击打开快捷面板，右键打开菜单。指标区宽度随开关变化，邻近应用图标只随原生布局平移，排列顺序保持不变。")
                 .font(.system(size: 11)).foregroundColor(.secondary)

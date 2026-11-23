@@ -42,6 +42,11 @@ final class MenuBarMonitor {
     private let preferences: MenuBarPreferences
     private let toolboxImage: NSImage?
     private var displayScope: MenuBarDisplayScope!
+    var usesSystemPlacement: Bool { !displayScope.confined }
+    func allowsMenuBarClick(at point: NSPoint) -> Bool {
+        let screens = usesSystemPlacement ? NSScreen.screens : MenuBarDisplayScope.resolvedScreens(for: preferences.displaySelection)
+        return screens.contains { $0.frame.contains(point) }
+    }
     private var interaction: MenuBarMetricsView!
     private var modeSubscription: AnyCancellable?
     private let pinnedDisplayID: String?
@@ -84,7 +89,7 @@ final class MenuBarMonitor {
     }
     func refreshDisplayConfiguration() {
         guard pinnedDisplayID == nil else { displayScope.refresh(); return }
-        let targets = preferences.displaySelection.mode == .all && MenuBarDisplayScope.isSupported ? Array(MenuBarDisplayScope.availableScreens.dropFirst()) : []
+        let targets = preferences.displaySelection.mode == .all && !usesSystemPlacement ? Array(MenuBarDisplayScope.availableScreens.dropFirst()) : []
         let wanted = Set(targets.map(\.id))
         for id in Array(replicas.keys) where !wanted.contains(id) {
             if let replica = replicas.removeValue(forKey: id) {
@@ -201,7 +206,14 @@ final class MenuBarMonitor {
         let deadline = Date().addingTimeInterval(6)
         while Date() < deadline { displayScope.refresh(); RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     }
-    func verifyCurrentDisplay() throws { try displayScope.verifyCurrentDisplay() }
+    func verifyCurrentDisplay() throws {
+        guard usesSystemPlacement else { try displayScope.verifyCurrentDisplay(); return }
+        guard statusItem.isVisible, let button = statusItem.button, MenuBarDisplayScope.isWindowOnScreen(button),
+              let rect = MenuBarDisplayScope.buttonScreenRect(button), !rect.isEmpty,
+              NSScreen.screens.contains(where: { $0.frame.contains(rect) && $0.frame.maxY - rect.maxY <= NSStatusBar.system.thickness }) else {
+            throw UserFacingError("Smoke: system-managed status item has no visible menu bar anchor")
+        }
+    }
     func verifyAndExport(snapshot: MonitorSnapshot, destination: URL) throws {
         checkingDisplayScope = true
         // Preserve the application's configured group after isolated native checks.
@@ -212,6 +224,12 @@ final class MenuBarMonitor {
         checkingDisplayScope = false
         let all = MenuBarMetric.allCases
         update(metrics: all, snapshot: snapshot, running: true)
+        if usesSystemPlacement {
+            try verifySystemPlacement(preferences: preferences)
+            try verifyInternalInteraction(snapshot: snapshot)
+            try MenuBarRenderingSmokeChecks.run(destination: destination)
+            return
+        }
         restoreDefaultPosition(); settlePlacement()
         try verifyCurrentDisplay()
         let identity = ObjectIdentifier(statusItem)

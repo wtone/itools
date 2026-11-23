@@ -126,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         catch { print("FAIL: \(error.localizedDescription)"); exit(7) }
                         remaining -= 1
                         if remaining == 0 {
-                            print("PASS: primary-only compositor placement and button anchor across 30 live refresh checks")
+                            print("PASS: menu bar placement and button anchor across 30 live refresh checks")
                             NSApp.terminate(nil)
                         } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: checkLiveRefresh) }
                     }
@@ -234,8 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func restoreMenuBarPosition() {
         guard !ProcessInfo.processInfo.arguments.contains("--smoke-test") else { return }
         quickPanelController?.close()
-        menuBarMonitor?.restoreDefaultPosition()
-        NoticeCenter.shared.success("iTools 已移到状态图标区靠左的可见位置")
+        guard let menuBarMonitor else { return }
+        menuBarMonitor.restoreDefaultPosition()
+        NoticeCenter.shared.success(menuBarMonitor.usesSystemPlacement ? "已请求系统重新排列并显示菜单栏指标" : "正在恢复菜单栏指标的位置")
     }
     private func setupStatusMenu() {
         let smoke = ProcessInfo.processInfo.arguments.contains("--smoke-test")
@@ -263,10 +264,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func handleStatusClick(_ sender: NSStatusBarButton, right: Bool) {
         // Reject stale native events from a display removed/rearranged during a click.
         if let event = NSApp.currentEvent, [.leftMouseUp, .rightMouseUp].contains(event.type),
-           !MenuBarDisplayScope.allowsMenuBar(at: NSEvent.mouseLocation, selection: model.menuBar.displaySelection) { return }
+           menuBarMonitor?.allowsMenuBarClick(at: NSEvent.mouseLocation) == false { return }
         if right {
             quickPanelController?.close()
-            if let rect = MenuBarDisplayScope.buttonScreenRect(sender) {
+            if menuBarMonitor?.usesSystemPlacement == true {
+                traditionalMenu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            } else if let rect = MenuBarDisplayScope.buttonScreenRect(sender) {
                 traditionalMenu.popUp(positioning: nil, at: NSPoint(x: rect.minX, y: rect.minY - 4), in: nil)
             } else {
                 traditionalMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 4), in: sender)

@@ -9,7 +9,7 @@ import IToolsCore
 /// public factory, AppKit observation, and native status-bar layout intact.
 final class MenuBarDisplayScope {
     private let item: NSStatusItem
-    private let confined: Bool
+    let confined: Bool
     private let preferences: MenuBarPreferences?
     private var preferenceSubscription: AnyCancellable?
     private let pinnedDisplayID: String?
@@ -69,9 +69,6 @@ final class MenuBarDisplayScope {
         let ids = selection.resolvedDisplayIDs(available: screens.compactMap(identifier), primary: screens.first.flatMap(identifier))
         let matched = screens.filter { screen in identifier(screen).map(ids.contains) == true }
         return matched.isEmpty ? Array(screens.prefix(1)) : matched
-    }
-    static func allowsMenuBar(at point: NSPoint, selection: MenuBarDisplaySelection) -> Bool {
-        resolvedScreens(for: selection).contains { $0.frame.contains(point) }
     }
     private static func compositorID(for window: NSWindow) -> CGWindowID? {
         // A status button can be hosted in an AppKit window without a Quartz window ID.
@@ -137,8 +134,10 @@ final class MenuBarDisplayScope {
 
     func refresh() {
         guard active, !validating else { return }
-        if pinnedDisplayID == nil, preferences?.displaySelection.mode == .all, !confined {
-            item.isVisible = !NSScreen.screens.isEmpty
+        if !confined {
+            // AppKit mirrors one ordinary status item across its available menu bars.
+            let visible = pinnedDisplayID == nil && !NSScreen.screens.isEmpty
+            if item.isVisible != visible { item.isVisible = visible }
             return
         }
         let selection = effectiveSelection
@@ -164,9 +163,7 @@ final class MenuBarDisplayScope {
 
     private func apply(screen: NSScreen?) {
         guard let screen = screen else { item.isVisible = false; return }
-        guard confined, let identifier = Self.identifier(screen) else {
-            // Fail closed on unsupported macOS versions: no invisible secondary slots.
-            // Single-screen machines can still use the ordinary public status item.
+        guard let identifier = Self.identifier(screen) else {
             item.isVisible = NSScreen.screens.count == 1
             return
         }
@@ -231,6 +228,14 @@ final class MenuBarDisplayScope {
     /// Preferred positions are native insertion points, not exact x coordinates.
     /// Let each relayout finish before measuring this item's compositor window.
     func restoreDefaultPosition(on screen: NSScreen) {
+        if !confined {
+            item.isVisible = false
+            if let name = item.autosaveName {
+                UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position " + name)
+            }
+            item.isVisible = true
+            return
+        }
         guard NSMenu.menuBarVisible() else { defaultPlacementPending = true; leftPlacement = nil; return }
         let high = max(0, Double((screen.auxiliaryTopRightArea ?? screen.frame).width) - 1)
         leftPlacement = LeftPlacement(high: high, candidate: high, screenID: Self.screenID(screen), length: item.length)

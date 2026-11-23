@@ -2,6 +2,30 @@ import AppKit
 import IToolsCore
 
 extension MenuBarMonitor {
+    func verifySystemPlacement(preferences: MenuBarPreferences) throws {
+        let saved = preferences.displaySelection
+        defer { preferences.setDisplaySelection(saved); refreshDisplayConfiguration() }
+        let selected = MenuBarDisplaySelection(displayID: MenuBarDisplayScope.availableScreens.last?.id)
+        for selection in [selected, .init(mode: .all), selected] {
+            preferences.setDisplaySelection(selection)
+            refreshDisplayConfiguration()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            try verifyCurrentDisplay()
+            for screen in NSScreen.screens {
+                let click = NSPoint(x: screen.frame.midX, y: screen.frame.maxY - 5)
+                guard allowsMenuBarClick(at: click) else { throw UserFacingError("Smoke: system menu bar rejects clicks on \(screen.localizedName)") }
+            }
+        }
+        statusItem.isVisible = false
+        restoreDefaultPosition()
+        guard statusItem.isVisible, preferences.displaySelection == selected else {
+            throw UserFacingError("Smoke: restore failed to show the system item or changed the saved display")
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        try verifyCurrentDisplay()
+        print("PASS: system menu bar visible for single/all selections, restore and click routing on \(NSScreen.screens.count) displays")
+    }
+
     /// Exercise production preference -> scope -> WindowServer, without changing
     /// system display settings or the user's persisted preferences.
     func verifyDisplayModes(preferences: MenuBarPreferences, destination: URL) throws {
