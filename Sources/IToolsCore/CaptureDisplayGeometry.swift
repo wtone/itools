@@ -1,7 +1,7 @@
 import Foundation
 
-/// AppKit uses global points with a bottom-left origin; recording uses display-local
-/// backing pixels, while window capture and scroll events use global top-left points.
+/// AppKit uses global points with a bottom-left origin. Selection uses display-local
+/// backing pixels, AVCapture uses local points and scroll events use global top-left points.
 public struct CaptureDisplayGeometry: Equatable {
     public let id: UInt32
     public let frame: CGRect

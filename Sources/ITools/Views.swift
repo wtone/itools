@@ -28,37 +28,33 @@ struct ToolButtonStyle: ButtonStyle {
             .onHover { hovering = $0 }
     }
 }
+struct ShortcutBadge: View {
+    let keys: String?
+    var body: some View {
+        if let keys = keys {
+            Text(keys)
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+        }
+    }
+}
 struct RootView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var notices = NoticeCenter.shared
     var body: some View {
         HStack(spacing: 0) {
-            MainSidebar(model: model)
+            MainSidebar(model: model, shortcuts: model.shortcuts)
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 7) {
                     Text(model.page.rawValue).font(.system(size: 22, weight: .semibold))
                     Text(model.page.subtitle).font(.system(size: 12)).foregroundColor(InterfaceStyle.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 30).padding(.top, 42).padding(.bottom, 18)
-                ScrollViewReader { proxy in
-                GlassScrollView(softIndicators: true) {
-                    Group {
-                        switch model.page {
-                        case .overview: OverviewView(model: model, monitor: model.monitor, clipboard: model.clipboard)
-                        case .capture:
-                            if model.captureEnabled { CapturePage(capture: model.capture, recorder: model.recorder) }
-                            else { DisabledView(title: "截图模块已关闭") }
-                        case .clipboard: ClipboardPage(service: model.clipboard, shortcuts: model.shortcuts, showPanel: { model.showClipboard?(false) })
-                        case .files:
-                            if model.filesEnabled { FilesPage(service: model.files, menuPreferences: model.finderMenu) }
-                            else { DisabledView(title: "访达模块已关闭") }
-                        case .monitor: MonitorPage(service: model.monitor, menuPreferences: model.menuBar, restoreMenuPosition: model.resetMenuBarPosition)
-                        case .utilities: UtilitiesPage(model: model, awake: model.awake)
-                        case .settings: SettingsPage(model: model, clipboard: model.clipboard, monitor: model.monitor)
-                        }
-                    }.padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 26).frame(maxWidth: .infinity, alignment: .leading).environment(\.workspaceSections, true)
-                }.onChange(of: model.utilityAnchor) { anchor in DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { proxy.scrollTo(anchor, anchor: .top) } }
-                    .onChange(of: model.page) { page in if page == .utilities { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { proxy.scrollTo(model.utilityAnchor, anchor: .top) } } }
+                ZStack(alignment: .topLeading) {
+                    workspace.id(model.page)
+                        .transition(.asymmetric(insertion: .offset(x: 8), removal: .identity))
                 }
                 Rectangle().fill(Color.white.opacity(0.12)).frame(height: 0.5)
                 HStack(spacing: 7) {
@@ -76,10 +72,67 @@ struct RootView: View {
                 Button("知道了", role: .cancel) { notices.error = nil }
             } message: { Text(notices.error ?? "") }
     }
+
+    @ViewBuilder private var workspace: some View {
+        if model.page == .settings {
+            SettingsPage(model: model, clipboard: model.clipboard, monitor: model.monitor, shortcuts: model.shortcuts)
+        } else {
+            ScrollViewReader { proxy in
+                GlassScrollView(softIndicators: true) {
+                    Group {
+                        switch model.page {
+                        case .overview: OverviewView(model: model, monitor: model.monitor, clipboard: model.clipboard)
+                        case .capture:
+                            if model.captureEnabled { CapturePage(capture: model.capture, recorder: model.recorder, shortcuts: model.shortcuts) }
+                            else { DisabledView(title: "截图模块已关闭") }
+                        case .clipboard: ClipboardPage(service: model.clipboard, shortcuts: model.shortcuts, showPanel: { model.showClipboard?(false) })
+                        case .files:
+                            if model.filesEnabled { FilesPage(service: model.files, menuPreferences: model.finderMenu) }
+                            else { DisabledView(title: "访达模块已关闭") }
+                        case .monitor: MonitorPage(service: model.monitor, menuPreferences: model.menuBar, restoreMenuPosition: model.resetMenuBarPosition)
+                        case .utilities: UtilitiesPage(model: model, awake: model.awake)
+                        case .settings: EmptyView()
+                        }
+                    }.padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 26).frame(maxWidth: .infinity, alignment: .leading).environment(\.workspaceSections, true)
+                }
+                .task(id: model.utilityAnchor) {
+                    guard model.page == .utilities, !model.utilityAnchor.isEmpty else { return }
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    if !Task.isCancelled { proxy.scrollTo(model.utilityAnchor, anchor: .top) }
+                }
+            }
+        }
+    }
+}
+
+struct HoverNavigation: ViewModifier {
+    let select: () -> Void
+    @State private var inside = false
+
+    func body(content: Content) -> some View {
+        content.onHover { inside = $0 }
+            .task(id: inside) {
+                guard inside else { return }
+                try? await Task.sleep(nanoseconds: 145_000_000)
+                guard !Task.isCancelled, NSEvent.pressedMouseButtons == 0,
+                      let window = NSApp.keyWindow, window.identifier == AppDelegate.mainWindowID,
+                      window.attachedSheet == nil, (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+                select()
+            }
+    }
 }
 private struct MainSidebar: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var shortcuts: ShortcutManager
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var highlight
+
+    private func select(_ page: ToolPage) {
+        guard model.page != page else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.17)) { model.page = page }
+    }
+
     var body: some View {
         VStack(spacing: 7) {
             HStack(spacing: 11) {
@@ -92,7 +145,7 @@ private struct MainSidebar: View {
                 Spacer()
             }.foregroundColor(.white).padding(.horizontal, 22).padding(.top, 42).padding(.bottom, 16)
             ForEach(ToolPage.allCases) { page in
-                Button { model.page = page } label: {
+                Button { select(page) } label: {
                     HStack(spacing: 12) {
                         InstrumentIcon(name: page.icon, color: InterfaceStyle.color(for: page), size: 32)
                         Text(page.rawValue).font(.system(size: 15, weight: model.page == page ? .semibold : .medium)).lineLimit(1)
@@ -100,15 +153,24 @@ private struct MainSidebar: View {
                     }.foregroundColor(.white)
                         .padding(.horizontal, 13).padding(.vertical, 10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(model.page == page ? Color.white.opacity(0.16) : .clear).cornerRadius(10)
+                        .background {
+                            if model.page == page {
+                                RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.16))
+                                    .matchedGeometryEffect(id: "selection", in: highlight)
+                            }
+                        }
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain).padding(.horizontal, 13).accessibilityLabel(page.rawValue)
+                }.buttonStyle(.plain)
+                    .modifier(HoverNavigation { select(page) })
+                    .padding(.horizontal, 13).accessibilityLabel(page.rawValue)
                     .accessibilityAddTraits(model.page == page ? [.isSelected] : [])
             }
             Spacer(minLength: 15)
             Button { model.showShortcutSettings?(nil) } label: {
-                Label("快捷键与操作指南", systemImage: "keyboard").font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.88)).frame(maxWidth: .infinity).padding(.vertical, 10)
+                HStack(spacing: 6) {
+                    Label("快捷键与操作指南", systemImage: "keyboard").font(.system(size: 11)).fixedSize()
+                    ShortcutBadge(keys: shortcuts.hint("app.guide"))
+                }.foregroundColor(.white.opacity(0.88)).frame(maxWidth: .infinity).padding(.vertical, 9)
                     .background(Color.white.opacity(0.08)).cornerRadius(9).contentShape(Rectangle())
             }.buttonStyle(.plain).padding(.horizontal, 17)
             Text("macOS 12+").font(.system(size: 10)).foregroundColor(.white.opacity(0.6))

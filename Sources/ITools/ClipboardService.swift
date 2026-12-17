@@ -3,26 +3,34 @@ import Combine
 import IToolsCore
 
 final class ClipboardService: ObservableObject {
+    struct QueuedClip: Identifiable {
+        let id = UUID()
+        let entry: ClipEntry
+    }
     @Published var entries: [ClipEntry] = []
     @Published var snippets: [Snippet] = []
+    @Published var showingSnippets = false
+    @Published var snippetDraft = Snippet(title: "", body: "")
     @Published var enabled: Bool = false { didSet { UserDefaults.standard.set(enabled, forKey: "clipboard.enabled"); configure() } }
     @Published var filter = ""
     @Published var group = "全部"
+    @Published var historyKind = "全部类型"
     @Published var maxCount = 300
     @Published var retentionDays = 30
     @Published var excludedApps = "com.agilebits.onepassword7,com.1password.1password,com.bitwarden.desktop,com.apple.keychainaccess"
     private var timer: Timer?
     private var changeCount = NSPasteboard.general.changeCount
     private let saveQueue = DispatchQueue(label: "itools.clipboard.storage", qos: .utility)
-    private var stack: [ClipEntry] = []
-    @Published var stackCount = 0
+    @Published private(set) var stack: [QueuedClip] = []
+    @Published private(set) var lastSent: QueuedClip?
+    private var progress: ClipboardQueueProgress?
+    var stackCount: Int { stack.count }
     var policy: HistoryPolicy { HistoryPolicy(maxCount: maxCount, retentionDays: retentionDays) }
     var groups: [String] { ["全部", "收藏"] + Array(Set(entries.map(\.group).filter { !$0.isEmpty })).sorted() }
-    var visible: [ClipEntry] {
-        entries.filter { entry in
-            (group == "全部" || (group == "收藏" && entry.pinned) || entry.group == group) &&
-            (filter.isEmpty || entry.text.localizedCaseInsensitiveContains(filter) || entry.source.localizedCaseInsensitiveContains(filter))
-        }
+    var visible: [ClipEntry] { history(query: filter, kind: historyKind, group: group) }
+    func history(query: String, kind: String, group: String) -> [ClipEntry] {
+        let type: ClipKind? = kind == "文字" ? .text : kind == "图片" ? .image : kind == "文件" ? .files : nil
+        return entries.filter { ClipboardPanelRules.matches($0, query: query, kind: type, group: group) }
     }
     init() {
         maxCount = UserDefaults.standard.object(forKey: "clipboard.maxCount") as? Int ?? 300
@@ -40,7 +48,7 @@ final class ClipboardService: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in self?.poll() }
         timer?.tolerance = 0.2
     }
-    func stop() { timer?.invalidate(); timer = nil }
+    func stop() { timer?.invalidate(); timer = nil; hideQueueProgress() }
     private func poll() {
         let pb = NSPasteboard.general
         guard changeCount != pb.changeCount else { return }
@@ -106,16 +114,52 @@ final class ClipboardService: ObservableObject {
     func delete(_ entry: ClipEntry) { entries.removeAll { $0.id == entry.id }; persist() }
     func clear() {
         guard Panels.confirm("清空所有剪贴板历史？", detail: "收藏也会删除。此操作无法撤销；不会删除原始文件。", action: "清空") else { return }
-        entries = []; stack = []; stackCount = 0; persist()
+        entries = []; stack = []; lastSent = nil; hideQueueProgress(); persist()
     }
-    func enqueue(_ entry: ClipEntry) { stack.append(entry); stackCount = stack.count; NoticeCenter.shared.success("已加入连续粘贴队列") }
-    func pasteNext() {
-        guard let entry = stack.first else { NoticeCenter.shared.success("连续粘贴队列为空"); return }
-        AppFocus.shared.paste(prepare: { self.copy(entry) }) { submitted in
-            guard submitted, self.stack.first?.id == entry.id else { return }
-            self.stack.removeFirst(); self.stackCount = self.stack.count
+    func enqueue(_ entry: ClipEntry) {
+        hideQueueProgress()
+        stack.append(QueuedClip(entry: entry))
+        NoticeCenter.shared.success("已加入连续粘贴队列")
+    }
+    func removeQueued(_ id: UUID) {
+        hideQueueProgress()
+        stack.removeAll { $0.id == id }
+    }
+    func moveEarlier(_ id: UUID) {
+        guard let index = stack.firstIndex(where: { $0.id == id }), index > 0 else { return }
+        hideQueueProgress()
+        stack.swapAt(index, index - 1)
+    }
+    func putBack() {
+        guard let item = lastSent else { return }
+        stack.insert(item, at: 0)
+        lastSent = nil
+        if progress?.isVisible == true { showQueueProgress() }
+    }
+    func dismissLastSent() { lastSent = nil; hideQueueProgress() }
+    func pasteNext(to target: NSRunningApplication? = nil) {
+        submitNext { item, finish in
+            AppFocus.shared.paste(to: target, prepare: {
+                self.stack.first?.id == item.id && self.copy(item.entry)
+            }, completion: finish)
         }
     }
+    func submitNext(using submit: (QueuedClip, @escaping (Bool) -> Void) -> Void) {
+        guard let item = stack.first else { NoticeCenter.shared.success("连续粘贴队列为空"); return }
+        submit(item) { [weak self] sent in
+            guard let self, sent, self.stack.first?.id == item.id else { return }
+            self.lastSent = self.stack.removeFirst()
+            self.showQueueProgress()
+        }
+    }
+    func showQueueProgress() {
+        guard !stack.isEmpty || lastSent != nil else { return }
+        if progress == nil { progress = ClipboardQueueProgress() }
+        progress?.present(next: stack.first?.entry, count: stack.count, canRestore: lastSent != nil) { [weak self] in
+            self?.putBack()
+        }
+    }
+    func hideQueueProgress() { progress?.dismiss() }
     func saveSettings() {
         UserDefaults.standard.set(maxCount, forKey: "clipboard.maxCount")
         UserDefaults.standard.set(retentionDays, forKey: "clipboard.retention")

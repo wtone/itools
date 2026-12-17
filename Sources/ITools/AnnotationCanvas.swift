@@ -34,7 +34,7 @@ struct Annotation: Identifiable, Equatable {
 final class AnnotationDocument: ObservableObject {
     @Published var image: NSImage?
     @Published var marks: [Annotation] = []
-    @Published var tool: MarkTool = .arrow { didSet { if tool != oldValue { commitTextEditing(); hoveredID = nil } } }
+    @Published var tool: MarkTool = .select { didSet { if tool != oldValue { commitTextEditing(); hoveredID = nil } } }
     @Published var color = Color.red
     @Published var lineWidth: Double = 5
     @Published var selectedID: UUID?
@@ -55,6 +55,28 @@ final class AnnotationDocument: ObservableObject {
         if let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             self.image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         } else { self.image = image }
+    }
+    func updateScrollingImage(_ image: NSImage, footerHeight: Int) {
+        let growth = image.size.height - (self.image?.size.height ?? image.size.height)
+        // AppKit measures from the bottom. New rows go above the fixed footer.
+        func shifted(_ marks: [Annotation]) -> [Annotation] {
+            guard growth != 0 else { return marks }
+            return marks.map { mark in
+                if footerHeight > 0, mark.bounds.maxY <= CGFloat(footerHeight) { return mark }
+                var moved = mark
+                moved.points = mark.points.map { CGPoint(x: $0.x, y: $0.y + growth) }
+                return moved
+            }
+        }
+        // Undo and redo edit annotations on the latest capture, never the capture itself.
+        func updated(_ state: State) -> State {
+            State(image: image, marks: shifted(state.marks), selectedID: state.selectedID, captureRegion: state.captureRegion)
+        }
+        undoStates = undoStates.map(updated)
+        redoStates = redoStates.map(updated)
+        transaction = transaction.map(updated)
+        marks = shifted(marks)
+        self.image = image
     }
     private var state: State { State(image: image, marks: marks, selectedID: selectedID, captureRegion: captureRegion) }
     private func restore(_ state: State) { image = state.image; marks = state.marks; selectedID = state.selectedID; captureRegion = state.captureRegion; hoveredID = nil; if let selected = selected { color = Color(selected.color); lineWidth = selected.width }; historyRevision += 1 }
@@ -144,6 +166,9 @@ final class AnnotationDocument: ObservableObject {
             path.appendRect(rect); path.setLineDash([8, 6], count: 2, phase: 0); NSColor.systemBlue.setStroke(); path.stroke()
         }
     }
+    func imageForRecognition() -> NSImage? {
+        marks.isEmpty ? image : render()
+    }
     func render() -> NSImage? {
         commitTextEditing()
         guard let image = image, image.size.width > 0, image.size.height > 0,
@@ -171,11 +196,18 @@ final class AnnotationDocument: ObservableObject {
 }
 struct AnnotationCanvas: NSViewRepresentable {
     @ObservedObject var document: AnnotationDocument
-    func makeNSView(context: Context) -> CanvasView { CanvasView(document: document) }
+    let imageText: CaptureTextOverlay
+    let pin: () -> Void
+    func makeNSView(context: Context) -> CanvasView {
+        let canvas = CanvasView(document: document, imageText: imageText)
+        canvas.onSpacePin = pin
+        return canvas
+    }
     func updateNSView(_ view: CanvasView, context: Context) { view.update(document: document) }
 }
 class CanvasView: NSView, NSTextViewDelegate {
     private(set) var document: AnnotationDocument
+    var onSpacePin: (() -> Void)?
     private var active: Annotation?
     private var dragStart: CGPoint?
     private var original: Annotation?
@@ -183,6 +215,8 @@ class CanvasView: NSView, NSTextViewDelegate {
     private var changed = false
     private var tracking: NSTrackingArea?
     private var subscription: AnyCancellable?
+    private var contentChanges: AnyCancellable?
+    let imageText: CaptureTextOverlay
     private var textEditor: InlineAnnotationTextView?
     private var editorID: UUID?
     private var textTop: CGFloat = 0
@@ -190,7 +224,23 @@ class CanvasView: NSView, NSTextViewDelegate {
     private var outsideClickMonitor: Any?
     private var focusObserver: NSObjectProtocol?
     var imageRectOverride: CGRect? { didSet { layoutTextEditor(); needsDisplay = true } }
-    init(document: AnnotationDocument) { self.document = document; super.init(frame: .zero); observeDocument() }
+    init(document: AnnotationDocument, imageText: CaptureTextOverlay? = nil) {
+        self.document = document
+        self.imageText = imageText ?? CaptureTextOverlay()
+        super.init(frame: .zero)
+        self.imageText.autoresizingMask = [.width, .height]
+        self.imageText.imageFrame = { [weak self] in self?.imageRect ?? .zero }
+        self.imageText.renderImage = { [weak self] in self?.document.imageForRecognition() }
+        self.imageText.canRecognize = { [weak self] in
+            self?.document.tool == .select && self?.document.editingTextID == nil
+        }
+        self.imageText.prepare = { [weak self] in
+            self?.commitInlineTextEditing()
+            if self?.document.tool != .select { self?.document.tool = .select }
+        }
+        addSubview(self.imageText)
+        observeDocument()
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override var acceptsFirstResponder: Bool { true }
     func update(document: AnnotationDocument) {
@@ -200,6 +250,14 @@ class CanvasView: NSView, NSTextViewDelegate {
         synchronizeTextEditor(); needsDisplay = true
     }
     private func observeDocument() {
+        imageText.invalidate()
+        contentChanges = Publishers.MergeMany([
+            document.$image.map { _ in () }.eraseToAnyPublisher(),
+            document.$marks.map { _ in () }.eraseToAnyPublisher(),
+            document.$tool.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            document.$editingTextID.map { _ in () }.eraseToAnyPublisher(),
+            document.$captureRegion.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+        ]).sink { [weak self] in self?.imageText.invalidate() }
         subscription = document.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
             self?.synchronizeTextEditor(); self?.needsDisplay = true
         }
@@ -225,7 +283,7 @@ class CanvasView: NSView, NSTextViewDelegate {
         }
         let hovered = nearHandle ?? document.marks.reversed().first { hit($0, at: p) }
         if document.hoveredID != hovered?.id { document.hoveredID = hovered?.id; needsDisplay = true }
-        (nearHandle != nil ? NSCursor.crosshair : hovered != nil ? .openHand : document.tool == .select ? .arrow : .crosshair).set()
+        (nearHandle != nil ? NSCursor.crosshair : hovered != nil ? .openHand : imageText.hitsText(event) ? .iBeam : document.tool == .select ? .arrow : .crosshair).set()
     }
     var imageRect: CGRect {
         if let rect = imageRectOverride { return rect }
@@ -250,12 +308,12 @@ class CanvasView: NSView, NSTextViewDelegate {
         transform.scaleX(by: rect.width/image.size.width, yBy: rect.height/image.size.height); transform.concat()
         if let active = active { AnnotationDocument.draw(active) }
         if textEditor == nil, let selected = highlighted {
-            NSColor.controlAccentColor.setStroke()
+            CaptureStyle.selection.setStroke()
             let path = NSBezierPath(rect: selected.bounds.insetBy(dx: -3/scale, dy: -3/scale)); path.lineWidth = 1/scale; path.setLineDash([4/scale, 3/scale], count: 2, phase: 0); path.stroke()
             for point in handles(selected) {
                 let rect = CGRect(x: point.x-4/scale, y: point.y-4/scale, width: 8/scale, height: 8/scale)
                 NSColor.white.setFill(); NSBezierPath(roundedRect: rect, xRadius: 1/scale, yRadius: 1/scale).fill()
-                NSColor.controlAccentColor.setStroke(); let handle = NSBezierPath(rect: rect); handle.lineWidth = 1/scale; handle.stroke()
+                CaptureStyle.selection.setStroke(); let handle = NSBezierPath(rect: rect); handle.lineWidth = 1/scale; handle.stroke()
             }
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -294,6 +352,11 @@ class CanvasView: NSView, NSTextViewDelegate {
         document.beginTextEditing(id: selected.id); synchronizeTextEditor()
     }
     override func mouseDown(with event: NSEvent) {
+        if document.tool == .select, !hitsAnnotation(with: event), imageText.begin(event) {
+            document.select(nil)
+            return
+        }
+        imageText.dismiss()
         window?.makeFirstResponder(self)
         guard let p = point(event) else { return }
         changed = false
@@ -329,6 +392,7 @@ class CanvasView: NSView, NSTextViewDelegate {
         active = Annotation(tool: document.tool, points: [p], color: NSColor(document.color), width: document.lineWidth)
     }
     override func mouseDragged(with event: NSEvent) {
+        if imageText.drag(event) { return }
         guard let p = point(event, clamp: true) else { return }
         if let original = original, let start = dragStart {
             var mark = original
@@ -353,6 +417,7 @@ class CanvasView: NSView, NSTextViewDelegate {
         needsDisplay = true
     }
     override func mouseUp(with event: NSEvent) {
+        if imageText.drag(event, finished: true) { return }
         if original != nil {
             document.endEditing(changed: changed); original = nil; dragStart = nil; handle = nil
             if let selected = document.selected { document.lineWidth = selected.width }
@@ -367,6 +432,11 @@ class CanvasView: NSView, NSTextViewDelegate {
         updateHover(event)
     }
     override func keyDown(with event: NSEvent) {
+        if event.isPlainSpace, let onSpacePin, document.editingTextID == nil,
+           window?.firstResponder === self || window?.firstResponder === imageText {
+            if !event.isARepeat, dragStart == nil, NSEvent.pressedMouseButtons == 0 { onSpacePin() }
+            return
+        }
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "z" {
             if event.modifierFlags.contains(.shift) { document.redo() } else { document.undo() }; needsDisplay = true; return
         }
@@ -402,7 +472,7 @@ class CanvasView: NSView, NSTextViewDelegate {
             editor.isHorizontallyResizable = false; editor.isVerticallyResizable = false
             editor.textContainer?.widthTracksTextView = false; editor.textContainer?.containerSize = NSSize(width: 100_000, height: 100_000)
             editor.drawsBackground = true; editor.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.92)
-            editor.wantsLayer = true; editor.layer?.borderWidth = 1; editor.layer?.borderColor = NSColor.controlAccentColor.cgColor; editor.layer?.cornerRadius = 3
+            editor.wantsLayer = true; editor.layer?.borderWidth = 1; editor.layer?.borderColor = CaptureStyle.selection.cgColor; editor.layer?.cornerRadius = 3
             editor.string = mark.text; editor.delegate = self
             editor.setAccessibilityLabel("图片中的标注文字")
             editor.onFinish = { [weak self] cancelled in self?.finishTextEditing(cancelled: cancelled) }

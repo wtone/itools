@@ -7,11 +7,14 @@ enum SmokeChecks {
     // Default checks use synthetic content and do not capture the desktop or touch the general pasteboard.
     // The optional fixture check captures the dedicated synthetic window for live verification.
     static func run(model: AppModel, destination: URL) throws {
+        if ProcessInfo.processInfo.arguments.contains("--scroll-fixture-check") { try ScrollingCaptureSmokeChecks.runLiveFixture(model: model) }
         try CaptureRegionSmokeChecks.run(destination: destination)
         try ScrollingCaptureSmokeChecks.run(destination: destination)
-        if ProcessInfo.processInfo.arguments.contains("--scroll-fixture-check") { try ScrollingCaptureSmokeChecks.runLiveFixture(model: model) }
         try AnnotationInteractionSmokeChecks.run(destination: destination)
         try RegionCaptureSmokeChecks.run(destination: destination)
+        try RecordingSmokeChecks.run(destination: destination)
+        try WindowLayoutSmokeChecks.run()
+        try ClipboardQueueSmokeChecks.run(model: model, destination: destination)
         let qrText = "https://example.com/测试?message=你好"
         let qr = try QRCodeRenderer.image(text: qrText)
         let barcode = VNDetectBarcodesRequest(); barcode.symbologies = [.qr]
@@ -57,6 +60,7 @@ enum SmokeChecks {
             .font: NSFont.systemFont(ofSize: 18), .foregroundColor: NSColor.gray])
         NSGraphicsContext.restoreGraphicsState()
         let image = NSImage(size: size); image.addRepresentation(rep)
+        try CaptureTextSmokeChecks.run(image: image)
         let retina = NSImage(cgImage: rep.cgImage!, size: NSSize(width: 320, height: 170))
         let stitched = try CaptureService.stitchedImage([retina, image])
         guard let stitchedCG = stitched.cgImage(forProposedRect: nil, context: nil, hints: nil),
@@ -88,6 +92,8 @@ enum SmokeChecks {
         let captureBoard = NSPasteboard.withUniqueName()
         defer { captureBoard.releaseGlobally() }
         let captureService = CaptureService()
+        var requestedEditor = false
+        captureService.onShow = { requestedEditor = true }
         guard captureService.acceptScreenshot(image, pasteboard: captureBoard),
               let copied = captureBoard.data(forType: .png), let copiedImage = NSImage(data: copied),
               AnnotationDocument(image: copiedImage).image?.size == size else { throw UserFacingError("Smoke: screenshot did not automatically copy PNG") }
@@ -96,11 +102,33 @@ enum SmokeChecks {
               let editedData = captureBoard.data(forType: .png), editedData != copied else { throw UserFacingError("Smoke: final copy did not include annotations") }
         print("PASS: screenshot automatically copies native PNG; final copy includes annotations on isolated pasteboard")
 
-        model.capture.recognizedText = "旧识别结果"
+        guard let main = NSApp.windows.first(where: { $0.identifier == AppDelegate.mainWindowID }) else {
+            throw UserFacingError("Smoke: iTools main window is missing")
+        }
+        let panel = CaptureRecognitionPanel.makePanel(text: "合成文字")
+        defer { panel.close() }
+        let adjustedFrame = panel.frame.offsetBy(dx: 12, dy: 10).insetBy(dx: -40, dy: -30)
+        panel.setFrame(adjustedFrame, display: true)
+        CaptureRecognitionPanel.setResult(CaptureTextResult(text: "合成文字", translate: true, pasteboard: captureBoard) {}, in: panel)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        guard panel.styleMask.contains(.resizable), panel.isMovable, panel.frame == adjustedFrame,
+              panel.contentView?.frame.size == adjustedFrame.size else {
+            throw UserFacingError("Smoke: text result cannot resize or loses its frame when switching to translation")
+        }
+        print("PASS: OCR and translation keep the moved and resized result panel")
+        let hidden = [main, panel]
+        let restored = RegionCaptureController.windowsToRestore(hidden, cancelled: false)
+        guard !requestedEditor, !panel.canBecomeMain, panel.styleMask.contains(.nonactivatingPanel),
+              restored.count == 1, restored.first === panel,
+              RegionCaptureController.windowsToRestore(hidden, cancelled: true) == hidden else {
+            throw UserFacingError("Smoke: completing a screenshot restores the main window or cancellation loses it")
+        }
+        captureService.recognizedText = "旧识别结果"
         let imported = destination.appendingPathComponent("stitch-import.png")
         try image.png!.write(to: imported)
-        model.capture.openImage(imported)
-        guard model.capture.recognizedText.isEmpty else { throw UserFacingError("Smoke: image replacement retained old OCR") }
+        captureService.openImage(imported)
+        guard requestedEditor, captureService.recognizedText.isEmpty else { throw UserFacingError("Smoke: opening an image lost the editor or retained old OCR") }
+        print("PASS: region completion restores only auxiliary panels; OCR has an independent panel; explicitly opening an image requests the editor")
         print("PASS: Retina stitch retains pixel resolution; image replacement clears OCR")
         let document = AnnotationDocument(image: image)
         document.marks = [.init(tool: .redact, points: [CGPoint(x: 20,y: 20), CGPoint(x: 310,y: 70)], color: .black, width: 4)]
@@ -191,7 +219,8 @@ enum SmokeChecks {
         }
         try exportEditorPreview(EditorView(capture: captureService, document: document).padding(16), name: "editable-editor-light", width: 800, height: 650, appearance: .aqua)
         try exportEditorPreview(EditorView(capture: captureService, document: document).padding(16), name: "editable-editor-dark", width: 620, height: 650, appearance: .darkAqua)
-        try exportEditorPreview(ScrollingCaptureHUD(controller: ScrollingCaptureController()), name: "scrolling-hud", width: 610, height: 132, appearance: .aqua)
+        try exportEditorPreview(ScrollingCaptureHUD(controller: ScrollingCaptureController()), name: "scrolling-hud",
+                                width: CaptureStyle.toolbarSize.width, height: CaptureStyle.toolbarSize.height, appearance: .aqua)
         testWindow.close()
         print("PASS: editable objects move/resize using canvas events; text edit, crop, deletion undo/redo preserve objects")
         if ProcessInfo.processInfo.arguments.contains("--capture-editor-check") { return }

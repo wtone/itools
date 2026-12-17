@@ -37,6 +37,22 @@ enum ShortcutSmokeChecks {
         var uses: [(UUID, Bool, Bool)] = []
         let clipboard = ClipboardPanelController(model: model) { entry, paste, plain in uses.append((entry.id, paste, plain)) }
         defer { clipboard.close() }
+        do {
+            let service = model.clipboard
+            let filters = (service.historyKind, service.group, service.filter)
+            defer { (service.historyKind, service.group, service.filter) = filters }
+            for (kind, group) in [("文字", "工作"), ("图片", "全部"), ("文件", "全部"), ("全部类型", "收藏")] {
+                service.historyKind = kind; service.group = group; service.filter = ""
+                clipboard.state.selectFilter(kind: kind, group: group)
+                let expected = service.entries.filter { entry in
+                    if group == "收藏" { return entry.pinned }
+                    if kind == "文字" { return entry.kind == .text && entry.group == "工作" }
+                    return entry.kind == (kind == "图片" ? .image : .files)
+                }
+                try require(service.visible.map(\.id) == expected.map(\.id) && clipboard.state.items.map(\.id) == expected.map(\.id),
+                            "main and floating clipboard disagree on \(kind) / \(group)")
+            }
+        }
         clipboard.toggle(); RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         try require(clipboard.isShown && clipboard.panel.isKeyWindow, "floating clipboard cannot receive keyboard input")
         try require(!clipboard.state.searchFocused && !(clipboard.panel.firstResponder is NSTextView), "opening clipboard stole number shortcuts for search")
@@ -144,16 +160,66 @@ enum ShortcutSmokeChecks {
             completion(error)
         }
         func require(_ condition: Bool, _ message: String) throws { if !condition { throw UserFacingError("Smoke: " + message) } }
-        func event(_ key: UInt16, _ text: String = "", _ modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        func event(_ key: UInt16, _ text: String = "", _ modifiers: NSEvent.ModifierFlags = [], repeating: Bool = false) -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: controller.panel.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
-                isARepeat: false, keyCode: key)!
+                isARepeat: repeating, keyCode: key)!
         }
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func checkImagePin(_ layout: ClipboardLayout) {
+            model.clipboardPanel.layout = layout
+            controller.toggle()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                do {
+                    guard let view = controller.panel.contentView,
+                          let marker = descendants(view).compactMap({ $0 as? ClipboardImageTarget.Marker }).first,
+                          !marker.visibleArea.isEmpty, marker.id != controller.state.selectedID else {
+                        throw UserFacingError("Smoke: missing unselected clipboard image")
+                    }
+                    let rect = marker.convert(marker.visibleArea, to: nil)
+                    let point = CGPoint(x: rect.midX, y: rect.midY)
+                    let before = model.capture.document, total = model.capture.pins.count, count = used.count
+                    let space = event(49, " ")
+                    try require(controller.panel.isKeyWindow && controller.isShown, "clipboard lost focus before Space")
+                    try require(controller.handle(space, mouseLocation: .zero) != nil, "Space outside the image was intercepted")
+                    try require(controller.handle(event(49, " ", .shift), mouseLocation: point) != nil, "modified Space was intercepted")
+                    try require(controller.handle(event(49, " ", repeating: true), mouseLocation: point) == nil &&
+                                model.capture.pins.count == total && controller.isShown, "repeating Space should not create a pin")
+                    let selected = controller.state.selectedID
+                    try require(controller.handle(space, mouseLocation: point) == nil &&
+                                model.capture.pins.count == total + 1, "Space missed the hovered image")
+                    let pin = model.capture.pins.last!
+                    let transitioned = pin.isPresenting || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        defer { pin.close() }
+                        do {
+                            try require(transitioned && !pin.isPresenting, "pin transition did not start or finish")
+                            try require(pin.isVisible && pin.image.size.width > 600 && model.capture.document === before &&
+                                        used.count == count && !model.clipboard.entries[1].pinned, "pin used preview pixels or changed other content")
+                            try require(controller.isShown && controller.panel.isVisible && controller.panel.isKeyWindow &&
+                                        controller.state.selectedID == selected, "Space dismissed the clipboard or changed selection")
+                            try require(controller.handle(event(125)) == nil && controller.state.selectedID == marker.id,
+                                        "clipboard navigation stopped after Space")
+                            try require(controller.handle(event(53)) == nil && !controller.isShown && pin.isVisible,
+                                        "Escape should dismiss only the clipboard after Space")
+                            print("PASS: \(layout) Space pins the hovered original image and keeps the clipboard ready for arrows and Escape")
+                            if layout == .vertical {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { checkImagePin(.horizontal) }
+                            } else { finish() }
+                        } catch { finish(error) }
+                    }
+                } catch { finish(error) }
+            }
+        }
         func check(_ index: Int) {
             guard index < 3 else {
                 print("PASS: vertical/horizontal/snippets open in record mode; immediate digit copies correct record; Command-F focuses actual search editor; search numbers and IME protected; Down/Esc restore digit selection; glass backdrop and pale native scroller")
-                finish(); return
+                let image = NSImage(size: NSSize(width: 720, height: 240))
+                image.lockFocus(); NSColor.systemBlue.setFill(); CGRect(origin: .zero, size: image.size).fill(); image.unlockFocus()
+                guard let data = image.png else { finish(UserFacingError("Smoke: image fixture unavailable")); return }
+                model.clipboard.entries[1] = ClipEntry(kind: .image, text: "图片", source: "iTools",
+                                                       payload: [.init(type: NSPasteboard.PasteboardType.png.rawValue, data: data)])
+                checkImagePin(.vertical); return
             }
             model.clipboardPanel.layout = index == 0 ? .vertical : .horizontal
             controller.toggle(snippets: index == 2)
@@ -164,6 +230,15 @@ enum ShortcutSmokeChecks {
                     let previousCount = used.count, firstID = controller.state.items.first?.id
                     try require(controller.handle(event(18, "1")) == nil && used.count == previousCount + 1 && used.last == firstID && !pasteRequested && controller.state.query.isEmpty,
                                 "digit on opening did not copy the corresponding record")
+                    if index < 2 {
+                        let card = controller.state.items[1]
+                        controller.clickRecord(card, paste: false)
+                        try require(controller.isShown && used.last == card.id && !pasteRequested &&
+                                    controller.state.selectedID == card.id && controller.state.scrollTargetID == nil,
+                                    "click should select and copy without scrolling")
+                        _ = controller.handle(event(123))
+                        try require(controller.state.scrollTargetID == firstID, "arrow did not resume scrolling from clicked card")
+                    }
                     if let view = controller.panel.contentView {
                         let all = descendants(view)
                         try require(all.compactMap { $0 as? NSVisualEffectView }.contains { $0.material == .hudWindow && $0.blendingMode == .behindWindow }, "clipboard does not use behind-window glass")
@@ -183,7 +258,8 @@ enum ShortcutSmokeChecks {
                                 throw UserFacingError("Smoke: Command-F did not focus the actual search editor")
                             }
                             let count = used.count
-                            try require(controller.handle(event(21, "4")) != nil, "search consumed a bare number as a shortcut")
+                            try require(controller.handle(event(21, "4")) != nil && controller.handle(event(49, " ")) != nil,
+                                        "search consumed a bare number or Space as a shortcut")
                             editor.keyDown(with: event(21, "4")); editor.keyDown(with: event(19, "2"))
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                                 do {

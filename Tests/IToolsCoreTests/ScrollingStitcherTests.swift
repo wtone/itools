@@ -77,8 +77,12 @@ final class ScrollingStitcherTests: XCTestCase {
     func testFixedHeaderFooterAndScrollbar() {
         let stitcher = ScrollingStitcher()
         XCTAssertEqual(stitcher.append(frame(offset: 0, header: 24, footer: 12, edges: true)), .added(200))
+        XCTAssertEqual(stitcher.footerHeight, 0)
         XCTAssertEqual(stitcher.append(frame(offset: 65, header: 24, footer: 12, edges: true)), .added(65))
         XCTAssertEqual(stitcher.height, 265)
+        XCTAssertEqual(stitcher.footerHeight, 12)
+        XCTAssertEqual(stitcher.append(frame(offset: 65, header: 24, footer: 12, edges: true)), .unchanged)
+        XCTAssertEqual(stitcher.footerHeight, 12)
         // Header and footer appear once; suffix is the current footer.
         XCTAssertEqual(Array(stitcher.output!.rgba.prefix(24*96*4)), Array(frame(offset: 0, header: 24, footer: 12, edges: true).rgba.prefix(24*96*4)))
         XCTAssertEqual(Array(stitcher.output!.rgba.suffix(12*96*4)), Array(frame(offset: 65, header: 24, footer: 12, edges: true).rgba.suffix(12*96*4)))

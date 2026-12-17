@@ -57,6 +57,7 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
         installEventMonitors()
     }
     func close() {
+        model.windows.cancelPreview()
         if let localEvents = localEvents { NSEvent.removeMonitor(localEvents) }; localEvents = nil
         if let outsideEvents = outsideEvents { NSEvent.removeMonitor(outsideEvents) }; outsideEvents = nil
         presentation = nil; panel.orderOut(nil)
@@ -91,12 +92,12 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
     private func navigate(_ page: ToolPage) { close(); model.navigate(page) }
     private func view(includesBackground: Bool = true) -> QuickPanelView {
         QuickPanelView(model: model, monitor: model.monitor, preferences: model.quickPanel, system: model.quickSystem,
-                       awake: model.awake, recorder: model.recorder, clipboard: model.clipboard,
+                       awake: model.awake, recorder: model.recorder, clipboard: model.clipboard, shortcuts: model.shortcuts,
                        run: { [weak self] in self?.perform($0) },
                        openSystem: { [weak self] shortcut in self?.afterClosing { self?.model.quickSystem.open(shortcut) } },
                        navigate: { [weak self] in self?.navigate($0) }, close: { [weak self] in self?.close() },
                        quit: { [weak self] in self?.close(); NSApp.terminate(nil) },
-                       stopRecording: { [weak self] in self?.afterClosing { self?.model.recorder.stop() } },
+                       stopRecording: { [weak self] in self?.close(); self?.model.recorder.stop() },
                        includesBackground: includesBackground)
     }
     func perform(_ action: QuickAction) {
@@ -108,6 +109,8 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
         }
         if action == .desktopCover { model.quickSystem.toggleDesktopCover(); return }
         if action == .screenshot && !isShown { close(); model.takeScreenshot(); return }
+        if let layout = action.windowLayout { model.windows.apply(layout); close(); return }
+        if action == .restoreWindow { close(); model.windows.restore(); return }
         afterClosing { [weak self] in
             guard let self = self else { return }
             let model = self.model
@@ -124,10 +127,7 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
             case .clipboard: model.showClipboard?(false)
             case .files: model.navigate(.files)
             case .displaySettings: model.quickSystem.openPreferences("com.apple.preference.displays")
-            case .leftWindow: model.windows.apply(.left)
-            case .rightWindow: model.windows.apply(.right)
-            case .maximize: model.windows.apply(.maximize)
-            case .restoreWindow: model.windows.restore()
+            case .leftWindow, .rightWindow, .maximize, .restoreWindow: break
             case .colorPicker: if model.captureEnabled { model.capture.pickColor() }
             case .recording: model.navigate(.capture)
             case .emptyTrash: model.quickSystem.emptyTrash()
@@ -209,7 +209,7 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
         NSApp.appearance = NSAppearance(named: .aqua)
         let compact = NSHostingView(rootView: view().frame(width: 540, height: 500).environment(\.colorScheme, .light))
         try export(compact, size: NSSize(width: 540, height: 500), appearance: .aqua, name: "quick-panel-compact", destination: destination)
-        let settings = NSHostingView(rootView: GlassScrollView(softIndicators: true) { QuickPanelSettingsView(preferences: model.quickPanel).padding(20) }.frame(width: 540, height: 920).background(FrostedBackground()).environment(\.colorScheme, .light))
+        let settings = NSHostingView(rootView: GlassScrollView(softIndicators: true) { QuickPanelSettingsView(preferences: model.quickPanel, shortcuts: model.shortcuts).padding(20) }.frame(width: 540, height: 920).background(FrostedBackground()).environment(\.colorScheme, .light))
         try export(settings, size: NSSize(width: 540, height: 920), appearance: .aqua, name: "quick-panel-settings", destination: destination)
         let cleaning = NSHostingView(rootView: CleaningView(service: model.cleaning).frame(width: 800, height: 500))
         try export(cleaning, size: NSSize(width: 800, height: 500), appearance: .darkAqua, name: "cleaning-preview", destination: destination)

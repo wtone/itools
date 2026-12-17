@@ -1,12 +1,56 @@
 import SwiftUI
 import IToolsCore
 
+extension QuickAction {
+    var windowLayout: WindowLayout? {
+        switch self {
+        case .leftWindow: return .left
+        case .rightWindow: return .right
+        case .maximize: return .maximize
+        default: return nil
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func layoutPreview(_ action: QuickAction, service: WindowService) -> some View {
+        if let layout = action.windowLayout {
+            modifier(LayoutPreviewTrigger(layout: layout, service: service))
+        } else { self }
+    }
+}
+
+private struct LayoutPreviewTrigger: ViewModifier {
+    let layout: WindowLayout
+    let service: WindowService
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content.focused($focused)
+            .onChange(of: focused) { update($0) }
+            .onHover { update($0) }
+            .onDisappear { service.landing.leave(layout) }
+    }
+    private func update(_ active: Bool) {
+        if active { service.preview(layout) }
+        else { service.landing.leave(layout) }
+    }
+}
+
 struct WindowLayoutButton: View {
     let layout: WindowLayout?
+    let service: WindowService
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var title: String { layout?.title ?? "还原上一步" }
+    @ViewBuilder
     var body: some View {
+        if let layout { button.modifier(LayoutPreviewTrigger(layout: layout, service: service)) }
+        else { button }
+    }
+    private var button: some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 WindowLayoutGlyph(layout: layout).frame(width: 34, height: 25)
@@ -18,6 +62,7 @@ struct WindowLayoutButton: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(hovering ? InterfaceStyle.cyan.opacity(0.75) : Color.white.opacity(0.18), lineWidth: 0.8))
                 .cornerRadius(10).contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { hovering = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: hovering)
             .help(layout == nil ? "还原之前的窗口位置与大小" : "将之前的应用窗口排列为「\(title)」")
             .accessibilityLabel(title)
     }

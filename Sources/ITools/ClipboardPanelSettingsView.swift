@@ -3,19 +3,51 @@ import IToolsCore
 
 struct ClipboardPanelSettingsView: View {
     @ObservedObject var preferences: ClipboardPanelPreferences
-    let open: () -> Void
+    @ObservedObject var shortcuts: ShortcutManager
+    let open: (Bool) -> Void
+
     var body: some View {
-        SectionBlock(title: "剪贴板独立面板", detail: "文字、图片、文件和快捷短语") {
+        VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Picker("排列", selection: $preferences.layout) { ForEach(ClipboardLayout.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 260)
-                Spacer(); Button("打开面板", action: open)
+                Button { open(false) } label: {
+                    HStack { Text("打开历史"); ShortcutBadge(keys: shortcuts.hint("quick.clipboard")) }
+                }
+                Button { open(true) } label: {
+                    HStack { Text("快捷短语"); ShortcutBadge(keys: shortcuts.hint("clipboard.snippets")) }
+                }
+                Spacer()
+                Picker("排列", selection: $preferences.layout) {
+                    ForEach(ClipboardLayout.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 198)
             }
-            HStack {
-                Picker("数字键", selection: $preferences.numberModifier) { ForEach(ClipboardNumberModifier.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 240)
-                Picker("数字 / 回车", selection: $preferences.quickUse) { ForEach(ClipboardQuickUse.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 280)
+            Divider()
+            HStack(spacing: 22) {
+                Picker("前九项", selection: $preferences.numberModifier) {
+                    ForEach(ClipboardNumberModifier.allCases, id: \.self) { Text($0.rawValue) }
+                }
+                Picker("数字键或回车", selection: $preferences.quickUse) {
+                    ForEach(ClipboardQuickUse.allCases, id: \.self) { Text($0.rawValue) }
+                }
             }
-            Text("打开后可用 1–9 操作前九项记录；点击搜索框或按 ⌘F 搜索，搜索时数字作为输入内容。按 ↓ 或 Esc 返回列表后可继续用数字键。单击记录复制，双击记录粘贴，单击复制后面板保持打开。直接粘贴需辅助功能权限，并返回呼出面板时的应用。").font(.system(size: 12)).foregroundColor(.secondary)
-            Text("横向模式下，鼠标滚轮可直接左右浏览记录；悬停在类型按钮上即可筛选，点击同样有效。").font(.system(size: 12)).foregroundColor(.secondary)
+            HStack(spacing: 7) {
+                ShortcutBadge(keys: preferences.numberModifier.symbol + "1–9"); Text("选取前九项")
+                Spacer()
+                ShortcutBadge(keys: "⌘F"); Text("搜索")
+                Spacer()
+                ShortcutBadge(keys: "空格"); Text("悬停图片贴图")
+                Spacer()
+                ShortcutBadge(keys: "⌘P"); Text("收藏")
+            }.font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary)
+            DisclosureGroup("更多操作说明") {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("单击复制，双击粘贴。直接粘贴需要辅助功能权限，会返回之前使用的应用。")
+                    Text("搜索时按 ↓ 或 Esc 返回列表。悬停类型可筛选，横向卡片支持滚轮左右浏览。")
+                    if let keys = shortcuts.hint("clipboard.next") {
+                        HStack { ShortcutBadge(keys: keys); Text("粘贴队列下一项") }
+                    }
+                }.font(.system(size: 12)).foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+            }.font(.system(size: 12))
         }
     }
 }

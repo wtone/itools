@@ -136,4 +136,34 @@ final class GeometryAndLinkTests: XCTestCase {
         let url = try XCTUnwrap(LinkTools.translationURL(text: text))
         XCTAssertEqual(URLComponents(url: url,resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "text" })?.value, text)
     }
+    func testSourceNamesTranslateAsWordsWithAnIntactExtension() throws {
+        for text in [#"ClipboardFloatingView\.swift"#, "ClipboardFloatingView.swift", " ClipboardFloatingView .swift\n"] {
+            let name = try XCTUnwrap(TranslationIdentifier(text))
+            XCTAssertEqual(name.words, "Clipboard Floating View")
+            XCTAssertEqual(name.suffix, ".swift")
+            let url = try XCTUnwrap(LinkTools.translationURL(text: name.words, source: "en"))
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(query.first { $0.name == "sl" }?.value, "en")
+            XCTAssertEqual(query.first { $0.name == "text" }?.value, "Clipboard Floating View")
+        }
+        XCTAssertEqual(TranslationIdentifier("loadHTTPResponse")?.words, "load HTTP Response")
+        XCTAssertEqual(TranslationIdentifier("HTTPResponseCode.swift")?.words, "HTTP Response Code")
+        XCTAssertEqual(TranslationIdentifier("capture_region-selector.ts")?.words, "capture region selector")
+        XCTAssertEqual(TranslationIdentifier("URLSession2Task")?.words, "URL Session2 Task")
+        XCTAssertEqual(TranslationIdentifier("Settings.SWIFT")?.suffix, ".SWIFT")
+        for text in ["Copy", "复制", "打开 ClipboardFloatingView.swift", "Hello world", "foo@bar.com", "3.14",
+                     "https://example.com/a.swift", "one\ntwo", "example.com"] {
+            XCTAssertNil(TranslationIdentifier(text), text)
+        }
+    }
+    func testTranslationOfSourcePathsPreservesDirectories() throws {
+        let path = try XCTUnwrap(TranslationIdentifier("Sources/ITools/CaptureTextResult.swift"))
+        XCTAssertEqual(path.words, "Capture Text Result")
+        XCTAssertEqual(path.formatted("捕获文本结果"), "Sources/ITools/捕获文本结果.swift")
+        XCTAssertEqual(path.formatted(path.words), "Sources/ITools/Capture Text Result.swift")
+        XCTAssertEqual(TranslationIdentifier(#"/path/Example\.swift"#)?.formatted("示例"), "/path/示例.swift")
+        for sentence in ["本次尚未覆盖安装到 /AppLication", "打开 Sources/ITools/CaptureTextResult.swift", "https://example.com/Example.swift"] {
+            XCTAssertNil(TranslationIdentifier(sentence))
+        }
+    }
 }

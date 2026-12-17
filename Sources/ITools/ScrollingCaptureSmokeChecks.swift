@@ -32,17 +32,19 @@ enum ScrollingCaptureSmokeChecks {
     }
     static func run(destination: URL) throws {
         try checkNativeLayout(destination: destination)
-        let directFeed = Feed()
-        let direct = ScrollingCaptureController(frameProvider: { _, _ in directFeed.read() })
+        try checkLiveAnnotations()
+        let directFeed = Feed(offset: 65)
+        let firstViewport = AnnotationDocument(image: NSImage(cgImage: image(offset: 0), size: .zero))
+        let direct = ScrollingCaptureController(document: firstViewport, pinOnFinish: true, frameProvider: { _, _ in directFeed.read() })
         defer { direct.cancel() }
         var directOutput: ScrollingCaptureController.Output?
-        direct.prepareSyntheticCheck(mode: .manual, autoStart: true) { directOutput = $0 }
-        try wait { direct.started && direct.count == 1 && !direct.processing }
-        directFeed.set(image(offset: 65))
-        try wait { direct.count == 2 && !direct.processing }
+        direct.prepareSyntheticCheck(autoStart: true) { directOutput = $0 }
+        try wait { direct.started && direct.count == 2 && !direct.processing }
         direct.finish(); try wait { directOutput != nil }
-        guard directOutput?.frames == 2 else { throw UserFacingError("Smoke: direct start did not capture the scrolled frame") }
-        print("PASS: selected-region start automatically begins after the initial frame, without a second start action")
+        guard directOutput?.frames == 2, directOutput?.document.image?.size.height == 305, directOutput?.pin == true else {
+            throw UserFacingError("Smoke: wheel start lost the frozen first viewport, scrolled frame or pin choice")
+        }
+        print("PASS: first live sample already scrolled; frozen viewport and pin choice survive the wheel handoff")
 
         let retryLock = NSLock(); var attempts = 0
         let retry = ScrollingCaptureController(frameProvider: { _, _ in
@@ -50,7 +52,7 @@ enum ScrollingCaptureSmokeChecks {
             return current == 1 ? nil : image(offset: 0)
         })
         defer { retry.cancel() }
-        retry.prepareSyntheticCheck(mode: .manual, autoStart: true) { _ in }
+        retry.prepareSyntheticCheck(autoStart: true) { _ in }
         try wait { retry.paused && !retry.processing }
         guard !retry.started, retry.count == 0 else { throw UserFacingError("Smoke: failed first frame started capture") }
         retry.retryFirstSample()
@@ -61,45 +63,143 @@ enum ScrollingCaptureSmokeChecks {
         let controller = ScrollingCaptureController(frameProvider: { _, _ in feed.read() })
         defer { controller.cancel() }
         var output: ScrollingCaptureController.Output?
-        controller.prepareSyntheticCheck(mode: .manual) { output = $0 }
+        controller.prepareSyntheticCheck { output = $0 }
         try wait { controller.count == 1 && !controller.processing }
         controller.begin(); feed.set(image(offset: 65))
         try wait { controller.count == 2 && !controller.processing }
         feed.set(image(offset: 130))
         controller.finish() // Finish before the next timer tick: the final image must still be sampled.
         try wait { output != nil }
-        guard output?.frames == 3, output?.image.size.height == 370 else { throw UserFacingError("Smoke: finish discarded the last scrolled viewport") }
-        try output!.image.png!.write(to: destination.appendingPathComponent("scroll-session-final.png"))
+        guard output?.frames == 3, output?.document.image?.size.height == 370 else { throw UserFacingError("Smoke: finish discarded the last scrolled viewport") }
+        try output!.document.image!.png!.write(to: destination.appendingPathComponent("scroll-session-final.png"))
         print("PASS: real manual capture timer adds scrolled frames with fixed sidebar; finishing samples the latest viewport before export")
 
         let recovery = Feed()
-        let automatic = ScrollingCaptureController(frameProvider: { _, _ in recovery.read() }, simulatedScroll: { recovery.set(image(offset: 0, blank: true)) })
-        defer { automatic.cancel() }
+        let recovering = ScrollingCaptureController(frameProvider: { _, _ in recovery.read() })
+        defer { recovering.cancel() }
         var recovered: ScrollingCaptureController.Output?
-        automatic.prepareSyntheticCheck(mode: .automatic) { recovered = $0 }
-        try wait { automatic.count == 1 && !automatic.processing }
-        automatic.begin()
-        try wait { automatic.mode == .manual }
-        guard !automatic.paused, automatic.started, automatic.count == 1 else { throw UserFacingError("Smoke: failed alignment permanently paused capture") }
+        recovering.prepareSyntheticCheck(autoStart: true) { recovered = $0 }
+        try wait { recovering.started && !recovering.processing }
+        let initialMessage = recovering.message
+        recovery.set(image(offset: 0, blank: true))
+        try wait { recovering.message != initialMessage && !recovering.processing }
+        guard !recovering.paused, recovering.started, recovering.count == 1 else { throw UserFacingError("Smoke: failed alignment permanently paused capture") }
         recovery.set(image(offset: 65))
-        try wait { automatic.count == 2 && !automatic.processing }
-        automatic.finish()
+        try wait { recovering.count == 2 && !recovering.processing }
+        recovering.finish()
         try wait { recovered != nil }
-        guard recovered?.frames == 2, recovered?.image.size.height == 305 else { throw UserFacingError("Smoke: manual fallback did not recover") }
-        print("PASS: automatic transient failures retry, then continue sampling in manual mode; returning to overlap recovers the long image")
+        guard recovered?.frames == 2, recovered?.document.image?.size.height == 305 else { throw UserFacingError("Smoke: manual capture did not recover") }
+        print("PASS: manual capture ignores unmatched content and recovers when scrolling returns to overlapping rows")
 
         let delayed = Feed(); delayed.delay = 0.12
         let pending = ScrollingCaptureController(frameProvider: { _, _ in delayed.read() })
         defer { pending.cancel() }
         var final: ScrollingCaptureController.Output?
-        pending.prepareSyntheticCheck(mode: .manual) { final = $0 }
+        pending.prepareSyntheticCheck { final = $0 }
         try wait { pending.count == 1 && !pending.processing }
         pending.begin()
         try wait { pending.processing }
         delayed.set(image(offset: 65)); pending.finish()
         try wait { final != nil }
-        guard final?.frames == 2, final?.image.size.height == 305 else { throw UserFacingError("Smoke: finish during sampling used a stale frame") }
+        guard final?.frames == 2, final?.document.image?.size.height == 305 else { throw UserFacingError("Smoke: finish during sampling used a stale frame") }
         print("PASS: finishing during an in-flight sample waits and captures a fresh final frame; no desktop or general pasteboard accessed")
+    }
+
+    private static func checkLiveAnnotations() throws {
+        let feed = Feed()
+        let document = AnnotationDocument(image: NSImage(cgImage: feed.read(), size: .zero))
+        let first = Annotation(tool: .rectangle, points: [.init(x: 20, y: 180), .init(x: 80, y: 205)], color: .red, width: 4)
+        document.marks = [first]
+        let controller = ScrollingCaptureController(document: document, frameProvider: { _, _ in feed.read() })
+        var output: ScrollingCaptureController.Output?
+        controller.prepareSyntheticCheck(autoStart: true) { output = $0 }
+        defer { controller.cancel() }
+        try wait { controller.started && !controller.processing }
+        feed.set(image(offset: 65)); controller.annotate()
+        try wait { controller.editorWindow != nil }
+        guard let window = controller.editorWindow, !window.isVisible, window.sharingType == .none,
+              let workspace = window.contentView as? ScrollingAnnotationWorkspace, controller.paused, controller.count == 2,
+              document.marks.first?.bounds.minY == 245 else { throw UserFacingError("Smoke: annotation did not pause on the latest assembled frame") }
+        let canvas = workspace.canvas
+        func mouse(_ type: NSEvent.EventType, _ p: CGPoint, in view: CanvasView) -> NSEvent {
+            let point = view.convert(CGPoint(x: p.x / 2, y: p.y / 2), to: nil)
+            return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: view.window!.windowNumber,
+                                      context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        document.tool = .redact
+        canvas.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 110, y: 10), in: canvas))
+        canvas.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 180, y: 50), in: canvas))
+        canvas.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 180, y: 50), in: canvas))
+        document.undo()
+        feed.set(image(offset: 130))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        guard controller.count == 2, document.canRedo, document.marks.count == 1 else {
+            throw UserFacingError("Smoke: editor continued sampling or lost undo")
+        }
+        controller.resumeCapture()
+        try wait { controller.count == 3 && !controller.processing }
+        controller.togglePause(); controller.annotate()
+        guard let editor = controller.editorWindow?.contentView as? ScrollingAnnotationWorkspace else { throw UserFacingError("Smoke: cannot re-enter editor from pause") }
+        document.redo()
+        guard document.image?.size.height == 370, document.marks.count == 2,
+              document.marks[0].bounds.minY == 310, abs(document.marks[1].bounds.minY - 75) < 0.01 else {
+            throw UserFacingError("Smoke: redo moved marks or restored an earlier long image")
+        }
+        document.tool = .text
+        editor.canvas.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 50, y: 200), in: editor.canvas))
+        guard let text = editor.canvas.subviews.compactMap({ $0 as? InlineAnnotationTextView }).first else {
+            throw UserFacingError("Smoke: long screenshot did not start inline text")
+        }
+        text.insertText("长图标注", replacementRange: NSRange(location: 0, length: 0))
+        feed.set(image(offset: 195)); controller.finish(pin: true)
+        guard let result = output, result.pin, result.document === document, result.frames == 3, document.editingTextID == nil,
+              document.marks.last?.text == "长图标注", controller.editorWindow == nil else {
+            throw UserFacingError("Smoke: completing from the editor lost text or sampled unreviewed changes")
+        }
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let service = CaptureService()
+        var opened = false; service.onShow = { opened = true }
+        try service.acceptRegionCapture(result.document, scrollingFrames: result.frames, pasteboard: board,
+                                        sourceFrame: CGRect(x: 50, y: 50, width: 160, height: 120))
+        guard let card = service.resultPanel, card.isVisible else { throw UserFacingError("Smoke: missing long screenshot result card") }
+        card.performPrimary()
+        guard service.resultPanel == nil, service.pins.count == 1, service.pins.first?.image.png == board.data(forType: .png) else {
+            throw UserFacingError("Smoke: long result card did not pin the saved image")
+        }
+        service.pins.first?.close()
+        print("PASS: long screenshot result card pins the full stitched PNG, dismisses once and keeps the main panel closed")
+        guard !opened, service.document === document, let data = board.data(forType: .png),
+              let url = service.recent.first(where: { $0.lastPathComponent.hasPrefix("Long-") }),
+              try Data(contentsOf: url) == data, let rep = NSBitmapImageRep(data: data), rep.pixelsHigh == 370,
+              let pixel = rep.colorAt(x: 140, y: 275)?.usingColorSpace(.deviceRGB), pixel.redComponent < 0.01,
+              pixel.blueComponent < 0.01, pixel.greenComponent < 0.01 else { throw UserFacingError("Smoke: saved/clipboard long PNG lost its mask or opened the main window") }
+        print("PASS: annotate the assembled image, resume, undo/redo across growth, commit inline text and copy the exact saved native PNG without opening the main panel")
+
+        let footer = Annotation(tool: .redact, points: [.init(x: 10, y: 2), .init(x: 50, y: 11)], color: .black, width: 2)
+        let anchored = AnnotationDocument(image: NSImage(cgImage: image(offset: 0), size: .zero))
+        anchored.marks = [first, footer]
+        anchored.updateScrollingImage(document.image!, footerHeight: 12)
+        guard anchored.marks[0].bounds.minY == 310, anchored.marks[1] == footer else {
+            throw UserFacingError("Smoke: growing the image displaced a fixed footer annotation")
+        }
+
+        let delayed = Feed(); delayed.delay = 0.1
+        var cancellations = 0
+        let pending = ScrollingCaptureController(frameProvider: { _, _ in delayed.read() })
+        pending.prepareSyntheticCheck(autoStart: true) { if $0 == nil { cancellations += 1 } }
+        defer { pending.cancel() }
+        try wait { pending.started && !pending.processing }
+        delayed.set(image(offset: 65))
+        try wait { pending.processing }
+        pending.annotate()
+        try wait { pending.editorWindow != nil }
+        guard pending.count == 2 else { throw UserFacingError("Smoke: annotation lost an in-flight scrolled frame") }
+        pending.resumeCapture()
+        delayed.set(image(offset: 130))
+        try wait { pending.processing }
+        pending.annotate(); pending.cancel()
+        guard cancellations == 1, pending.editorWindow == nil else { throw UserFacingError("Smoke: cancelled annotation request retained an editor") }
+        print("PASS: manual capture pauses after the pending frame, resumes and allows cancellation while preparing annotations")
     }
 
     static func runLiveFixture(model: AppModel) throws {
@@ -139,18 +239,32 @@ enum ScrollingCaptureSmokeChecks {
         let controller = ScrollingCaptureController()
         defer { controller.cancel() }
         var releasedWithMask = false
-        controller.selectExisting(displayID: selectedDisplay.id, pixels: pixels, automatic: true, slow: false,
+        controller.selectExisting(displayID: selectedDisplay.id, pixels: pixels,
                                   preferredTargetPID: fixture.processIdentifier, releaseSelection: { releasedWithMask = controller.hasVisibleCaptureMask }) { _ in }
-        let deadline = Date().addingTimeInterval(12)
-        while Date() < deadline && controller.count < 2 && controller.mode == .automatic {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try wait { controller.started }
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        guard releasedWithMask, controller.count == 1, !controller.paused, controller.hasVisibleCaptureMask else {
+            throw UserFacingError("Smoke: the stationary fixture should remain active with one frame and a visible mask")
         }
-        guard releasedWithMask, controller.started, controller.mode == .automatic, controller.count > 1 else {
-            throw UserFacingError("Smoke: fixture did not scroll; frames=\(controller.count), mode=\(controller.mode.rawValue), message=\(controller.message)")
-        }
-        print("PASS: live mask appears before selection release; production automatic scrolling moves and captures the dedicated native fixture without accessing the general pasteboard")
+        scrollFixture(pid: fixture.processIdentifier)
+        try wait { controller.count > 1 }
+        print("PASS: live mask appears before selection release; capture waits for a manual scroll inside the test fixture before adding a frame")
         controller.cancel()
-        try checkFastRegionCapture(model: model, display: selectedDisplay, fixtureRect: global)
+        var failures: [String] = []
+        do { try checkFastRegionCapture(model: model, display: selectedDisplay, fixtureRect: global) }
+        catch { failures.append(error.localizedDescription) }
+        do { try CaptureInteractionLiveChecks.run(model: model, display: selectedDisplay, fixture: target, primaryTop: display.frame.maxY) }
+        catch { failures.append(error.localizedDescription) }
+        do {
+            try RecordingSmokeChecks.runLive(display: selectedDisplay, fixture: target, primaryTop: display.frame.maxY,
+                                              destination: FileManager.default.temporaryDirectory)
+        } catch { failures.append(error.localizedDescription) }
+        if !failures.isEmpty { throw UserFacingError(failures.joined(separator: "\n")) }
+    }
+
+    static func scrollFixture(pid: pid_t) {
+        DistributedNotificationCenter.default().postNotificationName(
+            .init("app.itools.scrollfixturedebug.scroll"), object: String(pid), userInfo: nil, deliverImmediately: true)
     }
 
     private static func checkFastRegionCapture(model: AppModel, display: CaptureDisplayGeometry, fixtureRect: CGRect) throws {
@@ -159,15 +273,24 @@ enum ScrollingCaptureSmokeChecks {
         let canary = NSWindow(contentRect: CGRect(x: center.x-80, y: center.y-80, width: 160, height: 160),
                               styleMask: [.titled], backing: .buffered, defer: false)
         canary.isReleasedWhenClosed = false; canary.level = .floating
-        let content = NSView(frame: CGRect(x: 0, y: 0, width: 160, height: 160))
-        content.wantsLayer = true; content.layer?.backgroundColor = NSColor.red.cgColor; canary.contentView = content
-        canary.orderFrontRegardless()
+        canary.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+        canary.orderFrontRegardless(); canary.display()
         defer { model.capture.cancelRegionCapture(); canary.close() }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        guard let canaryImage = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(canary.windowNumber), [.bestResolution]),
-              let canaryColor = NSBitmapImageRep(cgImage: canaryImage).colorAt(x: canaryImage.width/2, y: canaryImage.height/2)?.usingColorSpace(.deviceRGB),
-              canaryColor.redComponent > 0.8, canaryColor.greenComponent < 0.2, canaryColor.blueComponent < 0.2 else {
-            throw UserFacingError("Smoke: screenshot canary window was not rendered")
+        let renderDeadline = Date().addingTimeInterval(2)
+        func isRed(_ color: NSColor) -> Bool {
+            color.redComponent > 0.8 && color.redComponent - max(color.greenComponent, color.blueComponent) > 0.55
+        }
+        var rendered = false, state = "no image"
+        repeat {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            if let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(canary.windowNumber), [.bestResolution]),
+               let color = NSBitmapImageRep(cgImage: image).colorAt(x: image.width/2, y: image.height/2)?.usingColorSpace(.sRGB) {
+                state = "\(image.width) × \(image.height) \(color)"
+                rendered = isRed(color)
+            }
+        } while !rendered && Date() < renderDeadline
+        guard rendered else {
+            throw UserFacingError("Smoke: screenshot canary window was not rendered (visible=\(canary.isVisible), \(state))")
         }
         let quick = QuickPanelController(model: model)
         guard !quick.isShown else { throw UserFacingError("Smoke: quick panel should be closed") }
@@ -185,8 +308,8 @@ enum ScrollingCaptureSmokeChecks {
         }
         let x = Int((center.x-display.frame.minX) * display.scale)
         let y = Int((display.frame.maxY-center.y) * display.scale)
-        guard let color = NSBitmapImageRep(cgImage: view.snapshot).colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
-              !(color.redComponent > 0.8 && color.greenComponent < 0.2 && color.blueComponent < 0.2) else {
+        guard let color = NSBitmapImageRep(cgImage: view.snapshot).colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+              !isRed(color) else {
             throw UserFacingError("Smoke: screenshot retained the hidden iTools canary window")
         }
         print("PASS: screenshot starts synchronously when quick panel is closed; real frozen image excludes the hidden app window")
@@ -240,7 +363,31 @@ enum ScrollingCaptureSmokeChecks {
                 throw UserFacingError("Smoke: native scrolling content has missing/repeated pixels at row \(y)")
             }
         }
-        try ScrollingCaptureController.image(output)!.png!.write(to: destination.appendingPathComponent("fixed-sidebar-native-long.png"))
+        let longImage = ScrollingCaptureController.image(output)!
+        try longImage.png!.write(to: destination.appendingPathComponent("fixed-sidebar-native-long.png"))
+        let document = AnnotationDocument(image: longImage)
+        let factor = CGFloat(scale)
+        document.lineWidth = 3 * factor
+        document.add(Annotation(tool: .rectangle, points: [CGPoint(x: 295 * factor, y: 5798 * factor), CGPoint(x: 626 * factor, y: 5841 * factor)],
+                                color: .systemRed, width: document.lineWidth))
+        document.add(Annotation(tool: .arrow, points: [CGPoint(x: 770 * factor, y: 5870 * factor), CGPoint(x: 646 * factor, y: 5822 * factor)],
+                                color: .systemRed, width: document.lineWidth))
+        document.select(nil)
+        let frame = CGRect(x: 0, y: 0, width: 1060, height: 740)
+        let window = SelectionWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; defer { window.close() }
+        let workspace = ScrollingAnnotationWorkspace(frame: frame, document: document, pixelScale: CGFloat(scale),
+                                                     mode: .capture(frames: stitcher.count, resume: {}, pin: {}), complete: {}, cancel: {})
+        window.contentView = workspace
+        workspace.layoutSubtreeIfNeeded()
+        let clip = workspace.scrollView.contentView
+        guard clip.bounds.minY == 0, workspace.canvas.bounds.height > clip.bounds.height else { throw UserFacingError("Smoke: the latest rows aren't visible on entry") }
+        clip.scroll(to: CGPoint(x: 0, y: workspace.canvas.bounds.height - clip.bounds.height))
+        workspace.scrollView.reflectScrolledClipView(clip)
+        guard abs(workspace.canvas.visibleRect.maxY - workspace.canvas.bounds.maxY) < 1 else { throw UserFacingError("Smoke: cannot review earlier rows") }
+        guard let rep = workspace.bitmapImageRepForCachingDisplay(in: frame) else { throw UserFacingError("Smoke: long editor preview failed") }
+        workspace.cacheDisplay(in: frame, to: rep)
+        try rep.representation(using: .png, properties: [:])!.write(to: destination.appendingPathComponent("long-editor.png"))
         print("PASS: native typography with fixed sidebar/header stitches \(stitcher.count) viewports into \(output.height) px; moving content matches original document pixels")
     }
 }

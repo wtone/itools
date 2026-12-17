@@ -1,0 +1,174 @@
+import AppKit
+import IToolsCore
+
+enum CaptureTextSmokeChecks {
+    private static func checkPinPlacement() throws {
+        let screen = CGRect(x: -1400, y: -90, width: 1400, height: 900)
+        func result(_ pin: CGRect) -> CGRect {
+            CaptureRecognitionPanel.resultFrame(beside: pin, size: CGSize(width: 460, height: 340), visible: screen)
+        }
+        let centered = CGRect(x: -900, y: 225, width: 400, height: 300)
+        let narrow = centered.offsetBy(dx: 120, dy: -300)
+        let nearRight = centered.offsetBy(dx: 450, dy: 260)
+        let wide = CGRect(x: -1300, y: 320, width: 1200, height: 350)
+        let crowded = screen.insetBy(dx: 40, dy: 40).offsetBy(dx: -20, dy: 0)
+        guard result(centered).minX > centered.maxX, result(centered).maxY == centered.maxY,
+              result(narrow).minX >= narrow.maxX, result(narrow).width >= CaptureTextResult.minimumWidth,
+              result(nearRight).maxX < nearRight.minX, result(wide).maxY < wide.minY,
+              result(crowded).maxX == screen.maxX,
+              [centered, narrow, nearRight, wide, crowded].allSatisfy({ screen.contains(result($0)) }) else {
+            throw UserFacingError("Smoke: pin text panel lost right-side priority, overlap avoidance or display bounds")
+        }
+    }
+
+    static func run(image: NSImage) throws {
+        try checkPinPlacement()
+        guard CaptureTextResult.source(for: "文字")?.hasPrefix("zh") == true, CaptureTextResult.source(for: "Copy") == "en" else {
+            throw UserFacingError("Smoke: short Chinese or English selection has no explicit translation source")
+        }
+        for sample in ["本次尚未覆盖安装到 /AppLication", "本次尚未覆盖安装到 /Applications。",
+                       "Sources/ITools/CaptureTextResult.swift\n\n本次尚未覆盖安装到 /AppLication"] {
+            guard CaptureTextResult.source(for: sample)?.hasPrefix("zh") == true else {
+                throw UserFacingError("Smoke: the path changed the detected language of the Chinese sentence")
+            }
+        }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let deadline = Date().addingTimeInterval(90)
+        func wait(_ message: String, until ready: () -> Bool) throws {
+            while !ready() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            guard ready() else { throw UserFacingError("Smoke: " + message) }
+        }
+        func checkResultPanel(_ overlay: CaptureTextOverlay, owner: NSWindow) throws {
+            func checkEditor(_ panel: NSWindow) throws {
+                func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+                panel.contentView?.layoutSubtreeIfNeeded()
+                guard let root = panel.contentView,
+                      let editor = descendants(root).compactMap({ $0 as? NSTextView }).first(where: { $0.isEditable }),
+                      !editor.string.isEmpty else {
+                    throw UserFacingError("Smoke: extracted text is missing or read-only")
+                }
+                let corrected = "Sources/ITools/CaptureTextResult.swift\n本次尚未覆盖安装到 /AppLication"
+                editor.selectAll(nil)
+                editor.insertText(corrected, replacementRange: editor.selectedRange())
+                guard editor.string == corrected else { throw UserFacingError("Smoke: could not correct multiline OCR text") }
+            }
+            overlay.showText(translate: false)
+            guard let panel = owner.childWindows?.compactMap({ $0 as? FloatingToolPanel }).first,
+                  panel.styleMask.contains(.resizable), panel.isMovable else {
+                throw UserFacingError("Smoke: missing movable and resizable text result")
+            }
+            panel.setFrame(panel.frame.offsetBy(dx: 20, dy: 10).insetBy(dx: -40, dy: -24), display: true)
+            let adjusted = panel.frame
+            try checkEditor(panel)
+            overlay.showText(translate: true)
+            try checkEditor(panel)
+            guard panel.parent === owner, panel.frame == adjusted, panel.contentView?.frame.size == adjusted.size,
+                  overlay.dismiss(), panel.parent == nil, !panel.isVisible else {
+                throw UserFacingError("Smoke: switching to translation lost the adjusted frame or left a child panel open")
+            }
+        }
+
+        let pin = PinnedImagePanel(image: image, source: AnnotationDocument(image: image), pasteboard: board)
+        defer { pin.close() }
+        guard let picture = pin.contentView,
+              let overlay = picture.subviews.compactMap({ $0 as? CaptureTextOverlay }).first else {
+            throw UserFacingError("Smoke: missing pinned text overlay")
+        }
+        guard overlay.pasteboard === board, picture.menu?.item(withTitle: "提取文字") != nil, picture.menu?.item(withTitle: "翻译") != nil else {
+            throw UserFacingError("Smoke: pin text menu or pasteboard is missing")
+        }
+        try wait("pinned OCR did not start automatically") { !overlay.lines.isEmpty }
+        guard let line = overlay.lines.first(where: { $0.text.localizedCaseInsensitiveContains("Monterey") }),
+              let range = line.text.range(of: "onter", options: .caseInsensitive),
+              line.edges.count == line.text.count + 1, line.edges.first == 0, line.edges.last == 1,
+              line.edges == line.edges.sorted() else { throw UserFacingError("Smoke: missing word or invalid character positions") }
+
+        let width = picture.bounds.width
+        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -2, wheel2: 0, wheel3: 0)!
+        wheel.flags = []
+        pin.sendEvent(NSEvent(cgEvent: wheel)!)
+        guard picture.bounds.width < width else { throw UserFacingError("Smoke: pin did not zoom out") }
+        func mouse(_ type: NSEvent.EventType, _ index: String.Index, _ fraction: CGFloat) -> NSEvent {
+            let i = line.text.distance(from: line.text.startIndex, to: index)
+            let edge = line.edges[i] + (line.edges[i + 1] - line.edges[i]) * fraction
+            let point = CGPoint(x: (line.rect.minX + line.rect.width * edge) * picture.bounds.width,
+                                y: line.rect.midY * picture.bounds.height)
+            return NSEvent.mouseEvent(with: type, location: picture.convert(point, to: nil), modifierFlags: [],
+                                      timestamp: 0, windowNumber: pin.windowNumber, context: nil,
+                                      eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        let down = mouse(.leftMouseDown, range.lowerBound, 0.15)
+        guard let parent = picture.superview, picture.hitTest(parent.convert(down.locationInWindow, from: nil)) === picture else {
+            throw UserFacingError("Smoke: dragging text would move the pin")
+        }
+        let last = line.text.index(before: range.upperBound)
+        picture.mouseDown(with: down)
+        picture.mouseDragged(with: mouse(.leftMouseDragged, last, 0.85))
+        picture.mouseUp(with: mouse(.leftMouseUp, last, 0.85))
+        let expected = String(line.text[range])
+        guard overlay.selectedText == expected else { throw UserFacingError("Smoke: drag selected '\(overlay.selectedText)' instead of '\(expected)'") }
+        let copy = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                    timestamp: 0, windowNumber: pin.windowNumber, context: nil,
+                                    characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8)!
+        guard overlay.bounds.size == picture.bounds.size, pin.performKeyEquivalent(with: copy) else {
+            throw UserFacingError("Smoke: pin did not handle Command-C for selected text")
+        }
+        guard board.string(forType: .string) == expected else { throw UserFacingError("Smoke: selected text was not copied") }
+        print("PASS: automatic pinned OCR, wheel zoom and partial-word drag selection copy to a private pasteboard")
+        if let visible = pin.screen?.visibleFrame, visible.width > pin.frame.width + 500 {
+            pin.setFrameOrigin(CGPoint(x: visible.minX + 12, y: visible.midY - pin.frame.height / 2))
+            overlay.showText(translate: true)
+            guard let panel = pin.childWindows?.first, panel.frame.minX > pin.frame.maxX,
+                  visible.contains(panel.frame), overlay.dismiss() else {
+                throw UserFacingError("Smoke: selected text translation covers the pin")
+            }
+            pin.setFrameOrigin(CGPoint(x: visible.maxX - pin.frame.width - 12, y: pin.frame.minY))
+            overlay.showText(translate: false)
+            guard let panel = pin.childWindows?.first, panel.frame.maxX < pin.frame.minX,
+                  visible.contains(panel.frame), overlay.dismiss() else {
+                throw UserFacingError("Smoke: text extraction did not move to the left of a right-aligned pin")
+            }
+        }
+        print("PASS: pin text and translation prefer the right, avoid the image and stay on the pin's display")
+        try checkResultPanel(overlay, owner: pin)
+
+        let display = CaptureDisplayGeometry(id: 11, frame: CGRect(origin: .zero, size: image.size), scale: 1)
+        let snapshot = image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        let window = RegionCaptureController.makeWindows(displays: [display], snapshots: [snapshot])[0]
+        defer { window.close() }
+        let view = window.contentView as! RegionCaptureWorkspace
+        let region = view.canvas.imageText
+        region.pasteboard = board
+        view.document.captureRegion = CGRect(x: 10, y: 125, width: 600, height: 200)
+        view.refreshSelection()
+        func contains(_ word: String) -> Bool { region.lines.contains { $0.text.localizedCaseInsensitiveContains(word) } }
+        try wait("selected region OCR did not return both lines") { contains("Intel") && contains("Monterey") }
+        guard !contains("Synthetic") else { throw UserFacingError("Smoke: OCR included text outside the screenshot") }
+        let original = view.document.captureRegion
+        func select(_ type: NSEvent.EventType, line: CaptureTextLine, atEnd: Bool) -> NSEvent {
+            let rect = region.rect(line.rect)
+            let point = CGPoint(x: atEnd ? rect.maxX : rect.minX, y: rect.midY)
+            return NSEvent.mouseEvent(with: type, location: region.convert(point, to: nil), modifierFlags: [],
+                                      timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                      eventNumber: 2, clickCount: 1, pressure: 1)!
+        }
+        view.canvas.mouseDown(with: select(.leftMouseDown, line: region.lines.last!, atEnd: true))
+        view.canvas.mouseDragged(with: select(.leftMouseDragged, line: region.lines.first!, atEnd: false))
+        view.canvas.mouseUp(with: select(.leftMouseUp, line: region.lines.first!, atEnd: false))
+        guard region.bounds.size == view.canvas.bounds.size, original == view.document.captureRegion,
+              region.selectedText == region.lines.map(\.text).joined(separator: "\n") else {
+            throw UserFacingError("Smoke: reverse text selection moved the region or missed a line")
+        }
+        region.copySelection()
+        guard board.string(forType: .string) == region.selectedText else { throw UserFacingError("Smoke: multiline copy failed") }
+        print("PASS: reverse multiline selection copies in reading order without moving the screenshot boundary")
+        view.document.add(.init(tool: .redact, points: [CGPoint(x: 15, y: 220), CGPoint(x: 600, y: 315)], color: .black, width: 4))
+        view.refreshSelection()
+        guard region.selectedText.isEmpty, region.lines.isEmpty else { throw UserFacingError("Smoke: redaction did not clear selection") }
+        try wait("region OCR retained redacted text") { !contains("Intel") && contains("Monterey") }
+        print("PASS: region OCR excludes outside text and discards stale recognition after redaction")
+        try checkResultPanel(region, owner: window)
+        print("PASS: pinned and capture text panels keep position and size for translation, then detach cleanly")
+    }
+}

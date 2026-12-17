@@ -15,6 +15,7 @@ public final class ScrollingStitcher {
     public enum Result: Equatable { case added(Int), unchanged, unmatched, reversed, limit }
     public private(set) var height = 0
     public private(set) var count = 0
+    public private(set) var footerHeight = 0
     public private(set) var last: ScrollFrame?
     private var rows: [UInt8] = []
     private let pixelLimit: Int
@@ -94,7 +95,7 @@ public final class ScrollingStitcher {
         if bottom > 0 { rows.removeLast(bottom * rowSize) }
         let from = frame.height - shift - bottom
         rows.append(contentsOf: frame.rgba[(from * rowSize)...])
-        height += shift; last = frame; count += 1
+        height += shift; footerHeight = bottom; last = frame; count += 1
         return .added(shift)
     }
     private func stableEdge(_ a: [UInt64], _ b: [UInt64], reversed: Bool) -> Int {

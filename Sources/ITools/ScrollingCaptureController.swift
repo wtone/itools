@@ -4,19 +4,27 @@ import IToolsCore
 
 /// A single selection stays locked while the target application continues receiving scrolling.
 final class ScrollingCaptureController: ObservableObject {
-    enum Mode: String, CaseIterable { case automatic = "自动滚动", manual = "手动滚动" }
-    struct Output { let image: NSImage; let frames: Int }
-    @Published var mode: Mode = .automatic
+    struct Output { let document: AnnotationDocument; let frames: Int; let pin: Bool }
+    private static let pinShortcutID: UInt32 = 0x50494E
+    private static let spaceShortcutID: UInt32 = 0x535043
+    private var registeredPinShortcut = false
+    @Published private(set) var registeredSpaceShortcut = false
+    private var activationObserver: NSObjectProtocol?
+    private(set) var pinOnFinish: Bool
     @Published private(set) var started = false
     @Published private(set) var paused = false
     @Published private(set) var processing = false
     @Published private(set) var finishing = false
+    @Published private(set) var preparingEditor = false
     @Published private(set) var count = 0
     @Published private(set) var height = 0
     @Published private(set) var message = "框选一次，连续捕获整个滚动区域"
     @Published private(set) var preview: NSImage?
-    @Published var slow = false
+    @Published private(set) var needsRealignment = false
     private var toolbar: NSPanel?
+    private let document: AnnotationDocument
+    private(set) var editorWindow: SelectionWindow?
+    private var editingBegan = Date()
     private var overlay: CaptureRegionOverlay?
     var hasVisibleCaptureMask: Bool { overlay?.captureAnchor?.isVisible == true }
     private var timer: Timer?
@@ -30,30 +38,36 @@ final class ScrollingCaptureController: ObservableObject {
     private var captureRect = CGRect.zero
     private var stitcher = ScrollingStitcher()
     private var generation = 0
-    private var idleFrames = 0
-    private var missedFrames = 0
     private var finalSample = false
     private var startAfterFirstSample = false
     private var pausedForOcclusion = false
-    private var nextSampleAt = Date.distantPast
     private var startedAt = Date()
     private let queue = DispatchQueue(label: "app.itools.scrolling-capture", qos: .userInitiated)
     private let frameProvider: (CGRect, CGWindowID) -> CGImage?
-    private let simulatedScroll: (() -> Void)?
     private let synthetic: Bool
     private var completion: ((Output?) -> Void)?
 
-    init(frameProvider: ((CGRect, CGWindowID) -> CGImage?)? = nil, simulatedScroll: (() -> Void)? = nil) {
-        self.synthetic = frameProvider != nil; self.simulatedScroll = simulatedScroll
+    init(document: AnnotationDocument = AnnotationDocument(), pinOnFinish: Bool = false, frameProvider: ((CGRect, CGWindowID) -> CGImage?)? = nil) {
+        self.document = document; self.pinOnFinish = pinOnFinish
+        self.synthetic = frameProvider != nil
         self.frameProvider = frameProvider ?? { rect, anchor in
-            CGWindowListCreateImage(rect, .optionOnScreenBelowWindow, anchor, [.bestResolution, .boundsIgnoreFraming])
+            // WindowServer truncates fractional point sizes. Read whole points, then restore
+            // the exact pixel bounds of the frozen selection, including half-point origins.
+            let bounds = rect.integral
+            guard let image = CGWindowListCreateImage(bounds, .optionOnScreenBelowWindow, anchor,
+                                                      [.bestResolution, .boundsIgnoreFraming]) else { return nil }
+            if bounds == rect { return image }
+            let crop = rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+                .applying(CGAffineTransform(scaleX: CGFloat(image.width) / bounds.width,
+                                            y: CGFloat(image.height) / bounds.height))
+            return image.cropping(to: crop)
         }
     }
 
     /// Drive the real asynchronous sampling/timer/finalization path without showing windows or reading the desktop.
-    func prepareSyntheticCheck(mode: Mode, autoStart: Bool = false, completion: @escaping (Output?) -> Void) {
+    func prepareSyntheticCheck(autoStart: Bool = false, completion: @escaping (Output?) -> Void) {
         precondition(synthetic && ProcessInfo.processInfo.arguments.contains("--smoke-test"))
-        self.mode = mode; self.completion = completion; startAfterFirstSample = autoStart
+        self.completion = completion; startAfterFirstSample = autoStart
         displaySnapshot = NSScreen.screens.compactMap(\.captureGeometry)
         guard let display = displaySnapshot.first else { cancel(); return }
         let selection = CGRect(x: display.frame.minX + 16, y: display.frame.minY + 16, width: 160, height: 120)
@@ -62,9 +76,8 @@ final class ScrollingCaptureController: ObservableObject {
         sample()
     }
 
-    func select(automatic: Bool, completion: @escaping (Output?) -> Void) {
+    func select(completion: @escaping (Output?) -> Void) {
         self.completion = completion
-        mode = automatic && Permissions.accessibility ? .automatic : .manual
         NSApp.hide(nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self = self, self.completion != nil else { return }
@@ -76,13 +89,21 @@ final class ScrollingCaptureController: ObservableObject {
             }
         }
     }
-    func selectExisting(displayID: CGDirectDisplayID, pixels: CGRect, automatic: Bool, slow: Bool,
-                        preferredTargetPID: pid_t? = nil, releaseSelection: (() -> Void)?, completion: @escaping (Output?) -> Void) {
+    func selectExisting(displayID: CGDirectDisplayID, pixels: CGRect,
+                        preferredTargetPID: pid_t? = nil, initialWheel: CGEvent? = nil,
+                        releaseSelection: (() -> Void)?, completion: @escaping (Output?) -> Void) {
         self.completion = completion
-        mode = automatic && Permissions.accessibility ? .automatic : .manual
-        self.slow = slow; startAfterFirstSample = true
+        startAfterFirstSample = true
         targetWindows = Self.visibleTargetWindows()
         prepare(displayID: displayID, pixels: pixels, preferredTargetPID: preferredTargetPID, releaseSelection: releaseSelection)
+        // Let WindowServer retire the frozen selection before routing the user's first tick.
+        guard let initialWheel, let preferredTargetPID, CGPreflightPostEventAccess() else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self, self.completion != nil, !self.finishing, !self.paused, !self.preparingEditor,
+                  let pointer = CGEvent(source: nil)?.location, self.captureRect.contains(pointer),
+                  Self.targetPID(at: pointer, windows: Self.visibleTargetWindows()) == preferredTargetPID else { return }
+            initialWheel.post(tap: .cghidEventTap)
+        }
     }
     private func prepare(displayID: CGDirectDisplayID, pixels: CGRect, preferredTargetPID: pid_t? = nil, releaseSelection: (() -> Void)? = nil) {
         var releaseSelection = releaseSelection
@@ -97,7 +118,6 @@ final class ScrollingCaptureController: ObservableObject {
         captureRect = CaptureDisplayGeometry.quartzRect(fromGlobal: selected, primaryTop: primaryTop)
         let resolvedPID = preferredTargetPID ?? Self.targetPID(at: CGPoint(x: captureRect.midX, y: captureRect.midY), windows: targetWindows)
         target = resolvedPID.flatMap { NSRunningApplication(processIdentifier: $0) }
-        if target == nil { mode = .manual }
         targetWindows.removeAll()
         let overlay = CaptureRegionOverlay(displays: displaySnapshot, selectedDisplayID: displayID, selection: selected)
         self.overlay = overlay; overlay.show()
@@ -107,12 +127,9 @@ final class ScrollingCaptureController: ObservableObject {
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
         panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false; panel.isMovableByWindowBackground = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; panel.sharingType = .none
-        let glass = NSVisualEffectView(frame: CGRect(origin: .zero, size: panelFrame.size))
-        glass.material = .hudWindow; glass.blendingMode = .withinWindow; glass.state = .active
-        glass.wantsLayer = true; glass.layer?.cornerRadius = 12; glass.layer?.masksToBounds = true
         let host = NSHostingView(rootView: ScrollingCaptureHUD(controller: self))
-        host.frame = glass.bounds; host.autoresizingMask = [.width, .height]; glass.addSubview(host)
-        panel.contentView = glass
+        host.frame = CGRect(origin: .zero, size: panelFrame.size)
+        panel.contentView = host
         toolbar = panel
         target?.activate(options: [.activateIgnoringOtherApps])
         panel.orderFrontRegardless()
@@ -125,7 +142,22 @@ final class ScrollingCaptureController: ObservableObject {
             guard event.keyCode == 53 else { return }; DispatchQueue.main.async { self?.cancel() }
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 { self?.cancel(); return nil }
+            guard let self = self, self.document.editingTextID == nil else { return event }
+            if event.keyCode == 53 {
+                if let editor = self.editorWindow {
+                    guard event.window === editor else { return event }
+                    if (editor.contentView as? ScrollingAnnotationWorkspace)?.canvas.imageText.dismiss() == true { return nil }
+                }
+                self.cancel()
+                return nil
+            }
+            if event.isCapturePinShortcut, self.started {
+                if !event.isARepeat { self.finish(pin: true) }
+                return nil
+            }
+            if let editor = self.editorWindow, event.window === editor, event.keyCode == 36 || event.keyCode == 76 {
+                self.finish(); return nil
+            }
             return event
         }
         releaseSelection?(); releaseSelection = nil
@@ -133,16 +165,39 @@ final class ScrollingCaptureController: ObservableObject {
     }
     func begin() {
         guard !started, !processing, stitcher.last != nil else { return }
-        if mode == .automatic && target == nil && !synthetic { mode = .manual }
-        if mode == .automatic && !synthetic && !Permissions.requireEventPosting(operation: "长截图自动滚动") { mode = .manual }
-        started = true; startedAt = Date(); message = mode == .automatic ? "正在自动滚动 · 到底后自动完成" : "在选区内向下滚动 · 无需重新框选"
+        started = true; startedAt = Date(); message = "请在选区内手动向下滚动"
         target?.activate(options: [.activateIgnoringOtherApps])
-        if mode == .automatic { scroll() }
+        if !synthetic {
+            // During live scrolling the source app owns keyboard focus. Release ⌘T with the capture.
+            let chord = KeyChord(17, 1)
+            registeredPinShortcut = HotKeyCenter.shared.register(Self.pinShortcutID, key: chord.key, modifiers: chord.carbonModifiers) { [weak self] in
+                guard let self = self, self.document.editingTextID == nil else { return }
+                self.finish(pin: true)
+            } == noErr
+            activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.updateSpaceShortcut() }
+            updateSpaceShortcut()
+        }
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.tick() }
         self.timer = timer; RunLoop.main.add(timer, forMode: .common)
     }
+    private func updateSpaceShortcut() {
+        let enabled = target?.isActive == true && !pausedForOcclusion && !preparingEditor &&
+            editorWindow == nil && !finishing && completion != nil
+        guard enabled != registeredSpaceShortcut else { return }
+        if enabled {
+            registeredSpaceShortcut = HotKeyCenter.shared.register(Self.spaceShortcutID, key: 49, modifiers: 0) { [weak self] in
+                guard let self, self.target?.isActive == true, self.editorWindow == nil else { return }
+                self.finish(pin: true)
+            } == noErr
+        } else {
+            HotKeyCenter.shared.unregister(Self.spaceShortcutID)
+            registeredSpaceShortcut = false
+        }
+    }
     private func tick() {
-        guard started, !processing, !finishing else { return }
+        guard started, !processing, !finishing, !preparingEditor, editorWindow == nil else { return }
         guard Date().timeIntervalSince(startedAt) < 180 else { message = "已达到捕获时长限制，保留当前结果"; finish(); return }
         guard displaySnapshot == NSScreen.screens.compactMap(\.captureGeometry) else { finish(captureFinalFrame: false); return }
         // Scrolling an inactive window or using another display does not activate its application.
@@ -152,11 +207,12 @@ final class ScrollingCaptureController: ObservableObject {
            owner != targetPID {
             if !paused {
                 paused = true; pausedForOcclusion = true; message = "选区被其他窗口遮挡 · 返回后自动继续"
+                updateSpaceShortcut()
             }
             return
         }
-        if pausedForOcclusion { pausedForOcclusion = false; paused = false; message = "选区已恢复，继续捕获" }
-        guard !paused, Date() >= nextSampleAt else { return }
+        if pausedForOcclusion { pausedForOcclusion = false; paused = false; updateSpaceShortcut(); message = "选区已恢复，继续捕获" }
+        guard !paused else { return }
         sample()
     }
     func retryFirstSample() {
@@ -167,9 +223,11 @@ final class ScrollingCaptureController: ObservableObject {
         guard !processing, let anchor = overlay?.captureAnchor else { return }
         processing = true
         let rect = captureRect, windowID = CGWindowID(anchor.windowNumber), token = generation, stitcher = self.stitcher, provider = frameProvider
+        // Use the unmarked frozen crop before the first wheel tick can move the source.
+        let initial = startAfterFirstSample ? document.image?.cgImage(forProposedRect: nil, context: nil, hints: nil) : nil
         queue.async { [weak self] in
             // The entire mask window and everything above it are excluded; only the original content is captured.
-            let cg = provider(rect, windowID)
+            let cg = initial ?? provider(rect, windowID)
             let frame = cg.flatMap(Self.frame)
             let result = frame.map { stitcher.append($0) }
             let previewFrame: ScrollFrame?
@@ -189,21 +247,19 @@ final class ScrollingCaptureController: ObservableObject {
                 guard let result = result else {
                     self.message = "无法读取选区，请检查屏幕录制权限"; self.paused = true
                     if self.finishing { self.completeOutput() }
+                    else if self.preparingEditor { self.showEditor() }
                     return
                 }
                 self.count = stitcher.count; self.height = stitcher.height
                 switch result {
                 case .added:
-                    self.idleFrames = 0; self.missedFrames = 0; self.preview = thumbnail
-                    self.message = self.started ? (self.mode == .automatic ? "正在自动滚动 · 到底后自动完成" : "连续捕获中 · 在透明选区向下滚动") : "选区已锁定 · 点击开始捕获后，在透明区域滚动"
-                case .unchanged: self.idleFrames += 1
+                    self.needsRealignment = false
+                    self.preview = thumbnail
+                    self.message = self.started ? "在选区内向下滚动，完成后自动复制" : "点击开始捕获后，在选区内向下滚动"
+                case .unchanged: break
                 case .unmatched, .reversed:
-                    self.missedFrames += 1; self.idleFrames = 0
-                    self.message = result == .reversed ? "请向下滚动；当前结果已保留" : "滚动过快或内容变化 · 请回滚少许后缓慢向下"
-                    if self.mode == .automatic && (self.missedFrames >= 3 || result == .reversed) {
-                        self.mode = .manual; self.nextSampleAt = .distantPast
-                        self.message = "已转为手动捕获 · 请回滚少许后缓慢向下，仍在持续捕获"
-                    }
+                    self.needsRealignment = true
+                    self.message = result == .reversed ? "请向下滚动，当前结果已保留" : "滚动过快或内容变化 · 请回滚少许后缓慢向下"
                 case .limit:
                     self.message = "长图已达到大小限制，保留当前结果"; self.finishing = true; self.finalSample = true
                 }
@@ -211,48 +267,89 @@ final class ScrollingCaptureController: ObservableObject {
                     if self.finalSample { self.completeOutput() } else { self.sampleFinalFrame() }
                     return
                 }
+                if self.preparingEditor { self.showEditor(); return }
                 if self.startAfterFirstSample && self.count > 0 {
                     self.startAfterFirstSample = false; self.begin()
                     return
                 }
-                if self.started && !self.paused && self.mode == .automatic {
-                    if self.idleFrames >= 4 {
-                        if self.count <= 1 {
-                            self.mode = .manual; self.nextSampleAt = .distantPast
-                            self.message = "尚未追加滚动画面 · 已转手动捕获，请在透明选区内滚动"
-                        } else { self.completeOutput() }
-                        return
-                    }
-                    // Retry a transient/animating frame before sending another scroll event.
-                    switch result { case .added, .unchanged: self.scroll(); default: self.nextSampleAt = Date().addingTimeInterval(0.12) }
-                }
             }
         }
     }
-    private func scroll() {
-        if let simulatedScroll = simulatedScroll {
-            nextSampleAt = Date().addingTimeInterval(0.45); simulatedScroll(); return
-        }
-        guard let target = target, !target.isTerminated else { paused = true; message = "目标应用已退出，请完成或取消"; return }
-        let distance = min(400, Int(captureRect.height * (slow ? 0.20 : 0.38)))
-        let point = CGPoint(x: captureRect.midX, y: captureRect.midY)
-        guard Self.targetPID(at: point, windows: Self.visibleTargetWindows()) == target.processIdentifier else {
-            paused = true; pausedForOcclusion = true; message = "选区被其他窗口遮挡 · 返回后自动继续"; return
-        }
-        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -Int32(max(12, distance)), wheel2: 0, wheel3: 0) else { return }
-        event.location = point
-        nextSampleAt = Date().addingTimeInterval(0.45)
-        event.post(tap: .cghidEventTap)
-    }
     func togglePause() {
-        guard started, !finishing else { return }
-        if paused && mode == .automatic && !Permissions.requireEventPosting(operation: "长截图自动滚动") { return }
-        paused.toggle(); pausedForOcclusion = false; idleFrames = 0; nextSampleAt = .distantPast
-        if !paused { target?.activate(options: [.activateIgnoringOtherApps]); message = "继续捕获 · 保持在同一个滚动区域" }
+        guard started, !finishing, !preparingEditor, editorWindow == nil else { return }
+        paused.toggle(); pausedForOcclusion = false
+        if paused { message = "已暂停，可标注或继续捕获" }
+        else { target?.activate(options: [.activateIgnoringOtherApps]); message = "继续捕获 · 保持在同一个滚动区域" }
+        updateSpaceShortcut()
     }
-    func finish(captureFinalFrame: Bool = true) {
+    func annotate() {
+        guard started, count > 0, !finishing, !preparingEditor, editorWindow == nil, completion != nil else { return }
+        let wasPaused = paused
+        paused = true; pausedForOcclusion = false; preparingEditor = true
+        updateSpaceShortcut()
+        message = "正在准备长图…"
+        // Let an in-flight append finish before reading the stitcher's rows.
+        if processing { return }
+        if wasPaused { showEditor(); return }
+        // Include a manual scroll between ticks.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self = self, self.completion != nil, !self.finishing, self.preparingEditor else { return }
+            if let target = self.target,
+               Self.targetPID(at: CGPoint(x: self.captureRect.midX, y: self.captureRect.midY), windows: Self.visibleTargetWindows()) != target.processIdentifier {
+                self.showEditor()
+            } else { self.sample() }
+        }
+    }
+    private func updateDocument() -> Bool {
+        guard let frame = stitcher.output, let image = Self.image(frame) else { return false }
+        document.updateScrollingImage(image, footerHeight: stitcher.footerHeight)
+        return true
+    }
+    private func showEditor() {
+        preparingEditor = false
+        guard let anchor = overlay?.captureAnchor, updateDocument() else {
+            updateSpaceShortcut()
+            message = "无法显示长图，请继续捕获或重试"; return
+        }
+        editingBegan = Date()
+        let window = SelectionWindow(contentRect: anchor.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.level = NSWindow.Level(rawValue: CaptureRegionOverlay.level.rawValue + 1)
+        window.isOpaque = false; window.backgroundColor = .clear; window.hasShadow = false
+        window.isReleasedWhenClosed = false; window.sharingType = .none; window.acceptsMouseMovedEvents = true
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let workspace = ScrollingAnnotationWorkspace(frame: CGRect(origin: .zero, size: anchor.frame.size), document: document,
+                                                    pixelScale: CGFloat(stitcher.width) / captureRect.width,
+                                                    mode: .capture(frames: count, resume: { [weak self] in self?.resumeCapture() },
+                                                                   pin: { [weak self] in self?.finish(pin: true) }),
+                                                    complete: { [weak self] in self?.finish() },
+                                                    cancel: { [weak self] in self?.cancel() })
+        window.contentView = workspace; editorWindow = window; toolbar?.orderOut(nil)
+        if !synthetic { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
+        window.makeFirstResponder(workspace.canvas)
+    }
+    private func closeEditor() {
+        guard let window = editorWindow else { return }
+        (window.contentView as? ScrollingAnnotationWorkspace)?.canvas.commitInlineTextEditing()
+        document.hoveredID = nil
+        window.close(); editorWindow = nil
+    }
+    func resumeCapture() {
+        guard editorWindow != nil, !finishing else { return }
+        closeEditor()
+        startedAt.addTimeInterval(Date().timeIntervalSince(editingBegan))
+        toolbar?.orderFrontRegardless()
+        togglePause()
+    }
+    func finish(captureFinalFrame: Bool = true, pin: Bool = false) {
         guard completion != nil, !finishing else { return }
+        if pin {
+            guard count > 0, !preparingEditor else { return }
+            pinOnFinish = true
+        }
+        // While editing, export exactly the reviewed pixels, even if the target changed.
+        if editorWindow != nil { finishing = true; completeOutput(); return }
         finishing = true; finalSample = !captureFinalFrame
+        updateSpaceShortcut()
         timer?.invalidate(); timer = nil; message = "正在拼接最后一帧…"
         if processing { return }
         if captureFinalFrame { sampleFinalFrame() } else { completeOutput() }
@@ -265,7 +362,7 @@ final class ScrollingCaptureController: ObservableObject {
         }
     }
     private func completeOutput() {
-        let output = stitcher.output.flatMap(Self.image).map { Output(image: $0, frames: stitcher.count) }
+        let output = editorWindow != nil || updateDocument() ? Output(document: document, frames: stitcher.count, pin: pinOnFinish) : nil
         let callback = completion; completion = nil; close(); callback?(output)
     }
     func cancel() {
@@ -275,7 +372,15 @@ final class ScrollingCaptureController: ObservableObject {
         close(); callback?(nil)
     }
     private func close() {
+        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
+        activationObserver = nil
+        updateSpaceShortcut()
+        if registeredPinShortcut { HotKeyCenter.shared.unregister(Self.pinShortcutID); registeredPinShortcut = false }
         timer?.invalidate(); timer = nil
+        if editorWindow != nil {
+            closeEditor()
+            target?.activate(options: [.activateIgnoringOtherApps])
+        }
         if let monitor = globalKeyMonitor { NSEvent.removeMonitor(monitor) }; globalKeyMonitor = nil
         if let monitor = localKeyMonitor { NSEvent.removeMonitor(monitor) }; localKeyMonitor = nil
         if let observer = screenObserver { NotificationCenter.default.removeObserver(observer) }; screenObserver = nil
@@ -324,41 +429,88 @@ final class ScrollingCaptureController: ObservableObject {
 
 struct ScrollingCaptureHUD: View {
     @ObservedObject var controller: ScrollingCaptureController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var busy: Bool { controller.finishing || controller.preparingEditor }
+    private var pinShortcut: String { controller.registeredSpaceShortcut ? "空格" : "⌘T" }
+    private var status: String {
+        if controller.finishing { return "正在完成" }
+        if controller.paused { return "已暂停" }
+        return controller.started ? "捕获中" : "准备中"
+    }
+
     var body: some View {
-        VStack(spacing: 9) {
-            HStack {
-                CaptureModeTabs(scrolling: .constant(true)).disabled(true)
-                Text(controller.started ? "捕获中" : "准备中").font(.system(size: 10)).foregroundColor(.secondary)
-                Spacer()
-            }
-            HStack(spacing: 8) {
-                Picker("滚动方式", selection: $controller.mode) {
-                    Text("自动").tag(ScrollingCaptureController.Mode.automatic)
-                    Text("手动").tag(ScrollingCaptureController.Mode.manual)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 110).disabled(controller.started && !controller.paused)
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.96))
                 if let image = controller.preview {
-                    Image(nsImage: image).resizable().scaledToFit().frame(width: 42, height: 42)
+                    Image(nsImage: image).resizable().scaledToFit().padding(3)
+                        .id(controller.count)
+                        .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
                 } else {
-                    Image(systemName: "rectangle.dashed").frame(width: 42, height: 42)
+                    Image(systemName: "rectangle.dashed").font(.title2).foregroundColor(CaptureStyle.muted)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(controller.count > 1 ? "已拼接 \(controller.count) 段 · \(controller.height) px" : controller.count == 1 ? "仅首帧 · \(controller.height) px" : "准备中")
-                        .font(.system(size: 10)).foregroundColor(controller.count == 1 && controller.started ? .orange : .secondary)
-                    Text(controller.message).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(2)
+            }.frame(width: 54, height: 68)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: controller.count)
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(CaptureStyle.line))
+                .overlay(alignment: .trailing) {
+                    VStack(spacing: 2) {
+                        ForEach(0..<min(10, controller.count), id: \.self) { _ in
+                            Capsule().fill(controller.needsRealignment ? Color.orange : CaptureStyle.green)
+                                .frame(width: 3, height: 4).transition(.scale(scale: 0.1, anchor: .top))
+                        }
+                        Spacer(minLength: 0)
+                    }.padding(.vertical, 5).padding(.trailing, 2)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: controller.count)
                 }
-                Spacer(minLength: 0)
-                Button("取消") { controller.cancel() }.help("Esc 取消，保留原剪贴板")
-                if controller.started {
-                    Button(controller.paused ? "继续" : "暂停") { controller.togglePause() }
-                    Button(controller.count > 1 ? "完成" : "保存当前区域") { controller.finish() }
-                        .buttonStyle(RegionCaptureCompleteStyle()).disabled(controller.finishing)
-                } else {
-                    Button(controller.count == 0 && !controller.processing ? "重试" : "开始捕获") {
-                        if controller.count == 0 { controller.retryFirstSample() } else { controller.begin() }
-                    }.buttonStyle(RegionCaptureCompleteStyle()).disabled(controller.processing)
-                }
-            }
-        }.padding(10).buttonStyle(.bordered).controlSize(.small)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Circle().fill(controller.paused ? Color.orange : CaptureStyle.green).frame(width: 7, height: 7)
+                    Text("长截图 · " + status).font(.system(size: 13, weight: .semibold))
+                    if controller.count > 0 {
+                        Text(controller.count == 1 ? "仅首帧 · \(controller.height) px" :
+                                "已拼接 \(controller.count) 段 · \(controller.height) px")
+                            .monospacedDigit().foregroundColor(CaptureStyle.muted)
+                    }
+                    Spacer(minLength: 0)
+                    if controller.started {
+                        Button { controller.togglePause() } label: {
+                            Label(controller.paused ? "继续" : "暂停", systemImage: controller.paused ? "play.fill" : "pause.fill")
+                        }.disabled(busy)
+                        Button { controller.annotate() } label: { Label("标注", systemImage: "pencil") }
+                            .help("暂停捕获，查看并编辑已拼接的长图").disabled(busy)
+                    }
+                }.lineLimit(1).frame(height: 44)
+                Rectangle().fill(CaptureStyle.line).frame(height: 1)
+                HStack(spacing: 6) {
+                    Text(controller.message).foregroundColor(controller.needsRealignment ? Color.orange : CaptureStyle.muted).lineLimit(2)
+                    Spacer(minLength: 0)
+                    if controller.started && !controller.pinOnFinish {
+                        Button { controller.finish(pin: true) } label: {
+                            CapturePinLabel(shortcut: pinShortcut)
+                        }.help(controller.registeredSpaceShortcut ? "完成长截图并贴到屏幕（空格或 ⌘T）" : "完成长截图并贴到屏幕 ⌘T").disabled(busy)
+                        Rectangle().fill(CaptureStyle.line).frame(width: 1, height: 18)
+                    }
+                    Button { controller.cancel() } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "xmark").font(.system(size: 14, weight: .medium))
+                            ShortcutBadge(keys: "Esc")
+                        }
+                    }
+                        .help("Esc 取消，保留原剪贴板").accessibilityLabel("取消")
+                    if controller.started {
+                        Button { controller.finish() } label: {
+                            Label(controller.pinOnFinish ? "完成并贴图 " + pinShortcut : controller.count > 1 ? "完成并复制" : "保存当前区域",
+                                  systemImage: "checkmark").frame(minWidth: 92)
+                        }.buttonStyle(CaptureButtonStyle(prominent: true)).disabled(busy)
+                    } else {
+                        Button(controller.count == 0 && !controller.processing ? "重试" : "开始捕获") {
+                            if controller.count == 0 { controller.retryFirstSample() } else { controller.begin() }
+                        }.buttonStyle(CaptureButtonStyle(prominent: true)).disabled(controller.processing)
+                    }
+                }.frame(maxHeight: .infinity)
+            }.font(.system(size: 12)).buttonStyle(CaptureButtonStyle()).labelStyle(CaptureLabelStyle())
+        }.padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .capturePanel()
     }
 }

@@ -2,23 +2,53 @@ import AppKit
 
 final class ScrollFixtureDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow!
+    private let scroll = NSScrollView()
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let screen = NSScreen.main else { NSApp.terminate(nil); return }
+        guard let screen = NSScreen.screens.first else { NSApp.terminate(nil); return }
         let visible = screen.visibleFrame
         let width = min(1000, visible.width - 100), height = min(700, visible.height - 100)
         let frame = NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2, width: width, height: height)
         window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "iTools 长截图合成测试页面"; window.isReleasedWhenClosed = false
-        let scroll = NSScrollView(frame: NSRect(origin: .zero, size: frame.size))
+        let content = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        let button = NSButton(title: "iTools 区域截图测试", target: nil, action: nil)
+        button.frame = NSRect(x: width / 2 - 110, y: 14, width: 220, height: 32)
+        content.addSubview(button)
+        scroll.frame = NSRect(x: 24, y: 64, width: width - 48, height: height - 88)
         scroll.autoresizingMask = [.width, .height]; scroll.hasVerticalScroller = true
-        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: width - 20, height: 8000))
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: scroll.frame.width - 20, height: 8000))
         text.isEditable = false; text.font = NSFont.systemFont(ofSize: 24)
         text.string = (1...100).map { "Section \($0): iTools scrolling fixture, reference \($0 * 137).\n\nSynthetic scrolling content.\n\n" }.joined()
         text.isVerticallyResizable = true
-        text.textContainer?.containerSize = NSSize(width: width - 20, height: .greatestFiniteMagnitude)
+        text.textContainer?.containerSize = NSSize(width: scroll.frame.width - 20, height: .greatestFiniteMagnitude)
         text.textContainer?.widthTracksTextView = true
-        scroll.documentView = text; window.contentView = scroll
+        scroll.documentView = text; content.addSubview(scroll); window.contentView = content
+        // Only tagged test events read the fixture's named pasteboard. Never read the user's clipboard.
+        let inputs = (0..<3).map { _ in NSTextView(frame: CGRect(x: 0, y: 0, width: 260, height: 30)) }
+        var next = 0
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 9, event.modifierFlags.contains(.command),
+                  event.cgEvent?.getIntegerValueField(.eventSourceUserData) == 0x49545053 else { return event }
+            let board = NSPasteboard(name: .init("app.itools.fixture.\(ProcessInfo.processInfo.processIdentifier)"))
+            guard next < inputs.count, inputs[next].readSelection(from: board, type: .string) else {
+                NSLog("FAIL: tagged paste arrived without a readable string")
+                return nil
+            }
+            next += 1
+            board.clearContents()
+            let acknowledged = board.setString(inputs.prefix(next).map(\.string).joined(separator: "\n"), forType: .init("app.itools.fixture.receipt"))
+            NSLog("Fixture input \(next), receipt written \(acknowledged)")
+            return nil
+        }
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(scrollOnce(_:)), name: .init("app.itools.scrollfixturedebug.scroll"),
+            object: String(ProcessInfo.processInfo.processIdentifier), suspensionBehavior: .deliverImmediately)
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    }
+    @objc private func scrollOnce(_ notification: Notification) {
+        let clip = scroll.contentView
+        clip.scroll(to: CGPoint(x: 0, y: clip.bounds.minY + 120))
+        scroll.reflectScrolledClipView(clip)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

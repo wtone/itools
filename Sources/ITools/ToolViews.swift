@@ -211,12 +211,12 @@ struct UtilitiesPage: View {
     @State private var qrImage: NSImage?
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
-            SectionBlock(title: "窗口布局", detail: "作用于打开 iTools 之前的应用窗口") {
+            SectionBlock(title: "窗口布局", detail: "悬停预览，单击调整上一个应用窗口，Esc 取消预览") {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                     ForEach(WindowLayout.allCases) { layout in
-                        WindowLayoutButton(layout: layout) { model.windows.apply(layout) }
+                        WindowLayoutButton(layout: layout, service: model.windows) { model.windows.apply(layout) }
                     }
-                    WindowLayoutButton(layout: nil) { model.windows.restore() }
+                    WindowLayoutButton(layout: nil, service: model.windows) { model.windows.restore() }
                 }
                 HStack { Text("窗口工具需要辅助功能权限。").font(.system(size: 11)).foregroundColor(.secondary); Button("查看 / 设置窗口快捷键") { model.showShortcutSettings?(.windows) } }
             }
@@ -271,100 +271,280 @@ struct UtilitiesPage: View {
         }
     }
 }
+private enum SettingsTopic: String, CaseIterable {
+    case general = "启动与外观", shortcuts = "快捷操作", modules = "功能模块"
+    case clipboard = "剪贴板面板", history = "历史与隐私", finder = "访达菜单"
+    case access = "系统权限", guide = "功能说明"
+
+    var icon: String {
+        switch self {
+        case .general: return "power"
+        case .shortcuts: return "command"
+        case .modules: return "square.grid.2x2"
+        case .clipboard: return "doc.on.clipboard"
+        case .history: return "clock.arrow.circlepath"
+        case .finder: return "folder"
+        case .access: return "hand.raised"
+        case .guide: return "book"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .general, .finder: return InterfaceStyle.amber
+        case .shortcuts, .guide: return accent
+        case .modules, .history: return InterfaceStyle.violet
+        case .clipboard: return InterfaceStyle.pink
+        case .access: return InterfaceStyle.cyan
+        }
+    }
+}
+
+private struct SettingsPositions: PreferenceKey {
+    static var defaultValue: [SettingsTopic: CGFloat] = [:]
+    static func reduce(value: inout [SettingsTopic: CGFloat], nextValue: () -> [SettingsTopic: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 struct SettingsPage: View {
     @ObservedObject var model: AppModel
     @ObservedObject var clipboard: ClipboardService
     @ObservedObject var monitor: MonitorService
-    @State private var permissionRefresh = 0
+    @ObservedObject var shortcuts: ShortcutManager
     @ObservedObject private var permissions = PermissionCenter.shared
     @AppStorage("appearance") private var appearance = "system"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var current = SettingsTopic.general
+    @State private var finderEnabled = FIFinderSyncController.isExtensionEnabled
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 25) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 330), spacing: 24)], alignment: .leading, spacing: 24) {
-            LoginItemSettingsView(controller: model.loginItem, minimumHeight: 205)
-            SectionBlock(title: "快捷键与操作指南", detail: "分类查看、直接编辑；在其他应用中也可呼出", minimumHeight: 205) {
-                HStack {
-                    Button("打开快捷键与操作指南…") { model.showShortcutSettings?(nil) }
-                    Spacer()
-                }
-                Text("常用操作已预设按键，其余功能可按需分配。重复或无法注册的组合会提示；修改立即保存。").font(.system(size: 12)).foregroundColor(.secondary)
-            }
-            }
-            ClipboardPanelSettingsView(preferences: model.clipboardPanel, open: { model.showClipboard?(false) })
-            SectionBlock(title: "Finder 右键菜单", detail: "勾选常用操作显示在一级，其他操作保留在 iTools 子菜单") {
-                HStack {
-                    FinderMenuSettingsButton(preferences: model.finderMenu)
-                    Spacer()
-                    FinderMenuSelectionSummary(preferences: model.finderMenu)
-                }
-            }
-            SectionBlock(title: "顶部快捷面板", detail: "点击工具箱或指标打开，右键保留文字菜单") {
-                DisclosureGroup("自定义快捷入口与排序") { QuickPanelSettingsView(preferences: model.quickPanel).padding(.top, 12) }
-            }
-            SectionBlock(title: "功能模块") {
-                Toggle("截图与录制", isOn: $model.captureEnabled).disabled(model.recorder.isActive || model.capture.busy)
-                Toggle("剪贴板历史", isOn: $clipboard.enabled)
-                Toggle("访达与文件工具", isOn: $model.filesEnabled)
-                Toggle("系统状态监控", isOn: $monitor.enabled)
-                Text("关闭剪贴板或监控会停止其采样计时器。截图和文件工具只在执行操作时工作。").font(.system(size: 11)).foregroundColor(.secondary)
-            }
-            SectionBlock(title: "系统权限") {
-                PermissionRow(title: "屏幕录制", detail: "用于截图、屏幕文字识别和录屏；部分变更需重新打开应用", allowed: permissions.screen) { permissions.show(.screen) }
-                PermissionRow(title: "辅助功能", detail: "窗口控制；状态来自当前运行的 iTools", allowed: permissions.accessibility) { permissions.show(.accessibility) }
-                PermissionRow(title: "粘贴与模拟按键", detail: "等待目标应用就绪后发送按键，与辅助功能一起检查", allowed: permissions.accessibility && permissions.eventPosting) { permissions.show(.accessibility, operation: "直接粘贴") }
-                PermissionRow(title: "麦克风", detail: "仅在选择录音时请求", allowed: permissions.microphone == .authorized) { permissions.show(.microphone) }
-                HStack { Text("自动化").font(.system(size: 13, weight: .medium)); Text("切换外观、Dock 或 Finder 操作时分别申请").font(.system(size: 11)).foregroundColor(.secondary); Spacer(); Button("查看授权说明") { permissions.show(.automation) } }
-                PermissionRow(title: "访达扩展", detail: "将 iTools 操作加入访达右键菜单", allowed: FIFinderSyncController.isExtensionEnabled) { FIFinderSyncController.showExtensionManagementInterface() }
-                Button("刷新权限状态") { permissions.refresh(); permissionRefresh += 1 }
-            }.id(permissionRefresh).onAppear { permissions.refresh() }
-            SectionBlock(title: "剪贴板保留规则") {
-                HStack {
-                    Picker("最多保存", selection: $clipboard.maxCount) { Text("100 项").tag(100); Text("300 项").tag(300); Text("1000 项").tag(1000) }.frame(width: 220)
-                    Picker("保留时间", selection: $clipboard.retentionDays) { Text("7 天").tag(7); Text("30 天").tag(30); Text("90 天").tag(90) }.frame(width: 220)
-                }
-                Text("不记录这些应用（Bundle ID，以英文逗号分隔）").font(.system(size: 12))
-                TextField("排除应用", text: $clipboard.excludedApps).textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("保存规则") { clipboard.saveSettings(); NoticeCenter.shared.success("剪贴板规则已保存") }
-                    Spacer()
-                    Button("打开数据文件夹") {
-                        NoticeCenter.shared.perform {
-                            try FileManager.default.createDirectory(at: Storage.root, withIntermediateDirectories: true)
-                            NSWorkspace.shared.open(Storage.root)
-                        }
+        ScrollViewReader { proxy in
+            HStack(alignment: .top, spacing: 10) {
+                GeometryReader { viewport in
+                    GlassScrollView(softIndicators: true) {
+                        VStack(spacing: 8) {
+                            ForEach(SettingsTopic.allCases, id: \.self) { topic in
+                                card(topic)
+                                    .padding(.top, 8)
+                                    .frame(minHeight: topic == .guide ? viewport.size.height : nil, alignment: .top)
+                                    .background(GeometryReader { geo in
+                                        Color.clear.preference(key: SettingsPositions.self,
+                                            value: [topic: geo.frame(in: .named("settings")).minY])
+                                    })
+                                    .id(topic)
+                            }
+                        }.padding(.leading, 30).padding(.trailing, 10).padding(.bottom, 12)
+                    }
+                    .coordinateSpace(name: "settings")
+                    .onPreferenceChange(SettingsPositions.self) { positions in
+                        current = SettingsTopic.allCases.last { (positions[$0] ?? .infinity) <= 16 } ?? .general
                     }
                 }
-                Text("数据保存在 ~/Library/Application Support/ITools。历史文件为本地 JSON，未额外加密；导出备份也可能含私人内容。").font(.system(size: 11)).foregroundColor(.secondary)
-            }
-            SectionBlock(title: "外观") {
-                Picker("主题", selection: $appearance) { Text("跟随系统").tag("system"); Text("浅色").tag("light"); Text("深色").tag("dark") }
-                    .pickerStyle(.segmented).frame(width: 330)
-                    .onChange(of: appearance) { value in NSApp.appearance = value == "system" ? nil : NSAppearance(named: value == "dark" ? .darkAqua : .aqua) }
-            }
-            SectionBlock(title: "能力与实现情况") {
-                ForEach(CapabilityCatalog.all) { capability in
-                    HStack(alignment: .top, spacing: 12) {
-                        Text(capability.state.rawValue).font(.system(size: 10, weight: .medium))
-                            .foregroundColor(capability.state == .builtIn ? .green : .secondary).frame(width: 44)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(capability.title).font(.system(size: 12, weight: .medium))
-                            Text(capability.note).font(.system(size: 11)).foregroundColor(.secondary)
-                        }
-                        Spacer()
-                    }.padding(.vertical, 4)
+                VStack(spacing: 3) {
+                    ForEach(SettingsTopic.allCases, id: \.self) { topic in
+                        indexButton(topic, proxy: proxy)
+                    }
                 }
+                .padding(6).frame(width: 123).instrumentSurface(radius: 13)
+                .padding(.trailing, 18).padding(.top, 8)
+            }
+        }
+        .onAppear { permissions.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            finderEnabled = FIFinderSyncController.isExtensionEnabled
+        }
+    }
+
+    private func indexButton(_ topic: SettingsTopic, proxy: ScrollViewProxy) -> some View {
+        let active = current == topic
+        let locate = {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                proxy.scrollTo(topic, anchor: .top)
+            }
+        }
+        return Button(action: locate) {
+            HStack(spacing: 7) {
+                Image(systemName: topic.icon).frame(width: 16)
+                Text(topic.rawValue).lineLimit(1)
+            }
+            .font(.system(size: 12, weight: active ? .semibold : .regular))
+            .foregroundColor(active ? accent : InterfaceStyle.text)
+            .padding(.horizontal, 9).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(active ? accent.opacity(0.13) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(HoverNavigation(select: locate))
+        .accessibilityAddTraits(active ? [.isSelected] : [])
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)
+    }
+
+    private func card(_ topic: SettingsTopic) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 9) {
+                InstrumentIcon(name: topic.icon, color: topic.color, size: 25)
+                Text(topic.rawValue).font(.system(size: 15, weight: .semibold))
+                Spacer()
+                if topic == .access {
+                    Button("刷新状态") {
+                        permissions.refresh()
+                        finderEnabled = FIFinderSyncController.isExtensionEnabled
+                    }.controlSize(.small)
+                }
+            }
+            switch topic {
+            case .general:
+                LoginItemSettingsView(controller: model.loginItem)
+                Divider()
+                HStack {
+                    Text("界面主题")
+                    Spacer()
+                    Picker("界面主题", selection: $appearance) {
+                        Text("跟随系统").tag("system"); Text("浅色").tag("light"); Text("深色").tag("dark")
+                    }
+                    .labelsHidden().pickerStyle(.segmented).frame(width: 228)
+                    .onChange(of: appearance) { value in
+                        NSApp.appearance = value == "system" ? nil : NSAppearance(named: value == "dark" ? .darkAqua : .aqua)
+                    }
+                }
+            case .shortcuts: shortcutOptions
+            case .modules: moduleOptions
+            case .clipboard:
+                ClipboardPanelSettingsView(preferences: model.clipboardPanel, shortcuts: shortcuts,
+                    open: { model.showClipboard?($0) })
+            case .history: historyOptions
+            case .finder:
+                HStack {
+                    FinderMenuSelectionSummary(preferences: model.finderMenu)
+                    Spacer()
+                    FinderMenuSettingsButton(preferences: model.finderMenu)
+                }
+                Text("勾选的操作直接显示在访达右键菜单，其余操作保留在「iTools 访达工具」子菜单。")
+                    .font(.system(size: 12)).foregroundColor(.secondary)
+            case .access: permissionOptions
+            case .guide:
+                ForEach(CapabilityCatalog.all) { capability in
+                    HStack(alignment: .top, spacing: 10) {
+                        Text(capability.state.rawValue).font(.system(size: 11, weight: .medium))
+                            .foregroundColor(capability.state == .builtIn ? .green : .secondary)
+                            .frame(width: 46, alignment: .leading)
+                        SettingLabel(title: capability.title, detail: capability.note)
+                    }
+                }
+            }
+        }.font(.system(size: 13)).padding(17)
+            .frame(maxWidth: .infinity, alignment: .leading).instrumentSurface(radius: 15)
+    }
+
+    @ViewBuilder private var shortcutOptions: some View {
+        HStack {
+            SettingLabel(title: "快捷键与操作指南", detail: "修改后自动保存，重复的组合会提示。", keys: shortcuts.hint("app.guide"))
+            Spacer()
+            Button("查看与编辑…") { model.showShortcutSettings?(nil) }
+        }
+        Divider()
+        HStack {
+            SettingLabel(title: "顶部快捷面板", detail: "左键打开面板，右键打开文字菜单。", keys: shortcuts.hint("app.toolbox"))
+            Spacer()
+            Button("打开面板") { model.showToolbox?() }
+        }
+        DisclosureGroup("自定义面板入口与排序") {
+            QuickPanelSettingsView(preferences: model.quickPanel, shortcuts: shortcuts).padding(.top, 12)
+        }
+    }
+
+    private var moduleOptions: some View {
+        VStack(spacing: 10) {
+            module("截图与录制", enabled: $model.captureEnabled, action: "区域截图", command: "quick.screenshot")
+                .disabled(model.recorder.isActive || model.capture.busy)
+            module("剪贴板历史", enabled: $clipboard.enabled, action: "记录开关", command: "clipboard.record")
+            module("访达与文件工具", enabled: $model.filesEnabled, action: "打开访达工具", command: "quick.files")
+            module("系统状态监控", enabled: $monitor.enabled, action: "监控开关", command: "monitor.toggle")
+            Text("关闭剪贴板历史或系统监控后，将停止记录或采样。").font(.system(size: 11))
+                .foregroundColor(InterfaceStyle.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func module(_ title: String, enabled: Binding<Bool>, action: String, command: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            if let keys = shortcuts.hint(command) {
+                Text(action).font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary)
+                ShortcutBadge(keys: keys)
+            }
+            Toggle(title, isOn: enabled).labelsHidden().toggleStyle(.switch).controlSize(.small).padding(.leading, 5)
+        }
+    }
+
+    @ViewBuilder private var historyOptions: some View {
+        HStack(spacing: 20) {
+            Picker("最多保存", selection: $clipboard.maxCount) {
+                Text("100 项").tag(100); Text("300 项").tag(300); Text("1000 项").tag(1000)
+            }
+            Picker("保留时间", selection: $clipboard.retentionDays) {
+                Text("7 天").tag(7); Text("30 天").tag(30); Text("90 天").tag(90)
+            }
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            Text("不记录这些应用")
+            TextField("输入应用的 Bundle ID，多个应用用英文逗号分隔", text: $clipboard.excludedApps).textFieldStyle(.roundedBorder)
+        }
+        Text("历史记录以未加密的 JSON 文件保存在这台 Mac 上。导出备份也可能包含私人内容。")
+            .font(.system(size: 11)).foregroundColor(.secondary)
+        HStack {
+            Button("打开数据文件夹") {
+                NoticeCenter.shared.perform {
+                    try FileManager.default.createDirectory(at: Storage.root, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(Storage.root)
+                }
+            }
+            Spacer()
+            Button("保存规则") { clipboard.saveSettings(); NoticeCenter.shared.success("剪贴板规则已保存") }
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var permissionOptions: some View {
+        VStack(spacing: 13) {
+            PermissionRow(title: "屏幕录制", detail: "截图、屏幕文字识别与录屏，授权后可能需要重启应用。", allowed: permissions.screen) { permissions.show(.screen) }
+            PermissionRow(title: "辅助功能", detail: "移动窗口、调整大小与分屏。", allowed: permissions.accessibility) { permissions.show(.accessibility) }
+            PermissionRow(title: "粘贴与模拟按键", detail: "从剪贴板面板直接粘贴到之前的应用。", allowed: permissions.accessibility && permissions.eventPosting) { permissions.show(.accessibility, operation: "直接粘贴") }
+            PermissionRow(title: "麦克风", detail: "选择录音时申请。", allowed: permissions.microphone == .authorized) { permissions.show(.microphone) }
+            PermissionRow(title: "自动化", detail: "切换外观、Dock 或操作访达时分别申请。", allowed: nil) { permissions.show(.automation) }
+            PermissionRow(title: "访达扩展", detail: "将 iTools 操作加入访达右键菜单。", allowed: finderEnabled) { FIFinderSyncController.showExtensionManagementInterface() }
+        }
+    }
+}
+
+struct SettingLabel: View {
+    let title: String
+    var detail = ""
+    var keys: String? = nil
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 7) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                ShortcutBadge(keys: keys)
+            }
+            if !detail.isEmpty {
+                Text(detail).font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 }
-struct PermissionRow: View {
-    let title: String; let detail: String; let allowed: Bool; let action: () -> Void
+
+private struct PermissionRow: View {
+    let title: String; let detail: String; let allowed: Bool?; let action: () -> Void
     var body: some View {
-        HStack {
-            Image(systemName: allowed ? "checkmark.circle.fill" : "circle").foregroundColor(allowed ? .green : .secondary)
-            VStack(alignment: .leading, spacing: 4) { Text(title).font(.system(size: 13, weight: .medium)); Text(detail).font(.system(size: 11)).foregroundColor(.secondary) }
+        HStack(spacing: 10) {
+            Image(systemName: allowed == nil ? "info.circle" : allowed == true ? "checkmark.circle.fill" : "circle")
+                .foregroundColor(allowed == true ? .green : .secondary)
+            SettingLabel(title: title, detail: detail)
             Spacer()
-            Button(allowed ? "管理权限" : "前往设置", action: action)
-        }.padding(.vertical, 5)
+            Button(allowed == nil ? "授权说明" : allowed == true ? "管理权限" : "前往设置", action: action)
+        }
     }
 }

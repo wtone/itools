@@ -5,13 +5,13 @@ import IToolsCore
 
 struct ClipboardHistoryCard: View {
     let entry: ClipEntry
+    let service: ClipboardService
     let index: Int
     let selected: Bool
     let snippets: Bool
     let numberModifier: ClipboardNumberModifier
     let use: (Bool, Bool) -> Void
     let clickRecord: (Bool) -> Void
-    @State private var hovering = false
     private var title: String {
         if snippets { return "快捷短语" }
         switch entry.kind {
@@ -38,7 +38,6 @@ struct ClipboardHistoryCard: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(title).font(.system(size: 12, weight: .semibold))
-                    if entry.pinned { Image(systemName: "star.fill").font(.system(size: 9)).help("已收藏") }
                     Spacer(minLength: 0)
                     if let icon = source.icon { Image(nsImage: icon).resizable().frame(width: 19, height: 19) }
                     else { Image(systemName: snippets ? "text.bubble" : "app").font(.system(size: 16)) }
@@ -49,7 +48,7 @@ struct ClipboardHistoryCard: View {
                     Text(source.name).lineLimit(1).truncationMode(.middle)
                 }.font(.system(size: 10)).foregroundColor(ClipboardPanelPalette.headerInk.opacity(0.82))
             }.foregroundColor(ClipboardPanelPalette.headerInk)
-                .padding(.horizontal, 11).padding(.vertical, 8).background(headerColor)
+                .padding(.horizontal, 11).padding(.vertical, 8).background(headerColor.opacity(0.18))
             .clipboardRecordActions(copy: { clickRecord(false) }, paste: { clickRecord(true) })
             GeometryReader { geometry in
                 Group {
@@ -81,19 +80,66 @@ struct ClipboardHistoryCard: View {
                     Text(detail).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
                     Spacer(minLength: 0)
                 }.clipboardRecordActions(copy: { clickRecord(false) }, paste: { clickRecord(true) })
+                if !snippets {
+                    ClipboardFavoriteButton(entry: entry, service: service)
+                    ClipboardQueueButton(entry: entry, service: service)
+                }
                 Button { use(false, false) } label: { Text("复制").frame(height: 22).contentShape(Rectangle()) }
                 .buttonStyle(.plain).help("复制这条内容").accessibilityLabel("复制第 \(index + 1) 条内容")
                 Button { use(true, false) } label: { Text("粘贴").frame(height: 22).contentShape(Rectangle()) }
                 .buttonStyle(.plain).help("粘贴到之前的应用").accessibilityLabel("粘贴第 \(index + 1) 条内容")
             }.font(.system(size: 11)).foregroundColor(accent).padding(.horizontal, 9).padding(.vertical, 5)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ClipboardPanelPalette.cardFill.opacity(0.82)).clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(headerColor.opacity(selected ? 1 : hovering ? 0.72 : 0.3), lineWidth: selected ? 2.5 : 1))
+        .modifier(ClipboardCardSurface(tint: headerColor, selected: selected, radius: 12))
         .foregroundColor(ClipboardPanelPalette.text)
-        .onHover { hovering = $0 }
-        .help(ClipboardRecordInteraction.hint)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("第 \(index + 1) 条，\(title)，来自\(source.name)" + (selected ? "，已选择" : ""))
+    }
+}
+
+struct ClipboardCardSurface: ViewModifier {
+    let tint: Color
+    let selected: Bool
+    let radius: CGFloat
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(tint.opacity(hovering ? 0.08 : 0))
+            .background(ClipboardPanelPalette.cardFill.opacity(hovering ? 1 : 0.88))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(tint.opacity(hovering || selected ? 1 : 0.27),
+                                        lineWidth: hovering ? 2.5 : selected ? 2 : 1).allowsHitTesting(false))
+            .offset(y: hovering && !reduceMotion ? -3 : 0)
+            .shadow(color: tint.opacity(hovering ? 0.30 : 0), radius: 5, y: 3)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+            .onHover { hovering = $0 }
+    }
+}
+
+struct ClipboardFavoriteButton: View {
+    let entry: ClipEntry
+    let service: ClipboardService
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let title = entry.pinned ? "取消收藏" : "加入收藏"
+        let tint = ClipboardPanelPalette.favoriteCategory
+        Button { service.pin(entry) } label: {
+            Image(systemName: entry.pinned ? "heart.fill" : "heart")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(entry.pinned || hovering ? tint : ClipboardPanelPalette.secondary)
+                .scaleEffect(hovering && !reduceMotion ? 1.14 : 1)
+                .frame(width: 22, height: 22)
+                .background(tint.opacity(hovering ? 0.18 : entry.pinned ? 0.10 : 0), in: Circle())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(title).accessibilityLabel(title)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
+        .onHover { hovering = $0 }
     }
 }
 
@@ -101,14 +147,15 @@ enum ClipboardPanelPalette {
     static let text = adaptive(0x202631, 0xEEF1F6)
     static let secondary = adaptive(0x626975, 0xD0D4DC)
     static let cardFill = adaptive(0xFFFFFF, 0x535B65)
-    static let headerInk = adaptive(0x24332D, 0x24332D)
-    static let all = adaptive(0xE982C8, 0xEFA0D6)
-    static let textCategory = adaptive(0x61D575, 0x6CDA86)
-    static let imageCategory = adaptive(0xF7CA62, 0xF7D077)
-    static let fileCategory = adaptive(0x79CCF0, 0x8CD5F3)
-    static let favoriteCategory = adaptive(0xBE9AF0, 0xC8ACF4)
+    static let headerInk = adaptive(0x24334A, 0xFFFFFF)
+    static let all = adaptive(0x526EF2, 0xA6B7FF)
+    static let textCategory = adaptive(0x069E84, 0x69E3C7)
+    static let imageCategory = adaptive(0x935EE4, 0xCCABFF)
+    static let fileCategory = adaptive(0x218AD4, 0x79D5FF)
+    static let favoriteCategory = adaptive(0xE84672, 0xFF9EBA)
+    static let snippetCategory = adaptive(0xD77B0D, 0xFFD086)
     static func category(_ kind: ClipKind, snippets: Bool = false) -> Color {
-        if snippets { return favoriteCategory }
+        if snippets { return snippetCategory }
         switch kind { case .text: return textCategory; case .image: return imageCategory; case .files: return fileCategory }
     }
     static func filter(_ title: String) -> Color {

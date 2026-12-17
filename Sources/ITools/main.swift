@@ -5,6 +5,15 @@ import Carbon
 import IToolsCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    static let mainWindowID = NSUserInterfaceItemIdentifier("IToolsMainWindow")
+    static let showInDockKey = "showInDock"
+
+    @discardableResult
+    static func applyDockVisibility(_ visible: Bool) -> Bool {
+        let policy: NSApplication.ActivationPolicy = visible ? .regular : .accessory
+        return NSApp.activationPolicy() == policy || NSApp.setActivationPolicy(policy)
+    }
+
     let model = AppModel()
     private var window: NSWindow!
     private var status: NSStatusItem!
@@ -61,10 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // Remember the source app before showing any iTools window or requesting access.
         AppFocus.shared.captureFrontmost()
-        NSApp.setActivationPolicy((launchedAtLogin || launchedForFinderAction) && !smoke ? .accessory : .regular)
+        Self.applyDockVisibility(UserDefaults.standard.bool(forKey: Self.showInDockKey))
         let appearance = UserDefaults.standard.string(forKey: "appearance") ?? "system"
         NSApp.appearance = appearance == "system" ? nil : NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 790), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.identifier = Self.mainWindowID
         window.title = "iTools"; window.minSize = NSSize(width: 990, height: 730)
         window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -144,6 +154,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 return
             }
+            // The checks create key windows and run nested event loops. Start after launch
+            // and outside a main dispatch block so that AppKit and frame callbacks can run.
+            func startChecks() {
+                Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { _ in self.runSmokeTest() }
+            }
             if ProcessInfo.processInfo.arguments.contains("--quick-panel-screen-test") {
                 let destination = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ITOOLS_SMOKE_OUTPUT"] ?? NSTemporaryDirectory() + "itools-screen-test")
                 try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
@@ -152,10 +167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     self.quickPanelController?.verifyScreenStability(destination: destination) { error in
                         if let error = error { print("FAIL: \(error.localizedDescription)"); exit(16) }
-                        self.runSmokeTest()
+                        startChecks()
                     }
                 }
-            } else { runSmokeTest() }
+            } else { startChecks() }
             return
         }
         if ProcessInfo.processInfo.arguments.contains("--login-item-test") {
@@ -190,7 +205,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     func showWindow() {
-        NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         if let permission = PermissionCenter.shared.windowForChecks, permission.isVisible { permission.makeKeyAndOrderFront(nil) }
     }
@@ -276,6 +290,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } else { quickPanelController?.toggle(relativeTo: sender) }
     }
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        model.windows.preview(item?.representedObject as? WindowLayout)
+    }
+    func menuDidClose(_ menu: NSMenu) { model.windows.cancelPreview() }
     func menuWillOpen(_ menu: NSMenu) {
         menu.removeAllItems(); menuActions.removeAll()
         add("打开 iTools", menu: menu) { self.showWindow() }
@@ -285,11 +303,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("快捷键与操作指南    " + model.shortcuts.display("app.guide"), menu: menu) { self.model.showShortcutSettings?(nil) }
         add("粘贴队列下一项    " + model.shortcuts.display("clipboard.next"), menu: menu) { self.model.clipboard.pasteNext() }
         add(model.clipboard.enabled ? "暂停剪贴板记录" : "开启剪贴板记录", menu: menu) { self.model.clipboard.enabled.toggle() }
-        if model.recorder.isActive {
-            add("停止录制并保存", menu: menu) { self.model.recorder.stop() }
+        if model.recorder.isActive && model.recorder.state != .stopping {
+            if model.recorder.state == .recording || model.recorder.state == .paused {
+                add(model.recorder.state == .paused ? "继续录制" : "暂停录制", menu: menu) { self.model.recorder.pauseResume() }
+            }
+            add(model.recorder.state == .preparing ? "取消录制准备" : "停止录制并保存", menu: menu) { self.model.recorder.stop() }
         }
         menu.addItem(.separator())
-        for layout in [WindowLayout.left, .right, .maximize] { add(layout.title, menu: menu) { self.model.windows.apply(layout) } }
+        for layout in [WindowLayout.left, .right, .maximize] {
+            add(layout.title, menu: menu) { self.model.windows.apply(layout) }
+            menu.items.last?.representedObject = layout
+        }
         add("还原窗口", menu: menu) { self.model.windows.restore() }
         add(model.awake.active ? "停止防休眠" : "保持唤醒 30 分钟", menu: menu) { if self.model.awake.active { self.model.awake.stop() } else { self.model.awake.start(minutes: 30, keepDisplay: false) } }
         menu.addItem(.separator())

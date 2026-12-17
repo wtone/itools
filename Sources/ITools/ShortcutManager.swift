@@ -23,6 +23,9 @@ final class ShortcutManager: ObservableObject {
     private var observer: AnyCancellable?
     init() { observer = preferences.objectWillChange.sink { [weak self] in self?.objectWillChange.send() } }
     func display(_ id: String) -> String { preferences.bindings[id]?.display ?? "未设置" }
+    func hint(_ id: String) -> String? {
+        failures[id] == nil ? preferences.bindings[id]?.display : nil
+    }
     func start() { started = true; rebuild() }
     func stop() { started = false; HotKeyCenter.shared.stop() }
     func suspend(_ value: Bool) { suspended = value; rebuild() }
@@ -122,14 +125,15 @@ extension AppModel {
         if id.hasPrefix("capture.") || id.hasPrefix("record.") || id.hasPrefix("mark.") {
             guard captureEnabled else { navigate(.settings); NoticeCenter.shared.success("请先启用截图与录制模块"); return }
             if id.hasPrefix("mark."), let tool = MarkTool(rawValue: String(id.dropFirst(5))) { navigate(.capture); capture.document.tool = tool; return }
-            if !["capture.full","capture.delay"].contains(id) { navigate(.capture) }
+            if id == "capture.pin" { capture.pin(); return }
+            if !["capture.full","capture.delay","record.pause","record.stop","record.region","record.full"].contains(id) { navigate(.capture) }
             switch id {
             case "capture.full": capture.capture(fullScreen: true)
             case "capture.delay": capture.capture(delay: 5)
             case "capture.open": capture.openImage()
-            case "capture.copy", "capture.export", "capture.pin", "capture.ocr", "capture.undo":
+            case "capture.copy", "capture.export", "capture.ocr", "capture.undo":
                 guard capture.document.image != nil else { NoticeCenter.shared.success("请先截图或打开一张图片"); return }
-                switch id { case "capture.copy": capture.copyImage(); case "capture.export": capture.exportImage(); case "capture.pin": capture.pin(); case "capture.ocr": capture.recognize(); default: capture.document.undo() }
+                switch id { case "capture.copy": capture.copyImage(); case "capture.export": capture.exportImage(); case "capture.ocr": capture.recognize(); default: capture.document.undo() }
             case "capture.stitch": capture.stitch()
             case "record.full": recorder.start()
             case "record.region": recorder.selectRegion()

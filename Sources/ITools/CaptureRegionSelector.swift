@@ -78,6 +78,7 @@ final class SelectionWindow: NSWindow {
 
 /// A genuinely transparent hole rather than a border drawn over a uniformly dimmed screen.
 class CaptureRegionMaskView: NSView {
+    var borderColor = NSColor.systemBlue
     var clearRegion: CGRect? { didSet { needsDisplay = true } }
     override var isOpaque: Bool { false }
     override func draw(_ dirtyRect: NSRect) {
@@ -88,7 +89,7 @@ class CaptureRegionMaskView: NSView {
         if let hole = hole, !hole.isNull, !hole.isEmpty { mask.appendRect(hole) }
         NSColor(calibratedWhite: 0.08, alpha: 0.36).setFill(); mask.fill()
         if let hole = hole, !hole.isNull, !hole.isEmpty {
-            NSColor.systemBlue.setStroke()
+            borderColor.setStroke()
             let border = NSBezierPath(rect: hole.insetBy(dx: -1, dy: -1))
             border.lineWidth = 2; border.stroke()
         }
@@ -110,6 +111,7 @@ final class CaptureRegionOverlay {
             window.hasShadow = false; window.ignoresMouseEvents = true; window.isReleasedWhenClosed = false
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; window.sharingType = .none
             let view = CaptureRegionMaskView(frame: CGRect(origin: .zero, size: display.frame.size))
+            view.borderColor = CaptureStyle.selection
             if display.id == selectedDisplayID { view.clearRegion = display.localPoints(fromGlobal: selection); captureAnchor = window }
             window.contentView = view; windows.append(window)
         }

@@ -40,9 +40,9 @@ func launch(_ configuration: NSWorkspace.OpenConfiguration, target: URL? = nil) 
     check(failure == nil, "launch failed: \(String(describing: failure))")
     return result
 }
-func config(mode: String = "lifecycle") -> NSWorkspace.OpenConfiguration {
+func config(mode: String = "lifecycle", showInDock: Bool = false) -> NSWorkspace.OpenConfiguration {
     let config = LoginLaunch.configuration()
-    config.arguments = ["--login-item-test"]
+    config.arguments = ["--login-item-test", "-showInDock", showInDock ? "YES" : "NO"]
     config.environment = ["ITOOLS_LOGIN_TEST_OUTPUT": output.path, "ITOOLS_LOGIN_TEST_MODE": mode]
     return config
 }
@@ -80,8 +80,8 @@ manual.appleEvent = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventCl
     returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
 _ = launch(manual)
 check(waitFor { receipt("launch.json")?["windowVisible"] as? Bool == true }, "manual reopen failed to show main window")
-check(receipt("launch.json")?["accessory"] as? Bool == false, "manual reopen did not restore regular app policy")
-print("PASS: repeat login keeps window hidden; manual reopen shows main window and reuses same process")
+check(receipt("launch.json")?["accessory"] as? Bool == true, "manual reopen showed a hidden Dock icon")
+print("PASS: repeat login keeps window hidden; manual reopen shows the main window without a Dock icon")
 quit(); running = nil
 
 try? FileManager.default.removeItem(at: output.appendingPathComponent("registration.json"))
@@ -97,8 +97,10 @@ if let result = receipt("registration.json") {
     print("SKIP: an existing or unavailable system registration was preserved; inspect launch.json")
 }
 // A new process must read the OS state rather than a checkbox saved in memory.
-running = launch(config())
+running = launch(config(showInDock: true))
 check(waitFor { receipt("launch.json")?["pid"] as? Int == running.map { Int($0.processIdentifier) } }, "restart receipt missing")
 check(receipt("launch.json")?["registration"] as? String == cold["registration"] as? String, "registration state changed across process restart")
+check(receipt("launch.json")?["accessory"] as? Bool == false && receipt("launch.json")?["windowVisible"] as? Bool == false
+      && receipt("launch.json")?["statusItem"] as? Bool == true, "Dock opt-in changed login window or menu bar behavior")
 quit()
 print("PASS: fresh process reads original system status; test processes closed normally")

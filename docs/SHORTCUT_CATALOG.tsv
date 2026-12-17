@@ -69,10 +69,14 @@
 窗口布局	居中三分之一	未设置	window.middleThird
 窗口布局	右侧三分之一	未设置	window.lastThird
 窗口布局	居中	未设置	window.center
+截图与标注	标注 · 选择与移动	未设置	mark.选择与移动
 截图与标注	标注 · 画笔	未设置	mark.画笔
+截图与标注	标注 · 线条	未设置	mark.线条
 截图与标注	标注 · 矩形	未设置	mark.矩形
+截图与标注	标注 · 椭圆	未设置	mark.椭圆
 截图与标注	标注 · 箭头	未设置	mark.箭头
 截图与标注	标注 · 文字	未设置	mark.文字
+截图与标注	标注 · 填充色块	未设置	mark.填充色块
 截图与标注	标注 · 遮盖	未设置	mark.遮盖
 截图与标注	标注 · 裁剪	未设置	mark.裁剪
 系统监控	菜单栏显示 / 隐藏 CPU	未设置	metric.cpu
@@ -113,6 +117,7 @@
 文件 · 图标、分享与打开	隔空投送…	未设置	file.airdrop
 文件 · 图标、分享与打开	进入终端	未设置	file.terminal
 文件 · 图标、分享与打开	选择打开方式…	未设置	file.open-with
+文件 · 显示、权限与清理	显示/不显示隐藏文件	未设置	file.toggle-hidden-files
 文件 · 显示、权限与清理	取消隐藏已选文件	未设置	file.show
 文件 · 显示、权限与清理	隐藏已选文件	未设置	file.hide
 文件 · 显示、权限与清理	隐藏 / 显示文件扩展名	未设置	file.extension

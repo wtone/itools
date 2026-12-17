@@ -36,7 +36,7 @@ struct ShortcutGuideView: View {
         state.isSearching ? matchesHelp("剪贴板 交互 显示 数字快捷键 1–9 修饰键 屏幕 底部 卡片 布局 横向 竖向 复制 粘贴 回车 双击") : state.category == .clipboard
     }
     private var showLocalGuide: Bool {
-        state.isSearching ? matchesHelp("剪贴板 面板内按键 固定按键 数字 1–9 方向键 复制 纯文本 搜索 收藏 返回 Esc ⌘F ⌘C ⇧⌘C ⌘P " + clipboard.numberModifier.symbol) : state.category == .clipboard
+        state.isSearching ? matchesHelp("剪贴板 面板内按键 固定按键 数字 1–9 方向键 复制 纯文本 搜索 收藏 悬停图片 空格贴图 返回 Esc ⌘F ⌘C ⇧⌘C ⌘P " + clipboard.numberModifier.symbol) : state.category == .clipboard
     }
     var body: some View {
         GeometryReader { geometry in
@@ -178,6 +178,7 @@ struct ShortcutGuideView: View {
                 localKey("选择内容", "↑ ↓ ← →")
                 localKey("使用内容 / 纯文本", "↩ / ⇧↩")
                 localKey("复制 / 纯文本复制", "⌘C / ⇧⌘C")
+                localKey("贴出鼠标下的图片", "空格")
                 localKey("搜索 / 收藏", "⌘F / ⌘P")
                 localKey("退出搜索或返回", "Esc")
             }.padding(.vertical, 5)

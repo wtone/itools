@@ -10,6 +10,7 @@ struct QuickPanelView: View {
     @ObservedObject var awake: AwakeService
     @ObservedObject var recorder: RecordingService
     @ObservedObject var clipboard: ClipboardService
+    @ObservedObject var shortcuts: ShortcutManager
     let run: (QuickAction) -> Void
     let openSystem: (SystemShortcut) -> Void
     let navigate: (ToolPage) -> Void
@@ -24,7 +25,12 @@ struct QuickPanelView: View {
                 InstrumentIcon(name: "square.stack.3d.up.fill", size: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(editing ? "自定义快捷入口" : "iTools").font(.system(size: 16, weight: .semibold))
-                    if !editing { Text("系统状态与快捷操作").font(.system(size: 10)).foregroundColor(InterfaceStyle.secondary) }
+                    if !editing {
+                        HStack(spacing: 6) {
+                            Text("系统状态与快捷操作").font(.system(size: 10))
+                            ShortcutBadge(keys: shortcuts.hint("app.toolbox")).help("打开或收起菜单栏面板")
+                        }.foregroundColor(InterfaceStyle.secondary)
+                    }
                 }
                 Spacer()
                 if !editing {
@@ -32,12 +38,12 @@ struct QuickPanelView: View {
                 }
                 Button(editing ? "完成" : "编辑") { editing.toggle() }.font(.system(size: 11, weight: .medium))
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 11)) }.help("关闭")
-            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 14)
+            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 12)
             Rectangle().fill(InterfaceStyle.border.opacity(0.6)).frame(height: 0.5)
             GlassScrollView(softIndicators: true) {
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     if editing {
-                        QuickPanelSettingsView(preferences: preferences)
+                        QuickPanelSettingsView(preferences: preferences, shortcuts: shortcuts)
                     } else {
                         if preferences.showMetrics { QuickStatusCards(monitor: monitor, navigate: navigate) }
                         HStack(spacing: 0) {
@@ -55,8 +61,13 @@ struct QuickPanelView: View {
                         if recorder.isActive {
                             HStack {
                                 Image(systemName: "record.circle.fill").foregroundColor(.red)
-                                Text("录制进行中").font(.system(size: 12))
-                                Spacer(); Button("停止并保存") { stopRecording() }
+                                Text(recorder.state.rawValue + "  " + recorder.elapsedLabel).font(.system(size: 12)).monospacedDigit()
+                                Spacer()
+                                if recorder.state == .recording || recorder.state == .paused {
+                                    Button(recorder.state == .paused ? "继续" : "暂停") { recorder.pauseResume() }
+                                }
+                                Button(recorder.state == .preparing ? "取消准备" : "停止并保存") { stopRecording() }
+                                    .disabled(recorder.state == .stopping)
                             }.padding(10).background(Color.red.opacity(0.09)).cornerRadius(9)
                         }
                         if awake.active {
@@ -76,9 +87,11 @@ struct QuickPanelView: View {
                                 Spacer()
                                 Text("\(preferences.actions.count) 项入口").font(.system(size: 10)).foregroundColor(InterfaceStyle.secondary)
                             }.padding(.horizontal, 2)
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 5), spacing: 8) {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7, alignment: .top), count: 5), spacing: 7) {
                                 ForEach(preferences.actions) { action in
-                                    QuickActionButton(action: action, active: isActive(action), enabled: isEnabled(action)) { run(action) }
+                                    QuickActionButton(action: action, active: isActive(action), enabled: isEnabled(action),
+                                                      shortcut: shortcuts.hint("quick." + action.rawValue)) { run(action) }
+                                        .layoutPreview(action, service: model.windows)
                                 }
                             }
                         }
@@ -90,8 +103,10 @@ struct QuickPanelView: View {
                 Label("开机 " + uptime, systemImage: "clock").font(.system(size: 10)).foregroundColor(InterfaceStyle.secondary)
                 Spacer()
                 Button { close(); model.showShortcutSettings?(nil) } label: {
-                    Label("快捷键与操作指南", systemImage: "keyboard")
-                        .font(.system(size: 11, weight: .medium)).foregroundColor(accent)
+                    HStack(spacing: 6) {
+                        Label("快捷键与操作指南", systemImage: "keyboard")
+                        ShortcutBadge(keys: shortcuts.hint("app.guide"))
+                    }.font(.system(size: 11, weight: .medium)).foregroundColor(accent)
                         .padding(.horizontal, 9).padding(.vertical, 6)
                         .background(accent.opacity(0.09)).cornerRadius(7)
                         .contentShape(Rectangle())
@@ -109,7 +124,7 @@ struct QuickPanelView: View {
                     Button("退出 iTools") { quit() }
                 } label: { Image(systemName: "ellipsis").frame(width: 28, height: 24).contentShape(Rectangle()) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 28).help("更多操作")
-            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 12)
+            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 10)
         }.background(Group { if includesBackground { FrostedBackground() } })
             .foregroundColor(InterfaceStyle.text).accentColor(accent).buttonStyle(ToolButtonStyle())
     }
@@ -141,6 +156,7 @@ private struct QuickActionButton: View {
     let action: QuickAction
     let active: Bool
     let enabled: Bool
+    let shortcut: String?
     let run: () -> Void
     @State private var hovering = false
     @Environment(\.colorScheme) private var scheme
@@ -153,9 +169,15 @@ private struct QuickActionButton: View {
         default: return accent
         }
     }
+    private var helpText: String {
+        guard enabled else { return "请先在设置中启用相关模块" }
+        let title = action.title + (shortcut.map { "  " + $0 } ?? "")
+        if action == .screenshot { return title + "\n框选后按空格或 ⌘T 贴图，按住空格拖动选区。\n方向键微调，Tab 切换长截图。" }
+        return action.detail == action.title ? title : title + "\n" + action.detail
+    }
     var body: some View {
         Button(action: run) {
-            VStack(spacing: 5) {
+            VStack(spacing: 3) {
                 ZStack(alignment: .topTrailing) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 11).fill(Color.white.opacity(scheme == .dark ? 0.14 : 0.65))
@@ -172,15 +194,21 @@ private struct QuickActionButton: View {
                             .frame(width: 11, height: 11).background(Color.white).clipShape(Circle()).offset(x: 3, y: -3)
                     }
                 }
-                Text(action.title).font(.system(size: 10.5)).lineLimit(2).multilineTextAlignment(.center)
-                    .frame(height: 23, alignment: .top).frame(maxWidth: .infinity)
-            }.padding(.top, 5).padding(.horizontal, 2).padding(.bottom, 1)
+                VStack(spacing: 1) {
+                    Text(action.title).font(.system(size: 10.5)).lineLimit(1).minimumScaleFactor(0.85)
+                    if enabled, let shortcut = shortcut {
+                        Text(shortcut).font(.system(size: 10, weight: .medium)).foregroundColor(accent)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                }.frame(minHeight: 17, alignment: .top).frame(maxWidth: .infinity)
+            }.padding(.top, 3).padding(.horizontal, 2).padding(.bottom, 1)
                 .background(active ? tint.opacity(0.09) : Color.white.opacity(hovering ? 0.18 : 0)).cornerRadius(10)
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(active ? tint.opacity(0.22) : Color.white.opacity(hovering ? 0.3 : 0), lineWidth: 0.7))
                 .contentShape(Rectangle()).opacity(enabled ? 1 : 0.4)
         }.buttonStyle(.plain).disabled(!enabled).onHover { hovering = $0 }
-            .help(enabled ? action.detail : "请先在设置中启用相关模块")
+            .help(helpText)
             .accessibilityLabel(action.title + (active ? "，已开启" : ""))
+            .accessibilityHint(enabled ? (shortcut ?? "") : "请先在设置中启用相关模块")
     }
 }
 private struct QuickStatusCards: View {
@@ -265,6 +293,7 @@ private struct QuickStatusCards: View {
 }
 struct QuickPanelSettingsView: View {
     @ObservedObject var preferences: QuickPanelPreferences
+    @ObservedObject var shortcuts: ShortcutManager
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle("显示实时状态卡片", isOn: $preferences.showMetrics).toggleStyle(.switch).controlSize(.small)
@@ -275,6 +304,7 @@ struct QuickPanelSettingsView: View {
                     Toggle(isOn: Binding(get: { preferences.actions.contains(action) }, set: { preferences.set(action, enabled: $0) })) {
                         Label(action.title, systemImage: action.icon).font(.system(size: 12))
                     }
+                    ShortcutBadge(keys: shortcuts.hint("quick." + action.rawValue))
                     Spacer()
                     if let index = preferences.actions.firstIndex(of: action) {
                         Button { preferences.move(action, by: -1) } label: { Image(systemName: "arrow.up") }.disabled(index == 0).help("向前移动")

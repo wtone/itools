@@ -2,6 +2,15 @@ import AppKit
 import IToolsCore
 
 enum RegionCaptureSmokeChecks {
+    static func wheel(in window: NSWindow, at point: CGPoint, horizontal: Bool = false) -> NSEvent {
+        let screenPoint = window.convertPoint(toScreen: point)
+        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                            wheel1: horizontal ? 0 : -120, wheel2: horizontal ? -120 : 0, wheel3: 0)!
+        wheel.location = CGPoint(x: screenPoint.x, y: NSScreen.screens[0].frame.maxY - screenPoint.y)
+        wheel.flags = []
+        return NSEvent(cgEvent: wheel)!
+    }
+
     static func syntheticImage(width: Int, height: Int) throws -> CGImage {
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -42,10 +51,15 @@ enum RegionCaptureSmokeChecks {
         }
         let window = windows[0], view = window.contentView as! RegionCaptureWorkspace
         var completed = false, cancelled = false
-        view.onComplete = { completed = true }; view.onCancel = { cancelled = true }
+        view.onComplete = { _ in completed = true }; view.onCancel = { cancelled = true }
         func mouse(_ type: NSEvent.EventType, _ point: CGPoint, clicks: Int = 1) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                context: nil, eventNumber: 1, clickCount: clicks, pressure: 1)!
+        }
+        func space(_ type: NSEvent.EventType, _ modifiers: NSEvent.ModifierFlags = [], repeating: Bool = false) -> NSEvent {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                             windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+                             isARepeat: repeating, keyCode: 49)!
         }
         func preview(_ name: String, appearance: NSAppearance.Name = .aqua) throws {
             window.appearance = NSAppearance(named: appearance); view.refreshSelection(); view.layoutSubtreeIfNeeded()
@@ -65,6 +79,10 @@ enum RegionCaptureSmokeChecks {
         guard external.selection == nil else { throw UserFacingError("Smoke: window selection cannot be undone") }
         print("PASS: window mode selects the topmost frozen candidate on an external display; selection remains adjustable and undoable")
         try preview("region-before-selection")
+        guard view.handleCaptureShortcut(space(.keyDown)), view.windowPickMode, !view.spaceToMove,
+              view.handleCaptureShortcut(space(.keyDown)), !view.windowPickMode else {
+            throw UserFacingError("Smoke: Space before selection no longer toggles window picking")
+        }
         view.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 600, y: 450)))
         view.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 100, y: 200)))
         view.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 100, y: 200)))
@@ -76,7 +94,14 @@ enum RegionCaptureSmokeChecks {
         let tab = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                    windowNumber: window.windowNumber, context: nil, characters: "\t",
                                    charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!
-        guard view.handleModeShortcut(tab), view.mode.scrolling else { throw UserFacingError("Smoke: Tab did not switch to scrolling mode") }
+        let center = CGPoint(x: 350, y: 325)
+        var handoff: (CGDirectDisplayID, CGRect)?
+        view.onScroll = { id, pixels, _, pin, event in
+            if event != nil && !pin { handoff = (id, pixels) }
+        }
+        view.canvas.scrollWheel(with: wheel(in: window, at: center))
+        guard handoff == nil else { throw UserFacingError("Smoke: wheel started long capture in region mode") }
+        guard view.handleCaptureShortcut(tab), view.mode.scrolling else { throw UserFacingError("Smoke: Tab did not switch to scrolling mode") }
         try preview("region-scroll-tab")
         let localSelection = view.selection!
         let localToolbar = RegionCaptureWorkspace.toolbarFrame(selection: localSelection, bounds: view.bounds)
@@ -88,18 +113,37 @@ enum RegionCaptureSmokeChecks {
             }
         }
         print("PASS: scrolling controls retain the selected toolbar position across multiple displays")
-        var handoff: (CGDirectDisplayID, CGRect, Bool, Bool)?
-        view.onScroll = { handoff = ($0, $1, $2, $3) }
-        view.mode.automatic = false; view.mode.slow = true; view.startScrolling()
-        guard let handoff = handoff, handoff.0 == displays[0].id, handoff.1 == initial, !handoff.2, handoff.3,
-              view.handleModeShortcut(tab), !view.mode.scrolling, view.document.captureRegion == initial else {
-            throw UserFacingError("Smoke: switching modes lost selection or scrolling options")
+        view.scrollWheel(with: wheel(in: window, at: .zero))
+        view.canvas.scrollWheel(with: wheel(in: window, at: center, horizontal: true))
+        guard handoff == nil else { throw UserFacingError("Smoke: outside or horizontal scroll started capture") }
+        view.canvas.scrollWheel(with: wheel(in: window, at: center))
+        guard let handoff = handoff, handoff.0 == displays[0].id, handoff.1 == initial,
+              view.handleCaptureShortcut(tab), !view.mode.scrolling, view.document.captureRegion == initial else {
+            throw UserFacingError("Smoke: switching modes lost selection")
         }
         let ocr = RegionCaptureWorkspace(display: displays[0], snapshot: images[0], allowScrolling: false)
         ocr.document.captureRegion = initial
-        guard !ocr.handleModeShortcut(tab), !ocr.mode.scrolling else { throw UserFacingError("Smoke: OCR switched into scrolling mode") }
-        print("PASS: Tab switches capture modes, hands off selected display and native pixels, preserves selection, and leaves OCR unchanged")
+        guard !ocr.handleCaptureShortcut(tab), !ocr.mode.scrolling else { throw UserFacingError("Smoke: OCR switched into scrolling mode") }
+        print("PASS: Tab switches modes; only a vertical wheel inside the long selection starts capture and preserves native pixels; OCR stays isolated")
 
+        func arrow(_ key: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                             windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                             isARepeat: false, keyCode: key)!
+        }
+        for scrolling in [true, false] {
+            view.mode.scrolling = scrolling
+            guard view.handleCaptureShortcut(arrow(124)), view.document.captureRegion == initial.offsetBy(dx: 1, dy: 0),
+                  view.handleCaptureShortcut(arrow(126, .command)), view.document.captureRegion?.maxY == initial.maxY + 1,
+                  view.handleCaptureShortcut(arrow(123, .shift)), view.document.captureRegion?.minX == initial.minX + 2,
+                  view.document.captureRegion?.maxX == initial.maxX + 1 else {
+                throw UserFacingError("Smoke: selection nudge or resize didn't use native pixels")
+            }
+            for _ in 0..<3 { view.document.undo() }
+            view.refreshSelection()
+            guard view.document.captureRegion == initial else { throw UserFacingError("Smoke: nudge undo changed original selection") }
+        }
+        print("PASS: both modes nudge and expand/shrink individual edges by one Retina pixel, with undo")
 
         view.canvas.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 350, y: 320)))
         view.canvas.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 390, y: 350)))
@@ -123,12 +167,18 @@ enum RegionCaptureSmokeChecks {
             view.document.undo(); view.refreshSelection()
             guard view.document.captureRegion == initial else { throw UserFacingError("Smoke: resizing selection cannot be undone") }
         }
-        view.document.tool = .arrow; view.spaceToMove = true
+        view.document.tool = .arrow
+        guard view.handleCaptureShortcut(space(.keyDown)), view.spaceToMove, !completed else {
+            throw UserFacingError("Smoke: Space pinned before a possible drag")
+        }
         view.canvas.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 350, y: 320)))
         view.canvas.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: -400, y: -200)))
         guard view.selection!.minX == 0, view.selection!.minY == 0,
               view.selection!.width == 500, view.selection!.height == 250 else { throw UserFacingError("Smoke: moving selection spills outside its display") }
-        view.spaceToMove = false; view.document.undo(); view.refreshSelection()
+        guard view.handleCaptureShortcut(space(.keyUp)), !view.spaceToMove, !completed else {
+            throw UserFacingError("Smoke: Space drag also pinned the image")
+        }
+        view.document.undo(); view.refreshSelection()
         print("PASS: empty-area drag, eight resize handles, Space panning and display-edge clipping preserve native pixels; each adjustment is one undoable change")
 
         view.document.tool = .arrow
@@ -138,10 +188,16 @@ enum RegionCaptureSmokeChecks {
         guard view.document.marks.count == 1, hypot(view.document.marks[0].points[0].x-440, view.document.marks[0].points[0].y-540) < 0.01 else {
             throw UserFacingError("Smoke: annotations use cropped coordinates instead of frozen-screen pixels; points=\(view.document.marks.map(\.points)) frame=\(view.canvas.frame) imageRect=\(view.canvas.imageRect) size=\(view.document.image!.size)")
         }
+        guard !view.handleCaptureShortcut(arrow(124)), view.document.captureRegion == initial else {
+            throw UserFacingError("Smoke: selection consumed an arrow key meant for a selected mark")
+        }
         view.document.tool = .text
         view.canvas.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 410, y: 400)))
         guard let editor = view.canvas.subviews.compactMap({ $0 as? InlineAnnotationTextView }).first,
               window.firstResponder === editor else { throw UserFacingError("Smoke: overlay text requires a separate modal editor") }
+        guard !view.handleCaptureShortcut(space(.keyDown)), !view.handleCaptureShortcut(space(.keyUp)), !completed else {
+            throw UserFacingError("Smoke: Space interfered with inline text")
+        }
         editor.insertText("图片内编辑\nNative inline text", replacementRange: NSRange(location: 0, length: 0))
         window.makeFirstResponder(view.canvas)
         guard view.document.marks.count == 2, view.document.marks[1].text.hasPrefix("图片内编辑") else { throw UserFacingError("Smoke: overlay text did not commit on focus loss") }
@@ -151,7 +207,11 @@ enum RegionCaptureSmokeChecks {
         guard view.document.marks.count == 1 else { throw UserFacingError("Smoke: overlay text edit does not share annotation undo history") }
         view.document.redo(); view.refreshSelection()
         let regionBefore = view.document.captureRegion
-        view.reselect(); guard view.selection == nil else { throw UserFacingError("Smoke: reselect does not restore full-screen mask") }
+        view.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 650, y: 490)))
+        view.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 750, y: 550)))
+        guard view.selection == CGRect(x: 650, y: 490, width: 100, height: 60) else {
+            throw UserFacingError("Smoke: dragging outside the selection should draw a replacement")
+        }
         view.document.undo(); view.refreshSelection()
         guard view.document.captureRegion == regionBefore, view.document.marks.count == 2 else { throw UserFacingError("Smoke: undo reselect loses annotations") }
         print("PASS: clipped overlay canvas uses full-resolution coordinates; native multiline text edits in place; annotation and selection undo share history without flattening")
@@ -179,11 +239,74 @@ enum RegionCaptureSmokeChecks {
         }
         try data.write(to: destination.appendingPathComponent("region-final.png"))
         let isolated = NSPasteboard.withUniqueName(); defer { isolated.releaseGlobally() }
-        let service = CaptureService(); try service.acceptRegionCapture(result, pasteboard: isolated)
+        let service = CaptureService()
+        let origin = CGRect(x: 60, y: 100, width: 500, height: 250)
+        try service.acceptRegionCapture(result, pasteboard: isolated, sourceFrame: origin)
         guard isolated.data(forType: .png) == data, service.document === result, service.document.marks.count == 2, !service.recent.isEmpty else {
             throw UserFacingError("Smoke: region completion does not save/copy the final annotations or preserve editable objects")
         }
         print("PASS: final crop saves/copies annotated native PNG to an isolated pasteboard; mask, border and toolbar are excluded; editable objects survive completion")
+        guard let card = service.resultPanel, card.isVisible, !card.canBecomeKey, let file = service.recent.first,
+              let edit = card.contentView?.subviews.compactMap({ $0 as? NSButton }).first(where: { $0.title == "补标注" }) else {
+            throw UserFacingError("Smoke: capture result card or edit action missing")
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.27))
+        if let cardView = card.contentView, let rep = cardView.bitmapImageRepForCachingDisplay(in: cardView.bounds) {
+            cardView.cacheDisplay(in: cardView.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: destination.appendingPathComponent("result-card.png"))
+        }
+        edit.performClick(nil)
+        guard let editor = service.resultEditors.first, let workspace = editor.contentView as? ScrollingAnnotationWorkspace,
+              workspace.canvas.document.marks == result.marks, !card.isVisible, service.resultPanel == nil else {
+            throw UserFacingError("Smoke: original editable marks did not open in the result editor")
+        }
+        workspace.canvas.document.add(Annotation(tool: .ellipse, points: [.init(x: 30,y: 30), .init(x: 90,y: 90)], color: .systemPink, width: 5))
+        editor.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: editor.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+        guard let revised = service.resultPanel, service.resultEditors.isEmpty, service.document.marks.count == 3,
+              result.marks.count == 2, try Data(contentsOf: file) == data, let copy = isolated.data(forType: .png),
+              copy != data, let saved = service.recent.first, try Data(contentsOf: saved) == copy else {
+            throw UserFacingError("Smoke: result edits must update the pasteboard and save a separate copy")
+        }
+        revised.performPrimary(); revised.performPrimary()
+        guard service.resultPanel == nil, !revised.isVisible, service.pins.count == 1,
+              service.pins.first?.image.png == copy else { throw UserFacingError("Smoke: edited result did not pin exactly once") }
+        service.pins.first?.close()
+        try service.acceptRegionCapture(result, pin: true, pasteboard: isolated, sourceFrame: origin)
+        guard service.resultPanel == nil, service.pins.count == 1 else { throw UserFacingError("Smoke: direct pin opened a second result") }
+        service.pins.first?.close()
+        print("PASS: result card → independent editable marks → Return saves a copy → one pin, direct pin skips the card")
+        let pinKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                      windowNumber: window.windowNumber, context: nil, characters: "t", charactersIgnoringModifiers: "t",
+                                      isARepeat: false, keyCode: 17)!
+        var shouldPin = false
+        view.onComplete = { pin in
+            if view.mode.scrolling { view.startScrolling(pin: pin) } else { shouldPin = pin }
+        }
+        guard view.handleCaptureShortcut(pinKey), shouldPin, !ocr.handleCaptureShortcut(pinKey) else {
+            throw UserFacingError("Smoke: region pin shortcut lost its destination or intercepted OCR")
+        }
+        shouldPin = false
+        window.makeFirstResponder(view.canvas)
+        guard !view.handleCaptureShortcut(space(.keyDown, .command)), !view.handleCaptureShortcut(space(.keyUp)),
+              view.handleCaptureShortcut(space(.keyDown)), view.handleCaptureShortcut(space(.keyDown, repeating: true)),
+              view.handleCaptureShortcut(space(.keyUp)), !shouldPin, view.handleCaptureShortcut(space(.keyDown)), !shouldPin,
+              view.handleCaptureShortcut(space(.keyUp)), shouldPin, !view.handleCaptureShortcut(space(.keyUp)) else {
+            throw UserFacingError("Smoke: only an unmodified Space tap should pin the region once")
+        }
+        var initialLongDocument: AnnotationDocument?
+        view.onScroll = { _, _, document, pin, _ in initialLongDocument = document; shouldPin = pin }
+        view.mode.scrolling = true; shouldPin = false
+        guard view.handleCaptureShortcut(pinKey), shouldPin, initialLongDocument?.marks == result.marks, initialLongDocument?.image?.size == result.image?.size,
+              initialLongDocument?.tool == result.tool else { throw UserFacingError("Smoke: switching to scrolling dropped the first viewport's annotations") }
+        print("PASS: ⌘T requests a pin for the selected region or the pending long screenshot, leaving OCR unchanged")
+        shouldPin = false
+        guard view.handleCaptureShortcut(space(.keyDown)), !shouldPin, view.handleCaptureShortcut(space(.keyUp)),
+              shouldPin, initialLongDocument?.marks == result.marks else {
+            throw UserFacingError("Smoke: Space did not preserve the pin request for scrolling capture")
+        }
+        print("PASS: Space picks windows before selection, pans without pinning, and pins a region or pending long screenshot on release")
+        print("PASS: switching to long capture carries cropped native coordinates, text and the selected drawing tool")
         view.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
                                            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!)

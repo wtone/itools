@@ -6,14 +6,13 @@ import IToolsCore
 /// Region screenshots freeze every display before creating any mask or editing control.
 /// The original pixels remain available until completion, so selection changes are lossless.
 enum RegionCaptureResult {
-    case region(AnnotationDocument)
-    case scrolling(displayID: CGDirectDisplayID, pixels: CGRect, automatic: Bool, slow: Bool, targetPID: pid_t?, releaseSelection: () -> Void)
+    case region(AnnotationDocument, pin: Bool, frame: CGRect)
+    case scrolling(displayID: CGDirectDisplayID, pixels: CGRect, document: AnnotationDocument, pin: Bool,
+                   targetPID: pid_t?, initialWheel: CGEvent?, releaseSelection: () -> Void)
 }
 
 final class RegionCaptureMode: ObservableObject {
     @Published var scrolling = false
-    @Published var automatic = true
-    @Published var slow = false
     @Published var message = ""
 }
 
@@ -36,9 +35,9 @@ final class RegionCaptureController {
         Self.active = self
         self.completion = completion
         let app = NSWorkspace.shared.frontmostApplication
-        previousApp = app?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : app
-        let contentWindows = NSApp.windows.filter { $0.canBecomeKey || $0.canBecomeMain }
-        hiddenWindows = contentWindows.filter(\.isVisible)
+        previousApp = app?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? AppFocus.shared.captureFrontmost() : app
+        let contentWindows = NSApp.windows.filter { $0.identifier == AppDelegate.mainWindowID || $0 is PinnedImagePanel || $0.canBecomeKey || $0.canBecomeMain }
+        hiddenWindows = contentWindows.filter { $0.isVisible && $0.parent == nil }
         contentWindows.forEach { $0.orderOut(nil) }
         previousApp?.activate(options: [])
         let work = DispatchWorkItem { [weak self] in
@@ -65,16 +64,14 @@ final class RegionCaptureController {
         // Window picking follows the same frozen desktop, rather than querying on every mouse move.
         let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
         targetWindows = ScrollingCaptureController.visibleTargetWindows()
-        let windowRects = (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { info -> CGRect? in
-            guard info[kCGWindowOwnerPID as String] as? Int32 != ProcessInfo.processInfo.processIdentifier,
-                  info[kCGWindowLayer as String] as? Int == 0, (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
-            return CGRect(x: rect.minX, y: primaryTop-rect.maxY, width: rect.width, height: rect.height)
+        let picker = Permissions.accessibility ? CaptureControlPicker(windows: targetWindows, primaryTop: primaryTop) : nil
+        let windowRects = targetWindows.map { target in
+            CGRect(x: target.bounds.minX, y: primaryTop - target.bounds.maxY, width: target.bounds.width, height: target.bounds.height)
         }
         windows = Self.makeWindows(displays: displays, snapshots: snapshots, allowScrolling: allowScrolling)
         for window in windows {
             guard let view = window.contentView as? RegionCaptureWorkspace else { continue }
+            view.controlPicker = picker
             view.windowCandidates = windowRects.compactMap { view.display.localPoints(fromGlobal: $0) }
             view.onActivate = { [weak self, weak view] in
                 guard let self = self, let view = view else { return }
@@ -83,19 +80,19 @@ final class RegionCaptureController {
                     other.isActive = other === view
                 }
             }
-            view.onComplete = { [weak self, weak view] in
+            view.onComplete = { [weak self, weak view] pin in
                 guard let self = self, let view = view else { return }
-                if view.mode.scrolling { view.startScrolling(); return }
-                guard let result = view.selectedDocument() else { return }
-                self.finish(.region(result))
+                if view.mode.scrolling { view.startScrolling(pin: pin); return }
+                guard let result = view.selectedDocument(), let selection = view.selection else { return }
+                self.finish(.region(result, pin: pin, frame: selection.offsetBy(dx: view.display.frame.minX, dy: view.display.frame.minY)))
             }
-            view.onScroll = { [weak self, weak view] id, pixels, automatic, slow in
-                guard let self = self, let view = view else { return }
+            view.onScroll = { [weak self, weak view] id, pixels, document, pin, wheel in
+                guard let self = self, let view = view, self.completion != nil else { return }
                 let target = view.display.globalPoints(from: pixels).map {
                     CaptureDisplayGeometry.quartzRect(fromGlobal: $0, primaryTop: primaryTop)
                 }.flatMap { ScrollingCaptureController.targetPID(at: CGPoint(x: $0.midX, y: $0.midY), windows: self.targetWindows) }
-                self.finish(.scrolling(displayID: id, pixels: pixels, automatic: automatic, slow: slow, targetPID: target,
-                                       releaseSelection: { [self] in self.releaseSelectionWindows() }))
+                self.finish(.scrolling(displayID: id, pixels: pixels, document: document, pin: pin, targetPID: target,
+                                       initialWheel: wheel, releaseSelection: { [self] in self.releaseSelectionWindows() }))
             }
             view.onCancel = { [weak self] in self?.cancel() }
         }
@@ -108,27 +105,23 @@ final class RegionCaptureController {
                                                                 object: nil, queue: .main) { [weak self] _ in self?.cancel() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self = self else { return event }
-            if event.type == .keyUp, event.keyCode == 49 {
-                self.windows.compactMap { $0.contentView as? RegionCaptureWorkspace }.forEach { $0.spaceToMove = false }
-                return event
+            if event.type == .keyUp {
+                guard event.keyCode == 49 else { return event }
+                let views = self.windows.compactMap { $0.contentView as? RegionCaptureWorkspace }
+                for view in views where view.window !== event.window { view.spaceAction = nil }
+                return views.first(where: { $0.window === event.window })?.handleCaptureShortcut(event) == true ? nil : event
             }
             guard self.windows.contains(where: { $0 === event.window }),
                   let view = event.window?.contentView as? RegionCaptureWorkspace else { return event }
-            if event.type == .keyUp { return event }
             // Native text input owns composition, Return and Esc while it is editing.
             if view.document.editingTextID != nil { return event }
-            if event.keyCode == 53 { self.cancel(); return nil }
-            if view.handleModeShortcut(event) { return nil }
-            if event.keyCode == 36 || event.keyCode == 76 {
-                if view.selection != nil { view.onComplete?() }
+            if event.keyCode == 53 {
+                if !view.canvas.imageText.dismiss() { self.cancel() }
                 return nil
             }
-            if event.keyCode == 49,
-               event.window?.firstResponder is CanvasView || event.window?.firstResponder === view {
-                if view.selection == nil {
-                    if !event.isARepeat { view.windowPickMode.toggle(); view.needsDisplay = true }
-                }
-                else { view.spaceToMove = true }
+            if view.handleCaptureShortcut(event) { return nil }
+            if event.keyCode == 36 || event.keyCode == 76 {
+                if view.selection != nil { view.onComplete?(false) }
                 return nil
             }
             return event
@@ -150,7 +143,14 @@ final class RegionCaptureController {
         }
     }
 
+    func pinSelection() {
+        guard allowScrolling, let view = activeView, view.selection != nil else { return }
+        view.onComplete?(true)
+    }
     func cancel() { finish(nil) }
+    static func windowsToRestore(_ windows: [NSWindow], cancelled: Bool) -> [NSWindow] {
+        windows.filter { cancelled || $0.identifier != AppDelegate.mainWindowID }
+    }
     private func finish(_ result: RegionCaptureResult?) {
         guard let callback = completion else { return }
         completion = nil; pending?.cancel(); pending = nil
@@ -161,8 +161,9 @@ final class RegionCaptureController {
             previousApp?.activate(options: [])
         } else {
             releaseSelectionWindows()
-            hiddenWindows.forEach { $0.orderFront(nil) }
-            if hiddenWindows.contains(where: \.canBecomeMain) { NSApp.activate(ignoringOtherApps: true) }
+            let restore = Self.windowsToRestore(hiddenWindows, cancelled: result == nil)
+            restore.forEach { $0.orderFront(nil) }
+            if restore.contains(where: \.canBecomeMain) { NSApp.activate(ignoringOtherApps: true) }
             else { previousApp?.activate(options: []) }
         }
         hiddenWindows.removeAll(); previousApp = nil; targetWindows.removeAll()
@@ -187,17 +188,32 @@ final class RegionCaptureWorkspace: NSView {
     let snapshot: CGImage
     let canvas: RegionAnnotationCanvas
     var onActivate: (() -> Void)?
-    var onComplete: (() -> Void)?
+    var onComplete: ((Bool) -> Void)?
     var onCancel: (() -> Void)?
-    var onScroll: ((CGDirectDisplayID, CGRect, Bool, Bool) -> Void)?
+    var onScroll: ((CGDirectDisplayID, CGRect, AnnotationDocument, Bool, CGEvent?) -> Void)?
     let mode = RegionCaptureMode()
     let allowScrolling: Bool
-    var isActive = true { didSet { refreshSelection() } }
-    var spaceToMove = false
-    var windowPickMode = false
+    var isActive = true {
+        didSet {
+            refreshSelection()
+            if isActive != oldValue { canvas.imageText.invalidate() }
+        }
+    }
+    fileprivate enum SpaceAction { case pin, move }
+    fileprivate var spaceAction: SpaceAction?
+    var spaceToMove: Bool { spaceAction != nil }
+    var windowPickMode = false { didSet { clearHover() } }
+    var controlPicker: CaptureControlPicker?
+    private static let lookupQueue = DispatchQueue(label: "app.itools.capture-controls", qos: .userInitiated)
+    private var lookup: DispatchWorkItem?
+    private var hoverSequence = 0
+    private(set) var hoveredControl: CGRect?
+    private var clickCandidate: CGRect?
     var windowCandidates: [CGRect] = []
     private var hoveredWindow: CGRect?
     private let chrome = RegionCaptureChrome(frame: .zero)
+    fileprivate var scrollPrompt: NSHostingView<ScrollStartPrompt>?
+    private var modeSubscription: AnyCancellable?
     private var toolbar: NSView!
     private var subscription: AnyCancellable?
     private var tracking: NSTrackingArea?
@@ -227,19 +243,17 @@ final class RegionCaptureWorkspace: NSView {
         self.document = document; canvas = RegionAnnotationCanvas(document: document)
         super.init(frame: CGRect(origin: .zero, size: display.frame.size))
         setAccessibilityRole(.group); setAccessibilityLabel("区域截图工作区")
+        canvas.imageText.imageFrame = { [weak self] in self?.canvas.bounds ?? .zero }
+        canvas.imageText.renderImage = { [weak self] in self?.selectedDocument()?.imageForRecognition() }
         canvas.workspace = self; canvas.wantsLayer = true; canvas.layer?.masksToBounds = true
         canvas.setAccessibilityLabel("选区内标注编辑"); canvas.isHidden = true; addSubview(canvas)
         chrome.workspace = self; chrome.frame = bounds; chrome.autoresizingMask = [.width, .height]; addSubview(chrome)
-        let glass = NSVisualEffectView()
-        glass.material = .hudWindow; glass.blendingMode = .withinWindow; glass.state = .active
-        glass.wantsLayer = true; glass.layer?.cornerRadius = 12; glass.layer?.masksToBounds = true
         let host = NSHostingView(rootView: RegionCaptureToolbar(document: document, mode: mode, workspace: self, pixelScale: captureScale,
-                                                              reselect: { [weak self] in self?.reselect() },
-                                                              complete: { [weak self] in self?.onComplete?() },
+                                                              complete: { [weak self] in self?.onComplete?(false) },
                                                               cancel: { [weak self] in self?.onCancel?() }))
-        glass.addSubview(host); host.autoresizingMask = [.width, .height]
-        toolbar = glass; toolbar.isHidden = true; addSubview(toolbar)
+        toolbar = host; toolbar.isHidden = true; addSubview(toolbar)
         subscription = document.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refreshSelection() }
+        modeSubscription = mode.$scrolling.sink { [weak self] in self?.updateScrollPrompt(scrolling: $0) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override var acceptsFirstResponder: Bool { true }
@@ -247,7 +261,7 @@ final class RegionCaptureWorkspace: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking = tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInActiveApp, .inVisibleRect], owner: self)
         tracking = area; addTrackingArea(area)
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -259,6 +273,7 @@ final class RegionCaptureWorkspace: NSView {
     }
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .crosshair)
+        if !toolbar.isHidden { addCursorRect(toolbar.frame, cursor: .arrow) }
         if isActive, let rect = selection {
             for (index, point) in handles(rect).enumerated() {
                 addCursorRect(CGRect(x: point.x-6, y: point.y-6, width: 12, height: 12),
@@ -266,13 +281,40 @@ final class RegionCaptureWorkspace: NSView {
             }
         }
     }
+    private func clearHover() {
+        lookup?.cancel(); lookup = nil; hoverSequence += 1
+        hoveredControl = nil; hoveredWindow = nil; needsDisplay = true
+    }
+    private func findControl(at point: CGPoint) {
+        guard let picker = controlPicker, isActive, dragStart == nil else { return }
+        lookup?.cancel(); hoverSequence += 1
+        if hoveredControl?.contains(point) == false { hoveredControl = nil; needsDisplay = true }
+        let sequence = hoverSequence, display = self.display
+        let work = DispatchWorkItem { [weak self] in
+            let rect = picker.control(at: point, display: display)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.hoverSequence == sequence, self.selection == nil,
+                      self.isActive, self.window != nil else { return }
+                self.hoveredControl = rect
+                self.needsDisplay = true
+            }
+        }
+        lookup = work
+        Self.lookupQueue.asyncAfter(deadline: .now() + 0.055, execute: work)
+    }
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseExited(with event: NSEvent) { clearHover() }
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if !toolbar.isHidden, toolbar.frame.contains(p) { NSCursor.arrow.set(); return }
         if windowPickMode, selection == nil {
             hoveredWindow = windowRect(at: p); needsDisplay = true; NSCursor.crosshair.set(); return
         }
+        if selection == nil { findControl(at: p) }
         if let rect = selection, let index = handle(at: p, in: rect) {
             (index == 1 || index == 5 ? NSCursor.resizeUpDown : index == 3 || index == 7 ? .resizeLeftRight : .crosshair).set()
+        } else if !canvas.isHidden && canvas.frame.contains(p) {
+            canvas.mouseMoved(with: event)
         } else { NSCursor.crosshair.set() }
     }
     override func cursorUpdate(with event: NSEvent) { mouseMoved(with: event) }
@@ -285,14 +327,32 @@ final class RegionCaptureWorkspace: NSView {
             canvas.imageRectOverride = CGRect(x: -rect.minX, y: -rect.minY, width: bounds.width, height: bounds.height)
             canvas.frame = rect; canvas.update(document: document)
             toolbar.frame = Self.toolbarFrame(selection: rect, bounds: bounds)
-            toolbar.subviews.first?.frame = toolbar.bounds
         }
+        updateScrollPrompt(scrolling: mode.scrolling)
         window?.invalidateCursorRects(for: self)
         needsDisplay = true; chrome.needsDisplay = true
     }
 
+    fileprivate var canStartScrolling: Bool {
+        guard let selection else { return false }
+        return selection.width >= 80 && selection.height >= 100
+    }
+
+    private func updateScrollPrompt(scrolling: Bool) {
+        guard scrolling, allowScrolling, isActive, let rect = selection, dragStart == nil,
+              document.editingTextID == nil, canStartScrolling else {
+            scrollPrompt?.removeFromSuperview()
+            scrollPrompt = nil
+            return
+        }
+        let prompt = scrollPrompt ?? NSHostingView(rootView: ScrollStartPrompt())
+        if scrollPrompt == nil { chrome.addSubview(prompt); scrollPrompt = prompt }
+        let width = min(rect.width - 12, 204)
+        prompt.frame = CGRect(x: rect.midX - width / 2, y: rect.midY - 23, width: width, height: 46)
+    }
+
     static func toolbarFrame(selection rect: CGRect, bounds: CGRect) -> CGRect {
-        let width = min(610, bounds.width-24), height: CGFloat = 132
+        let width = min(CaptureStyle.toolbarSize.width, bounds.width - 24), height = CaptureStyle.toolbarSize.height
         let x = min(bounds.maxX-width-12, max(bounds.minX+12, rect.maxX-width))
         let y: CGFloat
         if rect.minY-bounds.minY >= height+20 { y = rect.minY-height-12 }
@@ -304,34 +364,41 @@ final class RegionCaptureWorkspace: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let image = document.image else { return }
         image.draw(in: bounds)
-        let rect = isActive ? (selection ?? (windowPickMode ? hoveredWindow : nil)) : nil
+        let rect = isActive ? (selection ?? (windowPickMode ? hoveredWindow : hoveredControl)) : nil
         let mask = NSBezierPath(rect: bounds); mask.windingRule = .evenOdd
         if let rect = rect { mask.appendRect(rect) }
         NSColor(calibratedWhite: 0.08, alpha: 0.36).setFill(); mask.fill()
-        if rect == nil {
-            let text = "拖动框选截图区域 · 空格切换窗口选择 · Esc 取消"
-            let attrs: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 14, weight: .medium)]
+        if selection == nil, let rect = rect {
+            CaptureStyle.selection.setStroke()
+            let outline = NSBezierPath(rect: rect); outline.lineWidth = 2; outline.stroke()
+        }
+        if selection == nil {
+            let text = windowPickMode ? "单击选择窗口 · 空格返回框选 · Esc 取消" :
+                (controlPicker == nil ? "拖动框选截图区域" : "单击选择高亮控件 · 拖动自由框选") + " · 空格选窗口 · Esc 取消"
+            let attrs: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor(CaptureStyle.ink), .font: NSFont.systemFont(ofSize: 14, weight: .medium)]
             let size = (text as NSString).size(withAttributes: attrs)
-            let pill = CGRect(x: max(12, (bounds.width-size.width-32)/2), y: bounds.height-68, width: size.width+32, height: 38)
-            NSColor.black.withAlphaComponent(0.5).setFill()
+            var pill = CGRect(x: max(12, (bounds.width-size.width-32)/2), y: bounds.height-68, width: size.width+32, height: 38)
+            if let rect = rect, rect.intersects(pill), rect.minY > 68 { pill.origin.y = 30 }
+            NSColor.white.setFill()
             NSBezierPath(roundedRect: pill, xRadius: 10, yRadius: 10).fill()
             (text as NSString).draw(at: CGPoint(x: pill.minX+16, y: pill.minY+11), withAttributes: attrs)
         }
     }
     fileprivate func drawChrome() {
         if isActive, let rect = selection {
-            NSColor.controlAccentColor.setStroke()
+            CaptureStyle.selection.setStroke()
             let border = NSBezierPath(rect: rect); border.lineWidth = 1.5; border.stroke()
             for point in handles(rect) {
                 let handle = NSBezierPath(roundedRect: CGRect(x: point.x-3, y: point.y-3, width: 6, height: 6), xRadius: 1, yRadius: 1)
-                NSColor.white.setFill(); handle.fill(); NSColor.controlAccentColor.setStroke(); handle.stroke()
+                NSColor.white.setFill(); handle.fill(); CaptureStyle.selection.setStroke(); handle.stroke()
             }
             let text = "\(Int((document.captureRegion?.width ?? 0).rounded())) × \(Int((document.captureRegion?.height ?? 0).rounded())) px"
-            let attrs: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.white, .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)]
+            let attrs: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor(CaptureStyle.ink), .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)]
             let size = (text as NSString).size(withAttributes: attrs)
-            let y = rect.maxY+26 <= bounds.height ? rect.maxY+8 : max(8, rect.minY-26)
+            let roomAbove = rect.maxY + 29 <= bounds.height && (toolbar.isHidden || toolbar.frame.minY < rect.maxY)
+            let y = roomAbove ? rect.maxY + 8 : max(8, rect.minY - 29)
             let pill = CGRect(x: max(8, min(bounds.width-size.width-24, rect.minX)), y: y, width: size.width+16, height: 21)
-            NSColor.black.withAlphaComponent(0.7).setFill()
+            NSColor.white.setFill()
             NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
             (text as NSString).draw(at: CGPoint(x: pill.minX+8, y: pill.minY+4), withAttributes: attrs)
         }
@@ -349,6 +416,7 @@ final class RegionCaptureWorkspace: NSView {
         return nil
     }
     override func mouseDown(with event: NSEvent) {
+        if spaceToMove { spaceAction = .move }
         onActivate?(); isActive = true; window?.makeKey(); window?.makeFirstResponder(self)
         document.commitTextEditing()
         let p = convert(event.locationInWindow, from: nil)
@@ -357,6 +425,8 @@ final class RegionCaptureWorkspace: NSView {
             document.endEditing(changed: true); windowPickMode = false; hoveredWindow = nil
             refreshSelection(); window?.makeFirstResponder(canvas); return
         }
+        clickCandidate = selection == nil && hoveredControl?.contains(p) == true ? hoveredControl : nil
+        clearHover()
         document.beginEditing(); dragStart = p; initialSelection = selection; selectionChanged = false
         if let rect = selection, let index = handle(at: p, in: rect) {
             resizeHandle = index; drawingSelection = false
@@ -391,8 +461,13 @@ final class RegionCaptureWorkspace: NSView {
         refreshSelection()
     }
     override func mouseUp(with event: NSEvent) {
-        guard dragStart != nil else { return }
-        mouseDragged(with: event)
+        guard let start = dragStart else { return }
+        let end = convert(event.locationInWindow, from: nil)
+        if let candidate = clickCandidate, hypot(start.x-end.x, start.y-end.y) < 3 {
+            document.captureRegion = pixels(candidate)
+            selectionChanged = true
+        } else { mouseDragged(with: event) }
+        clickCandidate = nil
         if let rect = document.captureRegion, rect.width >= 8, rect.height >= 8 {
             document.captureRegion = rect.integral.intersection(CGRect(x: 0, y: 0, width: snapshot.width, height: snapshot.height))
             document.endEditing(changed: selectionChanged)
@@ -401,9 +476,21 @@ final class RegionCaptureWorkspace: NSView {
         refreshSelection()
         if selection != nil { window?.makeFirstResponder(canvas) }
     }
+    override func scrollWheel(with event: NSEvent) {
+        guard allowScrolling, mode.scrolling, isActive, dragStart == nil, document.editingTextID == nil,
+              NSEvent.pressedMouseButtons == 0,
+              event.momentumPhase.isEmpty, event.phase.intersection([.ended, .cancelled]).isEmpty,
+              event.modifierFlags.intersection([.control, .command, .option, .shift]).isEmpty,
+              abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
+              let selection, let window else { return }
+        let location = event.window == nil ? window.convertPoint(fromScreen: event.locationInWindow) : event.locationInWindow
+        let point = convert(location, from: nil)
+        guard selection.contains(point), !toolbar.frame.contains(point) else { return }
+        startScrolling(wheel: event.cgEvent?.copy())
+    }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { onCancel?(); return }
-        if event.keyCode == 36 || event.keyCode == 76 { if selection != nil { onComplete?() }; return }
+        if event.keyCode == 36 || event.keyCode == 76 { if selection != nil { onComplete?(false) }; return }
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "z" {
             if event.modifierFlags.contains(.shift) { document.redo() } else { document.undo() }
             refreshSelection(); return
@@ -418,27 +505,68 @@ final class RegionCaptureWorkspace: NSView {
     private func windowRect(at point: CGPoint) -> CGRect? {
         windowCandidates.first { $0.contains(point) }
     }
-    @discardableResult func handleModeShortcut(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown, event.keyCode == 48, !event.isARepeat, allowScrolling,
-              selection != nil, document.editingTextID == nil,
+    @discardableResult func handleCaptureShortcut(_ event: NSEvent) -> Bool {
+        let canvasFocused = window?.firstResponder === canvas || window?.firstResponder === canvas.imageText || window?.firstResponder === self
+        if event.type == .keyUp, event.keyCode == 49 {
+            let action = spaceAction
+            spaceAction = nil
+            guard action != nil, canvasFocused, document.editingTextID == nil else { return false }
+            if action == .pin, event.isPlainSpace, isActive, selection != nil, dragStart == nil, NSEvent.pressedMouseButtons == 0 {
+                onComplete?(true)
+            }
+            return true
+        }
+        if spaceToMove { spaceAction = .move }
+        guard event.type == .keyDown, document.editingTextID == nil else { return false }
+        if event.isPlainSpace, canvasFocused {
+            guard !event.isARepeat, dragStart == nil else { return true }
+            if selection == nil {
+                windowPickMode.toggle(); needsDisplay = true
+            } else if isActive {
+                spaceAction = allowScrolling && NSEvent.pressedMouseButtons == 0 ? .pin : .move
+            }
+            return true
+        }
+        guard selection != nil else { return false }
+        if (123...126).contains(event.keyCode), document.selectedID == nil, dragStart == nil, canvasFocused {
+            return nudgeSelection(event)
+        }
+        if allowScrolling, event.isCapturePinShortcut {
+            if !event.isARepeat { onComplete?(true) }
+            return true
+        }
+        guard event.keyCode == 48, !event.isARepeat, allowScrolling,
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         mode.scrolling.toggle(); return true
     }
-    func startScrolling() {
-        guard let selection = selection, selection.width >= 80, selection.height >= 100,
-              let pixels = document.captureRegion?.integral else {
-            mode.message = "请将选区调整到至少 80 × 100 点"; return
-        }
-        canvas.commitInlineTextEditing(); document.commitTextEditing()
+    private func nudgeSelection(_ event: NSEvent) -> Bool {
+        guard var rect = document.captureRegion else { return false }
+        let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
+        let dx: CGFloat = event.keyCode == 123 ? -1 : event.keyCode == 124 ? 1 : 0
+        let dy: CGFloat = event.keyCode == 125 ? -1 : event.keyCode == 126 ? 1 : 0
+        if modifiers.isEmpty {
+            rect = rect.offsetBy(dx: dx, dy: dy)
+        } else if modifiers == .command || modifiers == .shift {
+            let delta: CGFloat = modifiers == .command ? 1 : -1
+            if dx < 0 { rect.origin.x -= delta }
+            if dy < 0 { rect.origin.y -= delta }
+            rect.size.width += abs(dx) * delta
+            rect.size.height += abs(dy) * delta
+        } else { return false }
+        let bounds = CGRect(x: 0, y: 0, width: snapshot.width, height: snapshot.height)
+        guard bounds.contains(rect), rect.width >= 8, rect.height >= 8 else { return true }
+        document.beginEditing(); document.captureRegion = rect; document.endEditing(changed: true)
+        mode.message = ""; refreshSelection()
+        return true
+    }
+    func startScrolling(pin: Bool = false, wheel: CGEvent? = nil) {
+        guard canStartScrolling, let pixels = document.captureRegion?.integral else { return }
+        guard let initial = selectedDocument() else { mode.message = "无法读取选区，请重新框选"; return }
+        // An earlier, larger selection can leave marks entirely outside the first viewport.
+        let viewport = CGRect(origin: .zero, size: pixels.size)
+        initial.marks.removeAll { !$0.bounds.intersects(viewport) }
         mode.message = ""
-        if !document.marks.isEmpty {
-            let alert = NSAlert(); alert.messageText = "开始长截图？"
-            alert.informativeText = "长截图使用实时画面，当前选区的标注不会保留。"
-            alert.addButton(withTitle: "开始捕获"); alert.addButton(withTitle: "取消")
-            alert.window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-        }
-        onScroll?(display.id, pixels, mode.automatic, mode.slow)
+        onScroll?(display.id, pixels, initial, pin, wheel)
     }
     func selectedDocument() -> AnnotationDocument? {
         canvas.commitInlineTextEditing()
@@ -455,6 +583,36 @@ final class RegionCaptureWorkspace: NSView {
     }
 }
 
+private struct ScrollStartPrompt: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dimmed = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            HStack(spacing: 7) {
+                HStack(spacing: 2) {
+                    Image(systemName: "computermouse").font(.system(size: 20, weight: .medium))
+                    Image(systemName: "chevron.down.2").font(.system(size: 12, weight: .bold))
+                }
+                .foregroundColor(CaptureStyle.active)
+                .opacity(dimmed && !reduceMotion ? 0.28 : 1)
+                .onAppear {
+                    if !reduceMotion {
+                        withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) { dimmed = true }
+                    }
+                }
+                if geometry.size.width >= 186 {
+                    Text("向下滚动，开始捕获").font(.system(size: 13, weight: .medium)).fixedSize()
+                }
+            }
+            .padding(.horizontal, 12).frame(height: 38)
+            .capturePanel(radius: 19)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .ignore).accessibilityLabel("在选区内向下滚动，开始长截图")
+        }
+    }
+}
+
 private final class RegionCaptureChrome: NSView {
     weak var workspace: RegionCaptureWorkspace?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -465,8 +623,14 @@ final class RegionAnnotationCanvas: CanvasView {
     weak var workspace: RegionCaptureWorkspace?
     private var movingBoundary = false
     override func mouseDown(with event: NSEvent) {
+        workspace?.scrollPrompt?.isHidden = true
         if workspace?.spaceToMove == true || (document.tool == .select && !hitsAnnotation(with: event)) {
-            if event.clickCount == 2 { workspace?.onComplete?(); return }
+            if event.clickCount == 2 { workspace?.onComplete?(false); return }
+            if workspace?.spaceToMove != true && imageText.begin(event) {
+                document.select(nil)
+                return
+            }
+            imageText.dismiss()
             movingBoundary = true; workspace?.mouseDown(with: event); return
         }
         super.mouseDown(with: event)
@@ -479,20 +643,23 @@ final class RegionAnnotationCanvas: CanvasView {
     }
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        if workspace?.spaceToMove == true || (document.tool == .select && !hitsAnnotation(with: event)) { NSCursor.openHand.set() }
+        if workspace?.spaceToMove == true || (document.tool == .select && !hitsAnnotation(with: event) && !imageText.hitsText(event)) { NSCursor.openHand.set() }
     }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { workspace?.onCancel?(); return }
-        if event.keyCode == 36 || event.keyCode == 76 { workspace?.onComplete?(); return }
+        if event.keyCode == 36 || event.keyCode == 76 { workspace?.onComplete?(false); return }
         super.keyDown(with: event)
     }
 }
 
-struct CaptureModeTabs: View {
-    @Binding var scrolling: Bool
-    var body: some View {
-        Picker("截图模式", selection: $scrolling) { Text("区域截图").tag(false); Text("长截图").tag(true) }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 190)
+extension NSEvent {
+    var isPlainSpace: Bool {
+        keyCode == 49 && modifierFlags.intersection([.command, .option, .control, .shift, .function]).isEmpty
+    }
+
+    var isCapturePinShortcut: Bool {
+        type == .keyDown && charactersIgnoringModifiers?.lowercased() == "t" &&
+            modifierFlags.intersection([.command, .option, .control, .shift]) == .command
     }
 }
 
@@ -501,85 +668,44 @@ private struct RegionCaptureToolbar: View {
     @ObservedObject var mode: RegionCaptureMode
     unowned let workspace: RegionCaptureWorkspace
     let pixelScale: CGFloat
-    let reselect: () -> Void
     let complete: () -> Void
     let cancel: () -> Void
-    private let tools: [MarkTool] = [.select, .rectangle, .ellipse, .arrow, .line, .pen, .text, .fill, .redact]
-    var body: some View {
-        VStack(spacing: 9) {
-            if workspace.allowScrolling {
-                HStack {
-                    CaptureModeTabs(scrolling: $mode.scrolling)
-                    Text("Tab 切换").font(.system(size: 10)).foregroundColor(.secondary)
-                    Spacer()
-                }
-            }
-            if mode.scrolling {
-                HStack {
-                    Picker("滚动方式", selection: $mode.automatic) { Text("自动").tag(true); Text("手动").tag(false) }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 110)
-                    Toggle("慢速", isOn: $mode.slow).toggleStyle(.checkbox).font(.system(size: 11))
-                        .disabled(!mode.automatic)
-                    Text(mode.message.isEmpty ? "使用当前选区捕获实时滚动画面" : mode.message)
-                        .font(.system(size: 11)).foregroundColor(mode.message.isEmpty ? .secondary : .red)
-                    Spacer()
-                    Button("取消", action: cancel)
-                    Button("开始捕获", action: complete).buttonStyle(RegionCaptureCompleteStyle())
-                }
-            } else {
-            HStack(spacing: 5) {
-                ForEach(tools) { tool in
-                    Button { document.tool = tool; document.select(nil) } label: {
-                        Group {
-                            if tool == .text { Text("T").font(.system(size: 16, weight: .semibold, design: .serif)) }
-                            else { Image(systemName: tool.icon) }
-                        }.frame(width: 23, height: 22)
-                            .foregroundColor(document.interactionTool == tool ? .accentColor : .primary)
-                    }.help(tool == .select ? "移动选区；悬停标注移动或缩放" : tool.rawValue).accessibilityLabel(tool.rawValue)
-                }
-                Divider().frame(height: 22)
-                Button { document.undo() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 18) }
-                    .help("撤销 ⌘Z").disabled(!document.canUndo)
-                    .accessibilityLabel("撤销")
-                Button { document.redo() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 18) }
-                    .help("重做 ⇧⌘Z").disabled(!document.canRedo)
-                    .accessibilityLabel("重做")
-                Spacer(minLength: 0)
-                Button("取消", action: cancel)
-                Button("完成并复制", action: complete).buttonStyle(RegionCaptureCompleteStyle())
-            }
-            HStack(spacing: 8) {
-                ForEach(Array([NSColor.systemRed, .systemYellow, .systemGreen, .systemBlue, .white, .black].enumerated()), id: \.offset) { index, color in
-                    Button {
-                        document.color = Color(color); document.applyStyle()
-                    } label: {
-                        Circle().fill(Color(color)).frame(width: 15, height: 15)
-                            .overlay(Circle().stroke(Color.primary.opacity(0.3), lineWidth: 1))
-                            .padding(3)
-                    }.buttonStyle(.plain).accessibilityLabel(["红色","黄色","绿色","蓝色","白色","黑色"][index])
-                }
-                Text(document.selected?.tool == .text || document.tool == .text ? "字号" : "粗细")
-                    .font(.system(size: 10)).foregroundColor(.secondary)
-                Slider(value: Binding(get: { document.lineWidth / pixelScale }, set: { document.lineWidth = $0 * pixelScale }),
-                       in: 1...12, onEditingChanged: { editing in if !editing { document.applyStyle() } }).frame(width: 74)
-                    .accessibilityLabel("标注大小")
-                Spacer(minLength: 0)
-                Button("重新框选", action: reselect).controlSize(.small)
-            }
-            Text(document.editingTextID != nil ? "双击文字原位编辑 · 点击其他位置保存 · Esc 取消编辑" :
-                 "拖动边缘或控制点调整选区 · 空格拖动移动选区 · 悬停标注可修改 · Enter 完成")
-                .font(.system(size: 10)).foregroundColor(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }.padding(10).buttonStyle(.bordered).controlSize(.small)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-}
 
-struct RegionCaptureCompleteStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 11, weight: .semibold)).foregroundColor(.white)
-            .padding(.horizontal, 9).padding(.vertical, 5)
-            .background(Color.accentColor.opacity(configuration.isPressed ? 0.7 : 1))
-            .clipShape(RoundedRectangle(cornerRadius: 5))
+    var body: some View {
+        CaptureAnnotationTools(document: document, pixelScale: pixelScale,
+                               overlay: workspace.allowScrolling ? workspace.canvas.imageText : nil,
+                               hint: hint,
+                               warning: mode.scrolling ? (workspace.canStartScrolling ? mode.message : "选区至少需要 80 × 100 点") : "",
+                               completeTitle: mode.scrolling ? "开始捕获" : "完成并复制",
+                               complete: complete, cancel: cancel) {
+            if workspace.allowScrolling {
+                HStack(spacing: 0) {
+                    modeButton("区域截图", scrolling: false)
+                    modeButton("长截图", scrolling: true)
+                }.padding(2).background(Color(white: 0.965), in: RoundedRectangle(cornerRadius: 9))
+                HStack(spacing: 4) { ShortcutBadge(keys: "Tab"); Text("切换") }
+                    .foregroundColor(CaptureStyle.muted).fixedSize().padding(.leading, 3)
+            } else {
+                Label("屏幕文字识别", systemImage: "text.viewfinder").font(.headline)
+            }
+        } action: {
+            if workspace.allowScrolling {
+                Button { [weak workspace] in workspace?.onComplete?(true) } label: {
+                    CapturePinLabel(title: mode.scrolling ? "捕获并贴图" : "贴图")
+                }.help(mode.scrolling ? "开始长截图，完成时贴到屏幕（空格或 ⌘T）" : "保存、复制并贴到屏幕（空格或 ⌘T）")
+            }
+        }
+    }
+
+    private var hint: String {
+        if !workspace.allowScrolling { return "方向键微调 · 空格拖动选区" }
+        return mode.scrolling ? "选区内向下滚动开始 · Esc 取消" : "方向键微调 · 按住空格拖动 · Esc 取消"
+    }
+
+    private func modeButton(_ title: String, scrolling: Bool) -> some View {
+        Button { mode.scrolling = scrolling } label: { Text(title).frame(width: 54) }
+            .buttonStyle(CaptureButtonStyle(selected: mode.scrolling == scrolling))
+            .accessibilityAddTraits(mode.scrolling == scrolling ? .isSelected : [])
+            .help(title + " · Tab 切换模式")
     }
 }

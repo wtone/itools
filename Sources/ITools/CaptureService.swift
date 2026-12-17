@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import Vision
 import CoreImage
 import ImageIO
 import UniformTypeIdentifiers
@@ -12,10 +11,13 @@ final class CaptureService: ObservableObject {
     @Published var busy = false
     @Published var recent: [URL] = []
     @Published var pickedColor = ""
-    private var scrollingController: ScrollingCaptureController?
+    private(set) var scrollingController: ScrollingCaptureController?
     private var regionController: RegionCaptureController?
     private var process: Process?
-    private var pins: [NSWindow] = []
+    private(set) var pins: [PinnedImagePanel] = []
+    private(set) var resultPanel: QuickResultPanel?
+    private(set) var resultEditors: [PinnedImagePanel] = []
+    private var recognitionPanel: FloatingToolPanel?
     var onShow: (() -> Void)?
     var folder: URL { Storage.url("Captures") }
     init() { refreshRecent() }
@@ -24,31 +26,35 @@ final class CaptureService: ObservableObject {
             .filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
-    func capture(fullScreen: Bool = false, delay: Int = 0, ocr: Bool = false) {
+    func capture(fullScreen: Bool = false, delay: Int = 0, ocr: Bool = false, pasteboard: NSPasteboard = .general) {
         guard !busy, Permissions.requireScreen() else { return }
         guard !RegionSelector.shared.isSelecting else { NoticeCenter.shared.success("请先完成当前区域选择"); return }
-        let restoreWindow = NSApp.windows.contains { $0.isVisible && $0.canBecomeMain }
+        QuickResultPanel.dismissAll()
+        recognitionPanel?.close()
         busy = true
         if !fullScreen {
+            let visiblePins = pins.filter(\.isVisible)
             let controller = RegionCaptureController(); regionController = controller
             controller.begin(delay: delay, allowScrolling: !ocr) { [weak self] result in
                 guard let self = self else { return }
                 self.regionController = nil
                 guard let result = result else { self.busy = false; NoticeCenter.shared.success("已取消截图，原图片和剪贴板保留"); return }
-                if case let .scrolling(displayID, pixels, automatic, slow, targetPID, releaseSelection) = result {
-                    self.startLongCapture(displayID: displayID, pixels: pixels, automatic: automatic, slow: slow, targetPID: targetPID, releaseSelection: releaseSelection)
+                if case let .scrolling(displayID, pixels, document, pin, targetPID, initialWheel, releaseSelection) = result {
+                    self.startLongCapture(document: document, pin: pin, pasteboard: pasteboard, visiblePins: visiblePins, displayID: displayID,
+                                          pixels: pixels, targetPID: targetPID, initialWheel: initialWheel, releaseSelection: releaseSelection)
                     return
                 }
-                guard case let .region(document) = result else { return }
+                guard case let .region(document, pin, frame) = result else { return }
                 self.busy = false
                 do {
-                    try self.acceptRegionCapture(document)
-                    if restoreWindow || ocr { self.onShow?() }
-                    if ocr { self.recognize() }
-                } catch { self.document = document; self.onShow?(); NoticeCenter.shared.report(error) }
+                    try self.acceptRegionCapture(document, pin: pin, pasteboard: pasteboard, sourceFrame: frame, showResult: !ocr)
+                    if ocr { self.recognize(presentResult: true) }
+                } catch { self.document = document; NoticeCenter.shared.report(error) }
             }
             return
         }
+        let wasHidden = NSApp.isHidden
+        NSApp.windows.first { $0.identifier == AppDelegate.mainWindowID }?.orderOut(nil)
         NSApp.hide(nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(max(0, delay)) + 0.3) { [weak self] in
             guard let self = self else { return }
@@ -63,28 +69,73 @@ final class CaptureService: ObservableObject {
                     DispatchQueue.main.async {
                         guard let self = self else { return }
                         self.process = nil; self.busy = false
+                        if !wasHidden { NSApp.unhideWithoutActivation() }
                         if FileManager.default.fileExists(atPath: url.path), let image = NSImage(contentsOf: url) {
-                            guard self.acceptScreenshot(image) else { self.onShow?(); return }
-                            self.refreshRecent(); self.onShow?()
-                            if ocr { self.recognize() }
+                            guard self.acceptScreenshot(image, pasteboard: pasteboard) else { return }
+                            self.refreshRecent()
+                            if ocr { self.recognize(presentResult: true) }
+                            else if let screen = NSScreen.screens.first {
+                                self.offerResult(image: image, file: url, source: self.document, pasteboard: pasteboard,
+                                                 frame: screen.frame, frames: nil)
+                            }
                             NoticeCenter.shared.success("截图已自动复制，可直接粘贴或继续标注")
                         } else if process.terminationStatus != 0 && process.terminationStatus != 1 {
-                            self.onShow?(); NoticeCenter.shared.report(UserFacingError("截图失败，请检查屏幕录制权限后重试。"))
-                        } else { if restoreWindow { self.onShow?() }; NoticeCenter.shared.success("已取消截图") }
+                            NoticeCenter.shared.report(UserFacingError("截图失败，请检查屏幕录制权限后重试。"))
+                        } else { NoticeCenter.shared.success("已取消截图") }
                     }
                 }
                 try task.run()
-            } catch { self.process = nil; self.busy = false; self.onShow?(); NoticeCenter.shared.report(error) }
+            } catch {
+                self.process = nil; self.busy = false
+                if !wasHidden { NSApp.unhideWithoutActivation() }
+                NoticeCenter.shared.report(error)
+            }
         }
     }
     /// Preserve editable objects after finishing the overlay; only the saved/clipboard PNG is flattened.
-    func acceptRegionCapture(_ result: AnnotationDocument, pasteboard: NSPasteboard = .general) throws {
+    func acceptRegionCapture(_ result: AnnotationDocument, scrollingFrames: Int? = nil, pin: Bool = false,
+                             pasteboard: NSPasteboard = .general, sourceFrame: CGRect? = nil, showResult: Bool = true) throws {
         guard let image = result.render(), let data = image.png else { throw UserFacingError("无法生成截图，请重试。") }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try data.write(to: folder.appendingPathComponent("Shot-" + Self.timestamp() + ".png"), options: .atomic)
+        let prefix = (scrollingFrames ?? 1) > 1 ? "Long-" : "Shot-"
+        let url = folder.appendingPathComponent(prefix + Self.timestamp() + ".png")
+        try data.write(to: url, options: .atomic)
+        resultPanel?.close()
         document = result; recognizedText = ""; refreshRecent()
-        guard copyImage(to: pasteboard) else { throw UserFacingError("截图已保存，但复制失败；可在编辑器重新复制。") }
-        NoticeCenter.shared.success("截图已保存并复制，标注仍可编辑")
+        if pin { showPin(image, source: result, pasteboard: pasteboard, from: sourceFrame) }
+        pasteboard.clearContents()
+        guard pasteboard.setData(data, forType: .png) else { throw UserFacingError("截图已保存，但复制失败；可在编辑器重新复制。") }
+        if !pin, showResult, let sourceFrame {
+            offerResult(image: image, file: url, source: result, pasteboard: pasteboard, frame: sourceFrame, frames: scrollingFrames)
+        }
+        if let frames = scrollingFrames {
+            NoticeCenter.shared.success(frames > 1 ? "长截图已保存并复制（\(frames) 段）" : "已保存并复制当前区域；尚未追加滚动画面")
+        } else { NoticeCenter.shared.success("截图已保存并复制，标注仍可编辑") }
+    }
+    private func offerResult(image: NSImage, file: URL, source: AnnotationDocument, pasteboard: NSPasteboard,
+                             frame: CGRect, frames: Int?) {
+        let title = (frames ?? 0) > 1 ? "长截图已复制 · \(frames ?? 0) 段" : "截图已复制"
+        let panel = QuickResultPanel(image: image, file: file, title: title, primary: "贴图", primarySymbol: "pin",
+                                     secondary: "补标注", secondarySymbol: "pencil.tip")
+        let snapshot = AnnotationDocument()
+        snapshot.image = source.image; snapshot.marks = source.marks
+        panel.onDismiss = { [weak self] in self?.resultPanel = nil }
+        panel.onPrimary = { [weak self] rect in self?.showPin(image, source: snapshot, pasteboard: pasteboard, from: rect) }
+        panel.onSecondary = { [weak self] rect in
+            guard let self else { return }
+            let editor = PinnedImagePanel(image: image, source: snapshot, pasteboard: pasteboard, sourceFrame: rect)
+            self.resultEditors.append(editor)
+            editor.onClose = { [weak self, weak editor] in self?.resultEditors.removeAll { $0 === editor } }
+            editor.editCopy { [weak self, weak editor] draft, pin in
+                guard let self, let editor else { return }
+                do {
+                    try self.acceptRegionCapture(draft, scrollingFrames: frames, pin: pin, pasteboard: pasteboard, sourceFrame: editor.frame)
+                    editor.close()
+                } catch { NoticeCenter.shared.report(error) }
+            }
+        }
+        resultPanel = panel
+        panel.present(from: frame, avoiding: pins.filter(\.isVisible).map(\.frame))
     }
     func cancelRegionCapture() { regionController?.cancel() }
     @discardableResult
@@ -92,28 +143,21 @@ final class CaptureService: ObservableObject {
         document = AnnotationDocument(image: image); recognizedText = ""
         return copyImage(to: pasteboard)
     }
-    private func startLongCapture(displayID: CGDirectDisplayID? = nil, pixels: CGRect? = nil, automatic: Bool = true, slow: Bool = false, targetPID: pid_t? = nil, releaseSelection: (() -> Void)? = nil) {
-        let controller = ScrollingCaptureController(); scrollingController = controller
+    private func startLongCapture(document: AnnotationDocument, pin: Bool, pasteboard: NSPasteboard, visiblePins: [PinnedImagePanel],
+                                  displayID: CGDirectDisplayID, pixels: CGRect,
+                                  targetPID: pid_t?, initialWheel: CGEvent?, releaseSelection: @escaping () -> Void) {
+        let controller = ScrollingCaptureController(document: document, pinOnFinish: pin); scrollingController = controller
         let completion: (ScrollingCaptureController.Output?) -> Void = { [weak self] result in
             guard let self = self else { return }
             self.busy = false; self.scrollingController = nil
-            guard let result = result else { self.onShow?(); NoticeCenter.shared.success("已取消长截图，原图片和剪贴板保留"); return }
-            let image = result.image
-            guard self.acceptScreenshot(image) else { self.onShow?(); return }
-            do {
-                try FileManager.default.createDirectory(at: self.folder, withIntermediateDirectories: true)
-                guard let data = image.png else { throw UserFacingError("长图编码失败，可在编辑器重试导出。") }
-                try data.write(to: self.folder.appendingPathComponent((result.frames > 1 ? "Long-" : "Shot-") + Self.timestamp() + ".png"), options: .atomic)
-                self.refreshRecent()
-                NoticeCenter.shared.success(result.frames > 1 ? "长截图已保存并复制（\(result.frames) 段），可直接粘贴或继续标注" : "已保存并复制当前区域；尚未追加滚动画面")
-            } catch { NoticeCenter.shared.report(error) }
-            self.onShow?()
+            visiblePins.forEach { $0.orderFrontRegardless() }
+            guard let result = result else { NoticeCenter.shared.success("已取消长截图，原图片和剪贴板保留"); return }
+            let frame = NSScreen.screens.compactMap(\.captureGeometry).first { $0.id == displayID }?.globalPoints(from: pixels)
+            do { try self.acceptRegionCapture(result.document, scrollingFrames: result.frames, pin: result.pin, pasteboard: pasteboard, sourceFrame: frame) }
+            catch { self.document = result.document; NoticeCenter.shared.report(error) }
         }
-        if let displayID = displayID, let pixels = pixels {
-            controller.selectExisting(displayID: displayID, pixels: pixels, automatic: automatic, slow: slow, preferredTargetPID: targetPID, releaseSelection: releaseSelection, completion: completion)
-        } else {
-            controller.select(automatic: automatic, completion: completion)
-        }
+        controller.selectExisting(displayID: displayID, pixels: pixels,
+                                  preferredTargetPID: targetPID, initialWheel: initialWheel, releaseSelection: releaseSelection, completion: completion)
     }
     func cancelLongCapture() { scrollingController?.cancel() }
     func openImage(_ url: URL? = nil) {
@@ -124,7 +168,11 @@ final class CaptureService: ObservableObject {
     }
     @discardableResult
     func copyImage(to pasteboard: NSPasteboard = .general) -> Bool {
-        guard let image = document.render(), let data = image.png else { NoticeCenter.shared.report(UserFacingError("无法生成图片，请重试。")); return false }
+        Self.copyImage(document.render(), to: pasteboard)
+    }
+    @discardableResult
+    static func copyImage(_ image: NSImage?, to pasteboard: NSPasteboard) -> Bool {
+        guard let data = image?.png else { NoticeCenter.shared.report(UserFacingError("无法生成图片，请重试。")); return false }
         pasteboard.clearContents()
         guard pasteboard.setData(data, forType: .png) else { NoticeCenter.shared.report(UserFacingError("未能复制图片，请重试。")); return false }
         NoticeCenter.shared.success("已复制图片"); return true
@@ -140,34 +188,47 @@ final class CaptureService: ObservableObject {
         }
     }
     func pin() {
+        if let region = regionController { region.pinSelection(); return }
+        if let scrolling = scrollingController { scrolling.finish(pin: true); return }
         guard let image = document.render() else { return }
-        let size = image.size; let scale = min(1, 700 / max(size.width, size.height))
-        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: max(160, size.width * scale), height: max(100, size.height * scale)),
-                             styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
-        window.title = "iTools 贴图"; window.level = .floating; window.hidesOnDeactivate = false
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.isReleasedWhenClosed = false; window.isMovableByWindowBackground = true
-        let view = NSImageView(); view.image = image; view.imageScaling = .scaleProportionallyUpOrDown
-        window.contentView = view; window.center(); window.makeKeyAndOrderFront(nil)
-        pins.removeAll { !$0.isVisible }; pins.append(window)
+        showPin(image, source: document)
     }
-    func recognize() {
+    func pinClipboardImage(_ entry: ClipEntry, from frame: CGRect) -> Bool {
+        guard entry.kind == .image, let data = entry.payload.first?.data, let original = NSImage(data: data),
+              let pixels = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            NoticeCenter.shared.report(UserFacingError("无法读取这条剪贴板图片。"))
+            return false
+        }
+        let image = NSImage(cgImage: pixels, size: NSSize(width: pixels.width, height: pixels.height))
+        showPin(image, source: AnnotationDocument(image: image), from: frame)
+        return true
+    }
+    private func showPin(_ image: NSImage, source: AnnotationDocument, pasteboard: NSPasteboard = .general, from frame: CGRect? = nil) {
+        let panel = PinnedImagePanel(image: image, source: source, pasteboard: pasteboard, sourceFrame: frame)
+        panel.onClose = { [weak self, weak panel] in self?.pins.removeAll { $0 === panel } }
+        pins.append(panel)
+        panel.present(from: frame)
+    }
+    func recognize(presentResult: Bool = false) {
         guard !busy, let image = document.render()?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
-                request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]; request.usesLanguageCorrection = true
-                let barcode = VNDetectBarcodesRequest(); barcode.symbologies = [.qr]
-                try VNImageRequestHandler(cgImage: image).perform([request, barcode])
-                let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-                let codes = (barcode.results ?? []).compactMap(\.payloadStringValue)
+                let text = try CaptureTextRecognition.recognize(image, includeCodes: true).text
                 DispatchQueue.main.async {
-                    self.busy = false; self.recognizedText = ([text] + codes).filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    self.busy = false; self.recognizedText = text
+                    if presentResult {
+                        self.showRecognitionResult()
+                    }
                     NoticeCenter.shared.success(self.recognizedText.isEmpty ? "未识别到文字或二维码，试试更清晰的图片" : "文字识别完成，内容仅在本机处理")
                 }
             } catch { DispatchQueue.main.async { self.busy = false }; NoticeCenter.shared.report(error) }
         }
+    }
+    func showRecognitionResult(translate: Bool = false) {
+        recognitionPanel?.close()
+        recognitionPanel = CaptureRecognitionPanel.makePanel(text: recognizedText, translate: translate)
+        recognitionPanel?.makeKeyAndOrderFront(nil)
     }
     func pickColor() {
         NSColorSampler().show { color in

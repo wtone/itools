@@ -5,20 +5,26 @@ import IToolsCore
 
 final class WindowService {
     private var history: [(AXUIElement, CGRect)] = []
-    private func check(_ result: AXError, fallback: String) throws {
+    private let application: () -> NSRunningApplication?
+    private(set) lazy var landing = WindowLayoutPreview(application: application)
+    private(set) lazy var undo = WindowLayoutUndoPanel()
+    init(application: @escaping () -> NSRunningApplication? = { AppFocus.shared.captureFrontmost() }) {
+        self.application = application
+    }
+
+    func preview(_ layout: WindowLayout?) { landing.request(layout) }
+    func cancelPreview() { landing.cancel() }
+
+    private static func check(_ result: AXError, fallback: String) throws {
         guard result != .success else { return }
-        if result == .apiDisabled {
-            PermissionCenter.shared.show(.accessibility, operation: "窗口布局")
-            throw WindowPermissionPending()
-        }
+        if result == .apiDisabled { throw WindowPermissionPending() }
         if result == .cannotComplete { throw UserFacingError("目标应用暂时没有响应窗口控制。请关闭它的对话框、点选目标窗口后再试。") }
         throw UserFacingError(fallback + "（系统代码 \(result.rawValue)）")
     }
     private struct WindowPermissionPending: Error {}
-    private func current() throws -> AXUIElement {
-        guard let app = AppFocus.shared.captureFrontmost(), !app.isTerminated, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { throw UserFacingError("请先选中要调整的应用窗口，再从菜单栏或快捷键操作。") }
-        let appElement = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(appElement, 1)
+    static func current(pid: pid_t, timeout: Float = 1) throws -> AXUIElement {
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, timeout)
         var value: CFTypeRef?
         var result = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &value)
         if result == .noValue || result == .attributeUnsupported {
@@ -27,14 +33,14 @@ final class WindowService {
         try check(result, fallback: "当前应用没有可调整的窗口")
         guard let value = value, CFGetTypeID(value) == AXUIElementGetTypeID() else { throw UserFacingError("请先在目标应用中打开一个窗口。") }
         let window = unsafeBitCast(value, to: AXUIElement.self)
-        AXUIElementSetMessagingTimeout(window, 1)
+        AXUIElementSetMessagingTimeout(window, timeout)
         var fullScreen: CFTypeRef?
         if AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fullScreen) == .success, (fullScreen as? Bool) == true {
             throw UserFacingError("目标窗口处于系统全屏模式。请先退出全屏，再使用窗口布局。")
         }
         return window
     }
-    private func frame(_ window: AXUIElement) throws -> CGRect {
+    static func frame(_ window: AXUIElement) throws -> CGRect {
         var p: CFTypeRef?; var s: CFTypeRef?
         try check(AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &p), fallback: "无法读取窗口位置")
         try check(AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &s), fallback: "无法读取窗口尺寸")
@@ -50,35 +56,40 @@ final class WindowService {
         let s = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
         let p = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position)
         let finalSize = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
-        try check(p, fallback: "该窗口不支持调整位置")
-        try check(finalSize == .success ? finalSize : s, fallback: "该窗口不支持调整尺寸，可能有固定大小限制")
+        try Self.check(p, fallback: "该窗口不支持调整位置")
+        try Self.check(finalSize == .success ? finalSize : s, fallback: "该窗口不支持调整尺寸，可能有固定大小限制")
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
     }
     func apply(_ layout: WindowLayout) {
+        let previewed = landing.target
+        cancelPreview()
         guard Permissions.requireAccessibility() else { return }
         do {
-            let window = try current(), old = try frame(window)
-            let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-            let screen = NSScreen.screens.max { a, b in
-                func area(_ screen: NSScreen) -> CGFloat {
-                    let f = screen.frame
-                    let intersection = CGRect(x: f.minX, y: primaryHeight-f.maxY, width: f.width, height: f.height).intersection(old)
-                    return intersection.isNull ? 0 : intersection.width * intersection.height
-                }
-                return area(a) < area(b)
+            guard let app = application(), !app.isTerminated, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+                throw UserFacingError("请先选中要调整的应用窗口，再从菜单栏或快捷键操作。")
             }
-            guard let screen = screen else { return }
-            let f = screen.visibleFrame
-            let usable = CGRect(x: f.minX, y: primaryHeight-f.maxY, width: f.width, height: f.height)
-            try set(window, frame: layout.frame(in: usable)); history.append((window, old)); history = Array(history.suffix(20))
-            NoticeCenter.shared.success("窗口已调整为" + layout.title)
-        } catch is WindowPermissionPending {} catch { NoticeCenter.shared.report(error) }
+            let window = try Self.current(pid: app.processIdentifier)
+            if let previewed, !CFEqual(previewed, window) { throw UserFacingError("目标窗口已切换，请重新选择布局。") }
+            let old = try Self.frame(window)
+            guard let display = WindowLayoutDisplay(containing: old) else { return }
+            let proposed = display.frame(for: layout)
+            try set(window, frame: proposed)
+            history.append((window, old)); history = Array(history.suffix(20))
+            let actual = try? Self.frame(window)
+            let limited = actual.map { abs($0.width - proposed.width) > 2 || abs($0.height - proposed.height) > 2 } ?? false
+            let message = limited ? "应用限制了窗口大小" : "窗口已调整为" + layout.title
+            NoticeCenter.shared.success(message)
+            undo.show(message, in: display.visible) { [weak self] in self?.restore() }
+        } catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局") }
+        catch { NoticeCenter.shared.report(error) }
     }
     func restore() {
+        cancelPreview()
         guard let last = history.last else { NoticeCenter.shared.success("还没有可还原的窗口布局"); return }
         guard Permissions.requireAccessibility() else { return }
-        do { try set(last.0, frame: last.1); history.removeLast() }
-        catch is WindowPermissionPending {} catch { NoticeCenter.shared.report(error) }
+        do { try set(last.0, frame: last.1); history.removeLast(); undo.dismiss(); NoticeCenter.shared.success("已还原窗口") }
+        catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局") }
+        catch { NoticeCenter.shared.report(error) }
     }
 }
 final class AwakeService: ObservableObject {

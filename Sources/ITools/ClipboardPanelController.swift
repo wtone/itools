@@ -2,6 +2,29 @@ import AppKit
 import SwiftUI
 import Combine
 import IToolsCore
+import QuartzCore
+
+enum ClipboardMotion {
+    static func slide(_ view: NSView, entering: Bool, horizontal: Bool = false) {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        let distance: CGFloat = horizontal ? 18 : (layer.superlayer?.isGeometryFlipped == true ? 16 : -16)
+        let shift = CABasicAnimation(keyPath: horizontal ? "transform.translation.x" : "transform.translation.y")
+        shift.fromValue = entering ? distance : 0
+        shift.toValue = entering ? 0 : distance
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = entering ? 0 : 1
+        fade.toValue = entering ? 1 : 0
+        let group = CAAnimationGroup()
+        group.animations = [shift, fade]
+        group.timingFunction = CAMediaTimingFunction(name: entering ? .easeOut : .easeIn)
+        group.duration = entering ? 0.18 : 0.12
+        group.isRemovedOnCompletion = entering
+        group.fillMode = .forwards
+        layer.add(group, forKey: "clipboard.slide")
+    }
+}
 
 final class FloatingToolPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -28,7 +51,10 @@ final class ClipboardPanelState: ObservableObject {
     @Published var group = "全部"
     @Published var kind = "全部类型"
     @Published var snippets = false
-    @Published var selectedID: UUID?
+    @Published private var selection: (id: UUID?, reveal: Bool) = (nil, false)
+    var selectedID: UUID? { selection.id }
+    var scrollTargetID: UUID? { selection.reveal ? selection.id : nil }
+    func select(_ id: UUID?, reveal: Bool = true) { selection = (id, reveal) }
     @Published var searchFocused = false
     @Published var feedback = ""
     @Published var copiedID: UUID?
@@ -42,28 +68,24 @@ final class ClipboardPanelState: ObservableObject {
                     entry.id = snippet.id; entry.group = snippet.group; return entry
                 }
         }
-        let filter: ClipKind? = kind == "文字" ? .text : kind == "图片" ? .image : kind == "文件" ? .files : nil
-        return service.entries.filter { ClipboardPanelRules.matches($0, query: query, kind: filter, group: group) }
+        return service.history(query: query, kind: kind, group: group)
     }
     var groups: [String] {
         snippets ? ["全部"] + Set(service.snippets.map(\.group)).filter { $0 != "全部" }.sorted() : service.groups
     }
-    func modeChanged() { group = "全部"; kind = "全部类型"; feedback = ""; copiedID = nil; selectedID = items.first?.id }
+    func modeChanged() { group = "全部"; kind = "全部类型"; feedback = ""; copiedID = nil; select(items.first?.id) }
     var selected: ClipEntry? { items.first { $0.id == selectedID } ?? items.first }
-    func reset(snippets: Bool) { self.snippets = snippets; query = ""; group = "全部"; kind = "全部类型"; selectedID = items.first?.id; searchFocused = false; feedback = ""; copiedID = nil }
-    func reconcile() { if !items.contains(where: { $0.id == selectedID }) { selectedID = items.first?.id } }
-    func selectFilter(_ title: String) {
-        let nextKind = title == "收藏" || title == "全部" ? "全部类型" : title
-        let nextGroup = title == "收藏" ? "收藏" : group == "收藏" ? "全部" : group
-        guard kind != nextKind || group != nextGroup else { return }
-        kind = nextKind; group = nextGroup; selectedID = items.first?.id
+    func reset(snippets: Bool) { self.snippets = snippets; query = ""; group = "全部"; kind = "全部类型"; select(items.first?.id); searchFocused = false; feedback = ""; copiedID = nil }
+    func reconcile() { if !items.contains(where: { $0.id == selectedID }) { select(items.first?.id) } }
+    func selectFilter(kind nextKind: String, group nextGroup: String) {
+        kind = nextKind; group = nextGroup; select(items.first?.id)
         feedback = ""; copiedID = nil
     }
     func move(_ delta: Int) {
         let list = items
-        guard !list.isEmpty else { selectedID = nil; return }
+        guard !list.isEmpty else { select(nil); return }
         let index = list.firstIndex { $0.id == selected?.id } ?? 0
-        selectedID = list[ClipboardPanelRules.movedIndex(index, delta: delta, count: list.count)].id
+        select(list[ClipboardPanelRules.movedIndex(index, delta: delta, count: list.count)].id)
     }
 }
 
@@ -76,6 +98,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private var observations = Set<AnyCancellable>()
     private var showing = false
     private var closing = false
+    private var pendingHide: DispatchWorkItem?
     private var presentationScreenID: NSNumber?
     private let selectionHandler: ((ClipEntry, Bool, Bool) -> Void)?
     init(model: AppModel, selectionHandler: ((ClipEntry, Bool, Bool) -> Void)? = nil) {
@@ -83,6 +106,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         self.model = model; state = ClipboardPanelState(service: model.clipboard)
         super.init(); panel.delegate = self
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true; panel.titlebarSeparatorStyle = .none
+        panel.animationBehavior = .none
+        model.$page.sink { [weak self] page in self?.updateKeyMonitor(page: page) }.store(in: &observations)
         model.clipboardPanel.$layout.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
             guard let self = self, self.showing else { return }; self.resize()
         }.store(in: &observations)
@@ -93,18 +118,32 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     }
     var isShown: Bool { showing }
     func toggle(snippets: Bool = false) {
-        if showing && state.snippets == snippets { close(returnFocus: true); return }
+        if showing && state.snippets == snippets { dismissPanel(); return }
+        pendingHide?.cancel(); pendingHide = nil; panel.ignoresMouseEvents = false
+        model.clipboard.hideQueueProgress()
         if !showing {
             target = AppFocus.shared.captureFrontmost()
             presentationScreenID = currentScreen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         }
         state.reset(snippets: snippets); showing = true
-        panel.contentView = NSHostingView(rootView: content())
+        let view = NSHostingView(rootView: content())
+        panel.contentView = view
         resize(); panel.makeKeyAndOrderFront(nil)
+        ClipboardMotion.slide(view, entering: true)
         // Start with record shortcuts; search is entered by clicking its field or pressing Command-F.
         panel.makeFirstResponder(nil); state.searchFocused = false
         // A nonactivating panel can accept keys over full-screen apps without switching Spaces.
-        if eventMonitor == nil { eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in self?.handle(event) ?? event } }
+        updateKeyMonitor(page: model.page)
+    }
+    private func updateKeyMonitor(page: ToolPage) {
+        if !showing && page != .clipboard {
+            if let monitor = eventMonitor { NSEvent.removeMonitor(monitor); eventMonitor = nil }
+        } else if eventMonitor == nil {
+            eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                return self.handle(event)
+            }
+        }
     }
     private var currentScreen: NSScreen? {
         NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main ?? NSScreen.screens.first
@@ -125,20 +164,39 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     }
     func content() -> ClipboardFloatingView {
         ClipboardFloatingView(state: state, service: model.clipboard, preferences: model.clipboardPanel,
+                              shortcut: model.shortcuts.display("clipboard.next"),
+                              pasteNext: { [weak self] in
+                                  guard let self else { return }
+                                  self.close()
+                                  self.model.clipboard.pasteNext(to: self.target)
+                              },
                               use: { [weak self] entry, paste, plain in self?.use(entry, paste: paste, plain: plain) },
                               clickRecord: { [weak self] entry, paste in self?.clickRecord(entry, paste: paste) },
-                              close: { [weak self] in self?.close(returnFocus: true) },
+                              close: { [weak self] in self?.dismissPanel() },
                               manage: { [weak self] in self?.close(); self?.model.navigate(.clipboard) },
                               guide: { [weak self] in self?.close(); self?.model.showShortcutSettings?(.clipboard) })
     }
-    func close(returnFocus: Bool = false) {
+    private func dismissPanel(returnFocus: Bool = true) {
+        close(returnFocus: returnFocus, animated: true)
+        if !state.snippets && model.clipboard.stackCount > 0 { model.clipboard.showQueueProgress() }
+    }
+    func close(returnFocus: Bool = false, animated: Bool = false) {
         guard !closing else { return }; closing = true; showing = false
-        if let monitor = eventMonitor { NSEvent.removeMonitor(monitor); eventMonitor = nil }
-        state.searchFocused = false; panel.orderOut(nil)
+        updateKeyMonitor(page: model.page)
+        state.searchFocused = false
+        pendingHide?.cancel(); pendingHide = nil
+        if animated, panel.isVisible, let view = panel.contentView,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.ignoresMouseEvents = true
+            ClipboardMotion.slide(view, entering: false)
+            let hide = DispatchWorkItem { [weak self] in self?.panel.orderOut(nil) }
+            pendingHide = hide
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: hide)
+        } else { panel.orderOut(nil) }
         if returnFocus, let target = target, !target.isTerminated { target.activate(options: .activateIgnoringOtherApps) }
         closing = false
     }
-    func windowDidResignKey(_ notification: Notification) { if showing && !closing { close() } }
+    func windowDidResignKey(_ notification: Notification) { if showing && !closing { dismissPanel(returnFocus: false) } }
     func windowWillClose(_ notification: Notification) { close() }
     func performSelection(_ action: String) {
         guard showing else { toggle(); return }
@@ -156,7 +214,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
     }
     func clickRecord(_ entry: ClipEntry, paste: Bool) {
-        state.searchFocused = false; panel.makeFirstResponder(nil); state.selectedID = entry.id
+        state.searchFocused = false; panel.makeFirstResponder(nil); state.select(entry.id, reveal: false)
         use(entry, paste: paste, keepOpen: !paste)
     }
     func use(_ entry: ClipEntry, paste: Bool, plain: Bool = false, keepOpen: Bool = false) {
@@ -180,17 +238,27 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             else { close(returnFocus: true) }
         }
     }
-    func handle(_ event: NSEvent) -> NSEvent? {
-        guard showing, panel.isKeyWindow, event.window == nil || event.window == panel, panel.attachedSheet == nil else { return event }
-        let editor = panel.firstResponder as? NSTextView
+    func handle(_ event: NSEvent, mouseLocation: CGPoint? = nil) -> NSEvent? {
+        guard let window = event.window ?? NSApp.keyWindow, window.isKeyWindow, window.attachedSheet == nil else { return event }
+        let inPanel = showing && window === panel
+        guard inPanel || (window.identifier == AppDelegate.mainWindowID && model.page == .clipboard) else { return event }
+        let editor = window.firstResponder as? NSTextView
         let editing = editor?.isEditable == true
         let composing = editor?.hasMarkedText() == true
-        let chord = KeyChord(event: event)
-        if event.isARepeat { return event }
         if composing { return event }
+        if event.isPlainSpace, !editing, !(inPanel && (state.searchFocused || state.snippets)),
+           let content = window.contentView,
+           let target = ClipboardImageTarget.image(in: content, at: mouseLocation ?? window.mouseLocationOutsideOfEventStream),
+           let entry = (inPanel ? state.items : model.clipboard.visible).first(where: { $0.id == target.id && $0.kind == .image }) {
+            guard !event.isARepeat else { return nil }
+            _ = model.capture.pinClipboardImage(entry, from: target.frame)
+            return nil
+        }
+        guard inPanel, !event.isARepeat else { return event }
+        let chord = KeyChord(event: event)
         if chord.key == 53 {
             if editing { state.searchFocused = false; panel.makeFirstResponder(nil) }
-            else { close(returnFocus: true) }; return nil
+            else { dismissPanel() }; return nil
         }
         if chord.key == 3 && chord.modifiers == 1 { state.searchFocused = true; return nil }
         if editing && [125, 126].contains(chord.key) && chord.modifiers == 0 {
