@@ -13,7 +13,23 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     @Published var deviceID = ""
     @Published var fps = 30
     @Published var showCursor = true
-    @Published var latest: URL?
+    enum RecoveryReason: String { case moveFailed = "无法移到保存位置", interrupted = "录制不完整" }
+    enum Outcome {
+        case saved(URL)
+        case retained(URL, RecoveryReason, playable: Bool, detail: String)
+        case failed(String)
+
+        func copyRetained(to target: URL) throws {
+            guard case .retained(let file, _, true, _) = self else { throw UserFacingError("没有可播放的录制副本。") }
+            guard !AdvancedFiles.exists(target) else { throw UserFacingError("请使用新文件名，原件和已有文件不会被覆盖。") }
+            try FileManager.default.copyItem(at: file, to: target)
+        }
+    }
+    @Published private(set) var outcome: Outcome?
+    var latest: URL? {
+        guard case .saved(let url) = outcome else { return nil }
+        return url
+    }
     @Published var converting = false
     let controls = RecordingControls()
     private(set) var resultPanel: QuickResultPanel?
@@ -180,25 +196,78 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         }
     }
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
-        let successful = error == nil || (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
-        queue.async {
-            self.cleanup()
-            DispatchQueue.main.async {
-                self.ticker?.invalidate(); self.ticker = nil; self.controls.dismiss()
-                self.state = .idle
-                if successful, let destination = self.currentURL {
-                    do {
-                        if FileManager.default.fileExists(atPath: destination.path) {
-                            _ = try FileManager.default.replaceItemAt(destination, withItemAt: outputFileURL)
-                        } else { try FileManager.default.moveItem(at: outputFileURL, to: destination) }
-                        self.latest = destination; NoticeCenter.shared.success("录制已保存：" + destination.lastPathComponent)
-                        if output is AVCaptureMovieFileOutput { self.showResult(destination) }
-                    } catch { self.latest = outputFileURL; NoticeCenter.shared.report(UserFacingError("录制已保留于 \(outputFileURL.path)，但移动到目标位置失败：\(error.localizedDescription)")) }
-                } else {
-                    // Keep partial output available for recovery instead of deleting potentially valuable content.
-                    self.latest = FileManager.default.fileExists(atPath: outputFileURL.path) ? outputFileURL : nil
-                    NoticeCenter.shared.report(error ?? UserFacingError("录制失败，请检查磁盘空间与权限。"))
+        let movie = output is AVCaptureMovieFileOutput
+        DispatchQueue.main.async {
+            self.ticker?.invalidate(); self.ticker = nil; self.controls.dismiss()
+            self.state = .stopping
+            let destination = self.currentURL
+            self.currentURL = nil
+            self.queue.async {
+                self.cleanup()
+                let result = Self.finish(outputFileURL, destination: destination, error: error)
+                DispatchQueue.main.async {
+                    self.outcome = result; self.state = .idle
+                    switch result {
+                    case .saved(let url):
+                        NoticeCenter.shared.success("录制已保存：" + url.lastPathComponent)
+                        if movie { self.showResult(url) }
+                    case .retained(let url, let reason, _, let detail):
+                        NoticeCenter.shared.report(UserFacingError("\(reason.rawValue)。\(detail)\n已保留原件：\(url.path)"))
+                    case .failed(let detail):
+                        NoticeCenter.shared.report(UserFacingError("录制失败，未生成文件。\(detail)"))
+                    }
                 }
+            }
+        }
+    }
+
+    static func finish(_ file: URL, destination: URL?, error: Error?) -> Outcome {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: file.path) else { return .failed(error?.localizedDescription ?? "请检查磁盘空间与权限。") }
+        let playable = canPlay(file)
+        let successful = error == nil || (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
+        guard successful, playable, let destination else {
+            return .retained(file, .interrupted, playable: playable, detail: error?.localizedDescription ?? "无法确认录制内容完整。")
+        }
+        do {
+            var isDirectory: ObjCBool = false
+            if fm.fileExists(atPath: destination.path, isDirectory: &isDirectory) {
+                guard !isDirectory.boolValue else { throw UserFacingError("目标位置是文件夹。") }
+                _ = try fm.replaceItemAt(destination, withItemAt: file)
+            } else { try fm.moveItem(at: file, to: destination) }
+            return .saved(destination)
+        } catch {
+            return .retained(file, .moveFailed, playable: true, detail: error.localizedDescription)
+        }
+    }
+
+    private static func canPlay(_ file: URL) -> Bool {
+        let asset = AVURLAsset(url: file)
+        guard asset.isPlayable, asset.duration.seconds.isFinite, asset.duration.seconds > 0 else { return false }
+        if file.pathExtension == "m4a" {
+            return (try? AVAudioFile(forReading: file).length) ?? 0 > 0
+        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.maximumSize = CGSize(width: 160, height: 100)
+        return (try? generator.copyCGImage(at: .zero, actualTime: nil)) != nil
+    }
+
+    func saveRecoveryCopy() {
+        guard !converting, !isActive, let outcome, case .retained(let file, _, true, _) = outcome,
+              let target = Panels.save(name: "Recovered-" + CaptureService.timestamp() + "." + file.pathExtension,
+                                       types: [file.pathExtension]) else { return }
+        converting = true
+        queue.async {
+            do {
+                try outcome.copyRetained(to: target)
+                DispatchQueue.main.async {
+                    self.converting = false
+                    self.outcome = .saved(target)
+                    NoticeCenter.shared.success("已另存副本，原件保留在原位置。")
+                }
+            } catch {
+                DispatchQueue.main.async { self.converting = false }
+                NoticeCenter.shared.report(error)
             }
         }
     }
@@ -247,7 +316,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
                 guard CGImageDestinationFinalize(destination) else { throw UserFacingError("GIF 编码失败，请检查存储空间。") }
                 if FileManager.default.fileExists(atPath: url.path) { _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary) }
                 else { try FileManager.default.moveItem(at: temporary, to: url) }
-                DispatchQueue.main.async { self.converting = false; self.latest = url; NoticeCenter.shared.success("GIF 已导出（10 fps，最长边 720px）") }
+                DispatchQueue.main.async { self.converting = false; self.outcome = .saved(url); NoticeCenter.shared.success("GIF 已导出（10 fps，最长边 720px）") }
             } catch { try? FileManager.default.removeItem(at: temporary); DispatchQueue.main.async { self.converting = false }; NoticeCenter.shared.report(error) }
         }
     }
@@ -305,7 +374,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
                     NoticeCenter.shared.perform {
                         if FileManager.default.fileExists(atPath: destination.path) { _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary) }
                         else { try FileManager.default.moveItem(at: temporary, to: destination) }
-                        self.latest = destination; NoticeCenter.shared.success("视频已导出")
+                        self.outcome = .saved(destination); NoticeCenter.shared.success("视频已导出")
                     }
                 } else { NoticeCenter.shared.report(exporter.error ?? UserFacingError("视频导出失败。")); try? FileManager.default.removeItem(at: temporary) }
             }

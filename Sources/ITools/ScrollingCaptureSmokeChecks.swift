@@ -35,6 +35,7 @@ enum ScrollingCaptureSmokeChecks {
         try checkLiveAnnotations()
         try checkFooterRedactions()
         try checkTemporaryPins()
+        try checkPartialCapture()
         let directFeed = Feed(offset: 65)
         let firstViewport = AnnotationDocument(image: NSImage(cgImage: image(offset: 0), size: .zero))
         let direct = ScrollingCaptureController(document: firstViewport, disposition: .pin, frameProvider: { _, _ in directFeed.read() })
@@ -123,6 +124,55 @@ enum ScrollingCaptureSmokeChecks {
         try wait { final != nil }
         guard final?.frames == 2, final?.document.image?.size.height == 305 else { throw UserFacingError("Smoke: finish during sampling used a stale frame") }
         print("PASS: finishing during an in-flight sample waits and captures a fresh final frame; no desktop or general pasteboard accessed")
+    }
+
+    private static func checkPartialCapture() throws {
+        // Rows have unique signatures across a 400 px jump. Keep the fixed header and footer.
+        func numbered(_ offset: Int) -> CGImage {
+            var frame = ScrollingCaptureController.frame(image(offset: offset, footer: 12))!.rgba
+            for y in 30..<228 {
+                var seed = UInt32(y + offset)
+                for x in 90..<320 {
+                    seed = seed &* 1664525 &+ 1013904223
+                    frame[(y * 320 + x) * 4 + 1] = UInt8(seed >> 24)
+                }
+            }
+            let numberedImage = ScrollingCaptureController.image(ScrollFrame(width: 320, height: 240, rgba: frame))!
+            return numberedImage.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        }
+        for retry in [false, true] {
+            let feed = Feed()
+            feed.set(numbered(0))
+            let controller = ScrollingCaptureController(frameProvider: { _, _ in feed.read() })
+            defer { controller.cancel() }
+            var output: ScrollingCaptureController.Output?
+            controller.prepareSyntheticCheck(autoStart: true) { output = $0 }
+            try wait { controller.started && !controller.processing }
+            feed.set(numbered(60))
+            try wait { controller.count == 2 && !controller.processing }
+            let preview = controller.preview
+            feed.set(numbered(400))
+            if retry { try wait { controller.needsRealignment && !controller.processing } }
+            controller.finish(as: .temporaryPin)
+            try wait { controller.reviewingPartial || output != nil }
+            controller.finish(as: .pin)
+            guard output == nil, controller.reviewingPartial, controller.height == 300, controller.count == 2,
+                  preview != nil, preview === controller.preview else {
+                throw UserFacingError("Smoke: an unmatched final viewport was silently exported")
+            }
+            feed.set(numbered(120))
+            if retry {
+                controller.retryAlignment()
+                try wait { controller.count == 3 && !controller.needsRealignment && !controller.processing }
+                controller.finish()
+            } else { controller.exportConfirmedPart() }
+            try wait { output != nil }
+            guard output?.frames == (retry ? 3 : 2), output?.document.image?.size.height == (retry ? 360 : 300),
+                  output?.disposition == (retry ? .saveAndCopy : .temporaryPin) else {
+                throw UserFacingError("Smoke: partial export resampled or retry retained the previous output action")
+            }
+        }
+        print("PASS: 0→60→400 requires an explicit 300 px partial export or rollback to 120 for a 360 px result")
     }
 
     private static func checkTemporaryPins() throws {
@@ -343,8 +393,9 @@ enum ScrollingCaptureSmokeChecks {
         let controller = ScrollingCaptureController()
         defer { controller.cancel() }
         var releasedWithMask = false
+        var result: ScrollingCaptureController.Output?
         controller.selectExisting(displayID: selectedDisplay.id, pixels: pixels,
-                                  preferredTargetPID: fixture.processIdentifier, releaseSelection: { releasedWithMask = controller.hasVisibleCaptureMask }) { _ in }
+                                  preferredTarget: target, releaseSelection: { releasedWithMask = controller.hasVisibleCaptureMask }) { result = $0 }
         try wait { controller.started }
         RunLoop.main.run(until: Date().addingTimeInterval(1))
         guard releasedWithMask, controller.count == 1, !controller.paused, controller.hasVisibleCaptureMask else {
@@ -353,6 +404,40 @@ enum ScrollingCaptureSmokeChecks {
         scrollFixture(pid: fixture.processIdentifier)
         try wait { controller.count > 1 }
         print("PASS: live mask appears before selection release; capture waits for a manual scroll inside the test fixture before adding a frame")
+        let blocker = NSWindow(contentRect: NSRect(x: global.midX - 36, y: global.midY - 18, width: 72, height: 36),
+                               styleMask: .borderless, backing: .buffered, defer: false)
+        blocker.isReleasedWhenClosed = false; blocker.level = .floating; blocker.hasShadow = false
+        blocker.backgroundColor = .red
+        defer { blocker.close() }
+        blocker.orderFrontRegardless()
+        try wait { controller.paused && !controller.processing }
+        let confirmed = controller.height
+        blocker.setFrameOrigin(CGPoint(x: global.maxX - 72, y: global.minY))
+        scrollFixture(pid: fixture.processIdentifier)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.65))
+        guard controller.paused, controller.height == confirmed else {
+            throw UserFacingError("Smoke: a corner obstruction was stitched into the new rows")
+        }
+        blocker.orderOut(nil)
+        try wait { !controller.paused && controller.height > confirmed && !controller.processing }
+        let lastHeight = controller.height
+        controller.togglePause()
+        blocker.orderFrontRegardless()
+        scrollFixture(pid: fixture.processIdentifier)
+        controller.finish()
+        try wait { controller.reviewingPartial || result != nil }
+        guard result == nil, controller.reviewingPartial, controller.message.contains("遮挡") else {
+            throw UserFacingError("Smoke: paused completion did not check for an obstructed final frame")
+        }
+        controller.exportConfirmedPart()
+        guard let image = result?.document.image, image.size.height == CGFloat(lastHeight),
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let pixels = ScrollingCaptureController.frame(cg)?.rgba,
+              !stride(from: 0, to: pixels.count, by: 4).contains(where: { pixels[$0] > 240 && pixels[$0+1] < 20 && pixels[$0+2] < 20 }) else {
+            throw UserFacingError("Smoke: partial output included test-window red pixels or unconfirmed rows")
+        }
+        blocker.orderOut(nil)
+        print("PASS: live centre and corner obstruction paused, recovered, paused finish excluded red window pixels")
         controller.cancel()
         var failures: [String] = []
         do { try checkFastRegionCapture(model: model, display: selectedDisplay, fixtureRect: global) }

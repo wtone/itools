@@ -69,16 +69,24 @@ public enum FileOperations {
             return (file, file.deletingLastPathComponent().appendingPathComponent(name))
         }
     }
+    public static func renameConflicts(_ plan: [(URL, URL)]) -> [Int] {
+        let sources = Set(plan.compactMap { $0.0 != $0.1 ? $0.0.standardizedFileURL.path : nil })
+        let targets = Dictionary(grouping: plan, by: { $0.1.standardizedFileURL.path })
+        return plan.indices.filter { index in
+            let (source, destination) = plan[index]
+            let path = destination.standardizedFileURL.path
+            return source != destination && (targets[path]?.count != 1 ||
+                (!sources.contains(path) && AdvancedFiles.exists(destination)))
+        }
+    }
     public static func executeRename(_ plan: [(URL, URL)]) throws {
         let fm = FileManager.default
-        let changes = plan.filter { $0.0 != $0.1 }
-        let sources = Set(changes.map { $0.0.standardizedFileURL })
-        guard Set(changes.map { $0.1.standardizedFileURL }).count == changes.count else { throw FileOperationError.invalidSelection }
-        for (_, destination) in changes {
-            if fm.fileExists(atPath: destination.path) && !sources.contains(destination.standardizedFileURL) {
-                throw FileOperationError.conflict(destination.lastPathComponent)
-            }
+        if let index = renameConflicts(plan).first {
+            let destination = plan[index].1
+            guard AdvancedFiles.exists(destination) else { throw FileOperationError.invalidSelection }
+            throw FileOperationError.conflict(destination.lastPathComponent)
         }
+        let changes = plan.filter { $0.0 != $0.1 }
         var staged: [(original: URL, temporary: URL, destination: URL)] = []
         var completed: [(original: URL, temporary: URL, destination: URL)] = []
         do {

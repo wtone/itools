@@ -56,10 +56,57 @@ enum RecordingSmokeChecks {
         input.markAsFinished(); writer.endSession(atSourceTime: CMTime(value: 2, timescale: 1)); writer.finishWriting {}
         try wait("fixture finalization") { writer.status == .completed || writer.status == .failed }
         if let error = writer.error { throw error }
+        try verifyCompletion(source: url, destination: destination)
         let service = RecordingService()
         service.showTrim(url)
         try exerciseTrim(service, source: url, destination: destination)
         print("PASS: synthetic MOV opens in timeline, both handles seek, selected interval exports as playable MP4 and the original is unchanged")
+    }
+
+    private static func verifyCompletion(source: URL, destination: URL) throws {
+        let fm = FileManager.default
+        let root = destination.appendingPathComponent("recording-results-" + UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let output = root.appendingPathComponent("output.mov")
+        let temp = root.appendingPathComponent(".itools-recording-test.mov")
+        let error = UserFacingError("模拟录制中断")
+        let original = try Data(contentsOf: source)
+        try original.write(to: temp)
+        guard case .saved(let url) = RecordingService.finish(temp, destination: output, error: nil),
+              url == output, try Data(contentsOf: url) == original else {
+            throw UserFacingError("Smoke: valid recording did not save")
+        }
+        guard case .failed = RecordingService.finish(temp, destination: output, error: error) else {
+            throw UserFacingError("Smoke: missing recording claimed a saved file")
+        }
+        try original.write(to: temp)
+        let retained = RecordingService.finish(temp, destination: root.appendingPathComponent("missing/output.mov"), error: nil)
+        guard case .retained(let kept, .moveFailed, true, _) = retained, kept == temp,
+              case .retained(_, .interrupted, true, _) = RecordingService.finish(temp, destination: output, error: error),
+              (try? retained.copyRetained(to: temp)) == nil else {
+            throw UserFacingError("Smoke: wrong recovery state or overwrite of original")
+        }
+        let recovered = root.appendingPathComponent("recovered.mov")
+        try retained.copyRetained(to: recovered)
+        guard try Data(contentsOf: recovered) == original, try Data(contentsOf: temp) == original else {
+            throw UserFacingError("Smoke: recovery changed the original recording")
+        }
+        let broken = Data("partial".utf8)
+        try broken.write(to: temp)
+        let service = RecordingService()
+        let presenter = NoticeCenter.shared.errorPresenter
+        defer { NoticeCenter.shared.errorPresenter = presenter }
+        var notice: String?
+        NoticeCenter.shared.errorPresenter = { notice = $0 }
+        service.fileOutput(AVCaptureMovieFileOutput(), didFinishRecordingTo: temp, from: [], error: error)
+        try wait("failed recording") { notice != nil }
+        guard case .retained(_, .interrupted, false, _) = service.outcome, service.latest == nil,
+              service.resultPanel == nil, service.state == .idle,
+              try Data(contentsOf: temp) == broken, try Data(contentsOf: output) == original else {
+            throw UserFacingError("Smoke: unplayable recording presented as saved or changed the original")
+        }
+        print("PASS: recording save, failed move, playable recovery, unplayable partial file and missing file stay distinct")
     }
 
     private static func verifyInputPreview(destination: URL) throws {

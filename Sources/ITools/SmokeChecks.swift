@@ -231,6 +231,7 @@ enum SmokeChecks {
 
         model.capture.document = AnnotationDocument(image: image)
         model.capture.document.marks = [.init(tool: .arrow, points: [CGPoint(x: 420,y: 110), CGPoint(x: 275,y: 195)], color: .systemBlue, width: 5)]
+        try model.capture.exportImage(to: destination.appendingPathComponent("overview-sample.png"))
         model.clipboard.entries = [
             ClipEntry(kind: .text, text: "自动测试样例：这里展示剪贴板条目的排版，并未读取你的剪贴板。", source: "iTools UI verification", payload: [.init(type: "public.utf8-plain-text", data: Data("fixture".utf8))])
         ]

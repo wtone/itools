@@ -3,7 +3,7 @@ import IToolsCore
 
 /// A single input-and-preview panel is the fallback where Finder exposes no
 /// public API for opening its own rename editor with an explicit file list.
-final class FileRenamePanel: NSObject, NSTextFieldDelegate {
+final class FileRenamePanel: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     private let files: [URL]
     private let repair: Bool
     private let alert = NSAlert()
@@ -40,6 +40,7 @@ final class FileRenamePanel: NSObject, NSTextFieldDelegate {
         scroll.widthAnchor.constraint(equalToConstant: 470).isActive = true
         scroll.heightAnchor.constraint(equalToConstant: 180).isActive = true
         preview.frame = scroll.bounds; preview.isEditable = false; preview.isSelectable = true; preview.drawsBackground = false
+        preview.delegate = self
         preview.font = .systemFont(ofSize: 13); preview.textContainerInset = NSSize(width: 8, height: 8)
         preview.isVerticallyResizable = true; preview.autoresizingMask = [.width]; preview.textContainer?.widthTracksTextView = true
         scroll.documentView = preview; stack.addArrangedSubview(scroll)
@@ -68,11 +69,35 @@ final class FileRenamePanel: NSObject, NSTextFieldDelegate {
                 proposed = try FileOperations.renamePlan(files, prefix: name.stringValue, start: number)
             }
             guard !proposed.isEmpty else { throw UserFacingError("当前编码没有可修复的名称，请选择其他编码。") }
-            plan = proposed
-            preview.string = proposed.prefix(100).map { $0.0.lastPathComponent + " → " + $0.1.lastPathComponent }.joined(separator: "\n")
-            if proposed.count > 100 { preview.string += "\n…共 \(proposed.count) 项" }
-        } catch { plan = nil; preview.string = error.localizedDescription }
+            let conflicts = FileOperations.renameConflicts(proposed)
+            plan = conflicts.isEmpty ? proposed : nil
+            let lines = NSMutableAttributedString()
+            if !conflicts.isEmpty {
+                lines.append(NSAttributedString(string: "共 \(proposed.count) 项，\(conflicts.count) 项名称冲突。点击定位后修改名称。\n",
+                                                attributes: [.foregroundColor: NSColor.systemRed]))
+                for index in conflicts {
+                    let (source, target) = proposed[index]
+                    let file = AdvancedFiles.exists(target) ? target : source
+                    lines.append(NSAttributedString(string: "第 \(index + 1) 项　\(source.lastPathComponent) → \(target.lastPathComponent)\n",
+                                                    attributes: [.link: file, .toolTip: file.path]))
+                }
+                lines.append(NSAttributedString(string: "\n"))
+            }
+            let sample = proposed.prefix(100).map { $0.0.lastPathComponent + " → " + $0.1.lastPathComponent }
+            let summary = proposed.count > 100 ? "\n…共 \(proposed.count) 项" : ""
+            lines.append(NSAttributedString(string: sample.joined(separator: "\n") + summary, attributes: [.foregroundColor: NSColor.labelColor]))
+            preview.textStorage?.setAttributedString(lines)
+        } catch {
+            plan = nil
+            preview.textStorage?.setAttributedString(NSAttributedString(string: error.localizedDescription, attributes: [.foregroundColor: NSColor.labelColor]))
+        }
+        preview.font = .systemFont(ofSize: 13)
+        preview.scrollRangeToVisible(NSRange(location: 0, length: 0))
         alert.buttons.first?.isEnabled = plan != nil
+    }
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        if let url = link as? URL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        return true
     }
     func run() -> [(URL, URL)]? {
         Panels.activateIfNeeded()

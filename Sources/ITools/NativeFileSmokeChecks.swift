@@ -46,6 +46,24 @@ enum NativeFileSmokeChecks {
             view.cacheDisplay(in: view.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!.write(to: destination.appendingPathComponent(name + ".png"))
         }
+        let folder = destination.appendingPathComponent("rename-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let conflict = try FileOperations.create(in: folder, name: "文件-101.pdf")
+        let files = (1...101).map { folder.appendingPathComponent("source-\($0).pdf") }
+        let panel = FileRenamePanel(files: files)
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let views = descendants(panel.renderPreview())
+        guard let preview = views.compactMap({ $0 as? NSTextView }).first(where: { $0.string.hasPrefix("共 101 项，1 项名称冲突") }),
+              let index = preview.string.range(of: "第 101 项"),
+              preview.textStorage?.attribute(.link, at: NSRange(index, in: preview.string).location, effectiveRange: nil) as? URL == conflict,
+              let button = views.compactMap({ $0 as? NSButton }).first(where: { $0.title == "重命名" }), !button.isEnabled else {
+            throw UserFacingError("Smoke: rename conflict outside preview limit was not linked or did not prevent confirmation")
+        }
+        try FileManager.default.removeItem(at: conflict)
+        panel.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        guard button.isEnabled, !preview.string.contains("名称冲突") else { throw UserFacingError("Smoke: resolved conflict still blocks rename") }
+        print("PASS: item 101 blocks rename, links to the conflicting file above the preview and clears on recheck")
         print("PASS: native file pasteboard round trip, partial move, external Finder-style copy, stale-cut invalidation; user's clipboard untouched; single-panel rename/repair renders")
     }
 }

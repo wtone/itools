@@ -262,10 +262,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             hint.close(); self?.menuHint = nil
         }
     }
+    private var restartRequested = false
     private func relaunchForPermissions() {
         guard !model.recorder.isActive, !model.recorder.converting, !model.capture.busy, !model.files.working else {
             PermissionCenter.shared.report("请先结束正在进行的录制、截图或文件操作，再重新打开 iTools。"); return
         }
+        restartRequested = true
+        NSApp.terminate(nil)
+        restartRequested = false
+    }
+    private func scheduleRelaunch() throws {
         let launcher = Process(); launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
         // Positional arguments carry the path; no path or user text is interpreted as shell code.
         launcher.arguments = ["-c", "i=0; while kill -0 \"$1\" 2>/dev/null; do i=$((i+1)); [ \"$i\" -lt 100 ] || exit 1; sleep 0.1; done; exec /usr/bin/open \"$2\"", "itools-relaunch", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path]
@@ -273,7 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             launcher.arguments?[1] += " --args \"$3\""
             launcher.arguments?.append("--permission-return=" + step.rawValue)
         }
-        do { try launcher.run(); NSApp.terminate(nil) } catch { PermissionCenter.shared.report(error.localizedDescription) }
+        try launcher.run()
     }
     private func setupMainMenu() {
         let main = NSMenu(); let appItem = NSMenuItem(); let appMenu = NSMenu()
@@ -461,6 +467,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         if model.files.working {
             NoticeCenter.shared.report(UserFacingError("文件任务尚未完成，请完成任务或停止扫描后再退出。")); showWindow(); return .terminateCancel
+        }
+        do {
+            let proceed = try model.capture.canLeaveEditor {
+                CaptureService.confirmReplacement(action: restartRequested ? "重新打开" : "退出")
+            }
+            guard proceed else { model.navigate(.capture); return .terminateCancel }
+            if restartRequested { try scheduleRelaunch() }
+        } catch {
+            model.navigate(.capture)
+            NoticeCenter.shared.report(error)
+            return .terminateCancel
         }
         model.capture.cancelRegionCapture(); model.capture.cancelLongCapture()
         quickPanelController?.close(); clipboardPanelController?.close(); shortcutGuideController?.close(); menuBarMonitor?.stop(); model.stop()

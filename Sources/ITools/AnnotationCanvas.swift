@@ -113,7 +113,9 @@ final class AnnotationDocument: ObservableObject {
         selectedID = id
         if let selected = selected { color = Color(selected.color); lineWidth = selected.width }
     }
-    func replace(_ mark: Annotation) { if let index = marks.firstIndex(where: { $0.id == mark.id }) { marks[index] = mark } }
+    func replace(_ mark: Annotation) {
+        if let index = marks.firstIndex(where: { $0.id == mark.id }), marks[index] != mark { marks[index] = mark }
+    }
     func deleteSelected() {
         commitTextEditing()
         guard let id = selectedID, marks.contains(where: { $0.id == id }) else { return }

@@ -227,14 +227,19 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         if paste && (target == nil || target?.isTerminated == true || target?.processIdentifier == ProcessInfo.processInfo.processIdentifier) {
             state.feedback = "请先切到目标输入框，再用快捷键打开面板；当前仍可复制。"; return
         }
-        let snippet = state.snippets ? model.clipboard.snippets.first(where: { $0.id == entry.id }) : nil
-        let prepare = {
-            if let snippet = snippet { return self.model.clipboard.useSnippet(snippet, paste: false) }
-            return self.model.clipboard.copy(entry, plain: plain)
-        }
         let destination = target
-        if paste { close(); AppFocus.shared.paste(to: destination, prepare: prepare) }
-        else if prepare() {
+        if paste { close() }
+        let copied: Bool
+        if state.snippets {
+            guard let snippet = model.clipboard.snippets.first(where: { $0.id == entry.id }) else { return }
+            copied = model.clipboard.useSnippet(snippet, paste: paste, target: destination)
+        } else if paste {
+            AppFocus.shared.paste(to: destination, prepare: { self.model.clipboard.copy(entry, plain: plain) })
+            return
+        } else {
+            copied = model.clipboard.copy(entry, plain: plain)
+        }
+        if !paste && copied {
             if keepOpen { state.feedback = ""; state.copiedID = entry.id }
             else { close(returnFocus: true) }
         }

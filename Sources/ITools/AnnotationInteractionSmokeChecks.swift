@@ -144,6 +144,14 @@ enum AnnotationInteractionSmokeChecks {
             throw UserFacingError("Smoke: long capture replaced the editor draft or copied the wrong canvas")
         }
         let missing = destination.appendingPathComponent(UUID().uuidString).appendingPathComponent("failed.png")
+        guard try !capture.canLeaveEditor(decide: { .cancel }),
+              try capture.canLeaveEditor(decide: { .discard }), capture.hasUnsavedChanges else {
+            throw UserFacingError("Smoke: quit decision lost changes before restart")
+        }
+        do {
+            _ = try capture.canLeaveEditor { .export(missing) }
+            throw UserFacingError("Smoke: failed export did not stop quit")
+        } catch is CocoaError { }
         do {
             try capture.replaceEditor(with: image, saved: true) { .export(missing) }
             throw UserFacingError("Smoke: invalid export destination allowed changing images")
@@ -163,6 +171,10 @@ enum AnnotationInteractionSmokeChecks {
               try capture.replaceEditor(with: image, saved: true, decide: { .cancel }) else {
             throw UserFacingError("Smoke: discarding a crop or opening an unchanged image failed")
         }
+        guard try capture.canLeaveEditor(decide: { .cancel }) else {
+            throw UserFacingError("Smoke: saved image still prompts on quit")
+        }
         print("PASS: pending text, undo/redo, copy and incoming screenshots retain editor drafts until successful export or explicit discard")
+        print("PASS: quit and restart share the editor draft guard, including cancel, failed export and clean exit")
     }
 }

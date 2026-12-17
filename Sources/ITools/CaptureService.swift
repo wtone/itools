@@ -94,18 +94,18 @@ final class CaptureService: ObservableObject {
                 guard let self = self else { return }
                 self.regionController = nil
                 guard let result = result else { self.busy = false; NoticeCenter.shared.success("已取消截图，原图片和剪贴板保留"); return }
-                if case let .scrolling(displayID, pixels, document, disposition, targetPID, initialWheel, releaseSelection) = result {
+                if case let .scrolling(displayID, pixels, document, disposition, target, initialWheel, releaseSelection) = result {
                     self.startLongCapture(document: document, disposition: disposition, pasteboard: pasteboard, visiblePins: visiblePins, displayID: displayID,
-                                          pixels: pixels, targetPID: targetPID, initialWheel: initialWheel, releaseSelection: releaseSelection)
+                                          pixels: pixels, target: target, initialWheel: initialWheel, releaseSelection: releaseSelection)
                     return
                 }
                 guard case let .region(document, disposition, frame) = result else { return }
                 self.busy = false
                 do {
                     try self.acceptRegionCapture(document, disposition: disposition, pasteboard: pasteboard, sourceFrame: frame, showResult: !ocr)
-                    if ocr { self.recognize(presentResult: true, source: document) }
+                    if ocr && disposition != .recognitionOnly { self.recognize(presentResult: true, source: document) }
                 } catch {
-                    if disposition != .temporaryPin, self.document !== document { self.receiveCapture(document, saved: false) }
+                    if disposition != .temporaryPin, disposition != .recognitionOnly, self.document !== document { self.receiveCapture(document, saved: false) }
                     NoticeCenter.shared.report(error)
                 }
             }
@@ -153,6 +153,10 @@ final class CaptureService: ObservableObject {
     /// Preserve editable objects after finishing the overlay; only the saved/clipboard PNG is flattened.
     func acceptRegionCapture(_ result: AnnotationDocument, scrollingFrames: Int? = nil, disposition: CaptureDisposition = .saveAndCopy,
                              pasteboard: NSPasteboard = .general, sourceFrame: CGRect? = nil, showResult: Bool = true) throws {
+        if disposition == .recognitionOnly {
+            recognize(presentResult: true, source: result)
+            return
+        }
         guard let image = result.render() else { throw UserFacingError("无法生成截图，请重试。") }
         if disposition == .temporaryPin {
             showPin(image, source: result, pasteboard: pasteboard, from: sourceFrame, temporary: true)
@@ -212,7 +216,7 @@ final class CaptureService: ObservableObject {
     }
     private func startLongCapture(document: AnnotationDocument, disposition: CaptureDisposition, pasteboard: NSPasteboard, visiblePins: [PinnedImagePanel],
                                   displayID: CGDirectDisplayID, pixels: CGRect,
-                                  targetPID: pid_t?, initialWheel: CGEvent?, releaseSelection: @escaping () -> Void) {
+                                  target: ScrollingCaptureController.CaptureWindowTarget?, initialWheel: CGEvent?, releaseSelection: @escaping () -> Void) {
         let controller = ScrollingCaptureController(document: document, disposition: disposition); scrollingController = controller
         let completion: (ScrollingCaptureController.Output?) -> Void = { [weak self] result in
             guard let self = self else { return }
@@ -227,7 +231,7 @@ final class CaptureService: ObservableObject {
             }
         }
         controller.selectExisting(displayID: displayID, pixels: pixels,
-                                  preferredTargetPID: targetPID, initialWheel: initialWheel, releaseSelection: releaseSelection, completion: completion)
+                                  preferredTarget: target, initialWheel: initialWheel, releaseSelection: releaseSelection, completion: completion)
     }
     func cancelLongCapture() { scrollingController?.cancel() }
     func openImage(_ url: URL? = nil) {
@@ -239,11 +243,11 @@ final class CaptureService: ObservableObject {
 
     enum ReplacementChoice { case export(URL), discard, cancel }
 
-    private static func confirmReplacement() -> ReplacementChoice {
+    static func confirmReplacement(action: String = "切换") -> ReplacementChoice {
         let alert = NSAlert()
-        alert.messageText = "切换前要导出当前图片吗？"
-        alert.informativeText = "当前图片还有未导出的修改。切换后将无法撤销这些修改。"
-        alert.addButton(withTitle: "导出并切换…")
+        alert.messageText = "\(action)前要导出当前图片吗？"
+        alert.informativeText = "当前图片还有未导出的修改。\(action)后将无法撤销这些修改。"
+        alert.addButton(withTitle: "导出并\(action)…")
         alert.addButton(withTitle: "放弃改动").hasDestructiveAction = true
         alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
         switch alert.runModal() {
@@ -255,13 +259,11 @@ final class CaptureService: ObservableObject {
         }
     }
 
-    @discardableResult
-    func replaceEditor(with image: NSImage, saved: Bool,
-                       decide: () -> ReplacementChoice = CaptureService.confirmReplacement) throws -> Bool {
-        let next = AnnotationDocument(image: image)
-        guard next.image != nil else { throw UserFacingError("无法打开这张图片。") }
-        if let canvas = (NSApp.keyWindow?.firstResponder as? InlineAnnotationTextView)?.superview as? CanvasView,
-           canvas.document === document { canvas.commitInlineTextEditing() }
+    func canLeaveEditor(decide: () -> ReplacementChoice) throws -> Bool {
+        for window in NSApp.windows {
+            if let canvas = (window.firstResponder as? InlineAnnotationTextView)?.superview as? CanvasView,
+               canvas.document === document { canvas.commitInlineTextEditing() }
+        }
         document.commitTextEditing()
         if hasUnsavedChanges {
             switch decide() {
@@ -270,6 +272,14 @@ final class CaptureService: ObservableObject {
             case .discard: break
             }
         }
+        return true
+    }
+    @discardableResult
+    func replaceEditor(with image: NSImage, saved: Bool,
+                       decide: () -> ReplacementChoice = { CaptureService.confirmReplacement() }) throws -> Bool {
+        let next = AnnotationDocument(image: image)
+        guard next.image != nil else { throw UserFacingError("无法打开这张图片。") }
+        guard try canLeaveEditor(decide: decide) else { return false }
         setDocument(next, saved: saved)
         onShow?()
         return true

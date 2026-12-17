@@ -21,6 +21,28 @@ public struct ClipEntry: Codable, Identifiable, Equatable {
         self.source = source; self.payload = payload; pinned = false; group = ""
     }
     public var byteCount: Int { payload.reduce(0) { $0 + $1.data.count } + text.utf8.count }
+    fileprivate mutating func keepOrganization(of existing: ClipEntry) {
+        id = existing.id
+        pinned = existing.pinned
+        group = existing.group
+    }
+    fileprivate var validBackupContent: Bool {
+        guard let first = payload.first else { return false }
+        switch kind {
+        case .text:
+            let types = Set(payload.map(\.type))
+            return types.count == payload.count && types.isSubset(of: ["public.utf8-plain-text", "public.rtf", "public.html"]) &&
+                payload.first(where: { $0.type == "public.utf8-plain-text" })?.data == Data(text.utf8)
+        case .files:
+            guard payload.count == 1, first.type == "com.itools.file-list",
+                  let paths = try? JSONDecoder().decode([String].self, from: first.data), !paths.isEmpty else { return false }
+            let urls = paths.compactMap(URL.init(string:))
+            return urls.count == paths.count && urls.allSatisfy(\.isFileURL) &&
+                urls.map(\.lastPathComponent).joined(separator: "\n") == text
+        case .image:
+            return payload.count == 1 && ["public.png", "public.tiff"].contains(first.type) && !first.data.isEmpty
+        }
+    }
     public var fingerprint: String {
         var hash = SHA256()
         for part in payload.sorted(by: { $0.type < $1.type }) {
@@ -65,11 +87,35 @@ public struct HistoryPolicy {
             if match == nil { match = item }
             return false
         }
-        if let old = match {
-            next.id = old.id; next.pinned = old.pinned; next.group = old.group
-        }
+        if let old = match { next.keepOrganization(of: old) }
         let result = prune([next] + previous, now: now)
         return (result, result.contains { $0.id == next.id })
+    }
+    public func merging(_ imported: [ClipEntry], into existing: [ClipEntry], now: Date = Date()) -> (entries: [ClipEntry], skipped: Int) {
+        var combined = existing
+        var positions = [String: Int]()
+        var identities = [UUID: String]()
+        for (index, item) in existing.enumerated() {
+            let key = item.fingerprint
+            positions[key] = index
+            identities[item.id] = key
+        }
+        var skipped = 0
+        for var item in imported.sorted(by: { $0.date > $1.date }) {
+            guard item.validBackupContent else { skipped += 1; continue }
+            let key = item.fingerprint
+            if let previous = identities[item.id], previous != key { skipped += 1; continue }
+            if let index = positions[key] {
+                guard item.date > combined[index].date else { continue }
+                item.keepOrganization(of: combined[index])
+                combined[index] = item
+            } else {
+                positions[key] = combined.count
+                identities[item.id] = key
+                combined.append(item)
+            }
+        }
+        return (prune(combined, now: now), skipped)
     }
 }
 public struct Snippet: Codable, Identifiable {

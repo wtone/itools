@@ -49,7 +49,22 @@ enum CaptureTextSmokeChecks {
         guard service.recognizedText.isEmpty, service.previousTextDraft == "manual correction" else {
             throw UserFacingError("Smoke: crop retained active OCR or lost an edited draft")
         }
-        service.recognize(presentResult: true, source: AnnotationDocument(image: image))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("保留备注", forType: .string)
+        let count = board.changeCount, recent = service.recent
+        let blank = AnnotationDocument(image: image)
+        blank.add(.init(tool: .redact, points: [.zero, .init(x: 640, y: 340)], color: .black, width: 4))
+        for sample in [blank, AnnotationDocument(image: image)] {
+            try service.acceptRegionCapture(sample, disposition: .recognitionOnly, pasteboard: board)
+            try wait()
+            service.refreshRecent()
+            guard service.document === document, service.recent == recent, board.changeCount == count,
+                  board.string(forType: .string) == "保留备注" else {
+                throw UserFacingError("Smoke: recognize-only changed editor, files or clipboard")
+            }
+        }
+        print("PASS: text and blank recognize-only captures preserve editor, recent images and clipboard")
         document.undo()
         try wait()
         guard service.recognitionPanel?.isVisible == true, service.recognizedText.isEmpty,

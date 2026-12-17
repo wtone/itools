@@ -3,14 +3,14 @@ import SwiftUI
 import Combine
 import IToolsCore
 
-enum CaptureDisposition { case saveAndCopy, pin, temporaryPin }
+enum CaptureDisposition { case saveAndCopy, pin, temporaryPin, recognitionOnly }
 
 /// Region screenshots freeze every display before creating any mask or editing control.
 /// The original pixels remain available until completion, so selection changes are lossless.
 enum RegionCaptureResult {
     case region(AnnotationDocument, disposition: CaptureDisposition, frame: CGRect)
     case scrolling(displayID: CGDirectDisplayID, pixels: CGRect, document: AnnotationDocument, disposition: CaptureDisposition,
-                   targetPID: pid_t?, initialWheel: CGEvent?, releaseSelection: () -> Void)
+                   target: ScrollingCaptureController.CaptureWindowTarget?, initialWheel: CGEvent?, releaseSelection: () -> Void)
 }
 
 final class RegionCaptureMode: ObservableObject {
@@ -92,8 +92,8 @@ final class RegionCaptureController {
                 guard let self = self, let view = view, self.completion != nil else { return }
                 let target = view.display.globalPoints(from: pixels).map {
                     CaptureDisplayGeometry.quartzRect(fromGlobal: $0, primaryTop: primaryTop)
-                }.flatMap { ScrollingCaptureController.targetPID(at: CGPoint(x: $0.midX, y: $0.midY), windows: self.targetWindows) }
-                self.finish(.scrolling(displayID: id, pixels: pixels, document: document, disposition: disposition, targetPID: target,
+                }.flatMap { rect in self.targetWindows.first { $0.bounds.contains(CGPoint(x: rect.midX, y: rect.midY)) } }
+                self.finish(.scrolling(displayID: id, pixels: pixels, document: document, disposition: disposition, target: target,
                                        initialWheel: wheel, releaseSelection: { [self] in self.releaseSelectionWindows() }))
             }
             view.onCancel = { [weak self] in self?.cancel() }
@@ -686,7 +686,7 @@ private struct RegionCaptureToolbar: View {
                                overlay: workspace.allowScrolling ? workspace.canvas.imageText : nil,
                                hint: hint,
                                warning: mode.scrolling ? (workspace.canStartScrolling ? mode.message : "选区至少需要 80 × 100 点") : "",
-                               completeTitle: mode.scrolling ? "开始捕获" : "完成并复制",
+                               completeTitle: workspace.allowScrolling ? (mode.scrolling ? "开始捕获" : "完成并复制") : "保存并复制后识别",
                                complete: complete, cancel: cancel) {
             if workspace.allowScrolling {
                 HStack(spacing: 0) {
@@ -704,12 +704,15 @@ private struct RegionCaptureToolbar: View {
                 Button { [weak workspace] in workspace?.onComplete?(.pin) } label: {
                     CapturePinLabel(title: mode.scrolling ? "捕获并贴图" : "贴图")
                 }.help(mode.scrolling ? "开始长截图，完成时贴到屏幕（空格或 ⌘T）" : "保存、复制并贴到屏幕（空格或 ⌘T）")
+            } else {
+                Button("仅识别") { [weak workspace] in workspace?.onComplete?(.recognitionOnly) }
+                    .help("不保存截图，保留剪贴板内容")
             }
         }
     }
 
     private var hint: String {
-        if !workspace.allowScrolling { return "方向键微调 · 空格拖动选区" }
+        if !workspace.allowScrolling { return "仅识别不存图、不改剪贴板 · 回车保存并复制后识别" }
         return mode.scrolling ? "选区内向下滚动开始 · Esc 取消" : "方向键微调 · 按住空格拖动 · Esc 取消"
     }
 

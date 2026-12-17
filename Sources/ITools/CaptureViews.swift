@@ -329,18 +329,42 @@ struct RecordingPage: View {
                 }.disabled(service.converting)
                 Text("GIF 支持 30 秒以内视频，输出 10 fps、最长边 720px。").font(.system(size: 11)).foregroundColor(.secondary)
             }
-            if let url = service.latest {
+            switch service.outcome {
+            case .saved(let url):
                 HStack {
                     Image(systemName: "checkmark.circle").foregroundColor(.green)
                     Text(url.lastPathComponent).lineLimit(1); Spacer()
-                    if url.pathExtension.lowercased() == "mov" {
-                        Button("裁剪副本") { service.showTrim(url) }.disabled(service.converting || service.isActive)
-                    }
-                    Button("打开") { NSWorkspace.shared.open(url) }
-                    Button("在访达显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    fileActions(url, playable: true)
                 }
+            case .retained(let url, let reason, let playable, _):
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(reason.rawValue, systemImage: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                    Text(playable ? "原件已保留，请先播放检查，再另存副本。" : "原件已保留，但无法确认可播放。请在访达中检查文件。")
+                        .foregroundColor(.secondary).font(.system(size: 12))
+                    HStack {
+                        Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle).help(url.path)
+                        Spacer()
+                        if playable {
+                            Button("另存副本…") { service.saveRecoveryCopy() }.disabled(service.converting || service.isActive)
+                        }
+                        fileActions(url, playable: playable)
+                    }
+                }
+            case .failed:
+                Label("录制失败，未生成文件", systemImage: "exclamationmark.triangle.fill").foregroundColor(.orange)
+            case nil: EmptyView()
             }
         }
+    }
+
+    @ViewBuilder private func fileActions(_ url: URL, playable: Bool) -> some View {
+        if playable {
+            if url.pathExtension.lowercased() == "mov" {
+                Button("裁剪副本") { service.showTrim(url) }.disabled(service.converting || service.isActive)
+            }
+            Button("打开") { NSWorkspace.shared.open(url) }
+        }
+        Button("在访达显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
 }
 

@@ -27,6 +27,35 @@ final class AdvancedFileTests: XCTestCase {
     func file(_ name: String, in directory: URL? = nil, text: String = "synthetic") throws -> URL {
         try FileOperations.create(in: directory ?? root, name: name, data: Data(text.utf8))
     }
+    func testRenameChecksBeyondPreviewAndRechecksBeforeExecution() throws {
+        let files = try (1...101).map { try file("source-\($0).pdf", text: String($0)) }
+        let plan = try FileOperations.renamePlan(files, prefix: "cv_", start: 1)
+        XCTAssertEqual(FileOperations.renameConflicts(plan), [])
+        for index in [1, 100, 101] {
+            let conflict = try file("cv_\(index).pdf", text: "existing")
+            XCTAssertEqual(FileOperations.renameConflicts(plan), [index - 1])
+            XCTAssertThrowsError(try FileOperations.executeRename(plan))
+            XCTAssertEqual(try String(contentsOf: conflict), "existing")
+            XCTAssertTrue(files.allSatisfy(AdvancedFiles.exists))
+            try FileManager.default.removeItem(at: conflict)
+        }
+        let existing = try file("cv_101.pdf")
+        let revised = try FileOperations.renamePlan(files, prefix: "new_", start: 1)
+        XCTAssertTrue(FileOperations.renameConflicts(revised).isEmpty)
+        try FileOperations.executeRename(revised)
+        XCTAssertEqual(try String(contentsOf: existing), "synthetic")
+        for (index, pair) in revised.enumerated() {
+            XCTAssertEqual(try String(contentsOf: pair.1), String(index + 1))
+        }
+    }
+    func testRenamePreflightAllowsSwapsAndRejectsDuplicateTargets() throws {
+        let a = try file("a"), b = try file("b"), c = root.appendingPathComponent("c")
+        XCTAssertTrue(FileOperations.renameConflicts([(a,b), (b,a)]).isEmpty)
+        XCTAssertEqual(FileOperations.renameConflicts([(a,b), (b,b)]), [0])
+        XCTAssertEqual(FileOperations.renameConflicts([(a,c), (b,c)]), [0, 1])
+        try FileManager.default.createSymbolicLink(at: c, withDestinationURL: root.appendingPathComponent("missing"))
+        XCTAssertEqual(FileOperations.renameConflicts([(a,c)]), [0])
+    }
     func testNamedFoldersKeepSourcesAndRefuseConflicts() throws {
         let a = try file("报告.txt")
         let plan = try AdvancedFiles.namedFolderPlan([a]); try AdvancedFiles.createFolders(plan)
