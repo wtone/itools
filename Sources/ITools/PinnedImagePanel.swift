@@ -44,6 +44,34 @@ final class PinnedImagePanel: NSPanel {
         zoom(to: initialScale, around: nil, sourceFrame: sourceFrame)
     }
 
+    // A pin may still be flying in or temporarily expanded for editing.
+    private var restingFrame: CGRect { entrance?.frame ?? presentation?.frame ?? frame }
+
+    func cascade(among pins: [PinnedImagePanel]) {
+        guard !pins.isEmpty, let display = screen else { return }
+        let others = pins.filter(\.isVisible).map(\.restingFrame)
+        let visible = display.visibleFrame.insetBy(dx: 6, dy: 6)
+        setFrameOrigin(Self.cascadeOrigin(for: frame, within: visible, alongside: others))
+    }
+
+    static func cascadeOrigin(for frame: CGRect, within visible: CGRect, alongside others: [CGRect]) -> CGPoint {
+        let pins = others.filter { visible.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+        let step: CGFloat = 28
+        var fallback = frame.origin
+        var bestGap: CGFloat = 0
+        for pin in pins.reversed() {
+            for (dx, dy) in [(step, -step), (-step, -step), (step, step), (-step, step)] {
+                let x = min(visible.maxX - frame.width, max(visible.minX, pin.minX + dx))
+                let top = max(visible.minY + frame.height, min(visible.maxY, pin.maxY + dy))
+                let gap = pins.lazy.map { max(abs($0.minX - x), abs($0.maxY - top)) }.min() ?? 0
+                let origin = CGPoint(x: x, y: top - frame.height)
+                if gap >= step { return origin }
+                if gap > bestGap { fallback = origin; bestGap = gap }
+            }
+        }
+        return fallback
+    }
+
     func present(from source: CGRect?) {
         animationBehavior = .none
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { orderFrontRegardless(); return }

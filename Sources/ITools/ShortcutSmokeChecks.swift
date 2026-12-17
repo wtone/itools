@@ -190,10 +190,26 @@ enum ShortcutSmokeChecks {
                                 model.capture.pins.count == total + 1, "Space missed the hovered image")
                     let pin = model.capture.pins.last!
                     let transitioned = pin.isPresenting || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        defer { pin.close() }
+                    for _ in 0..<2 {
+                        try require(controller.handle(event(49, " "), mouseLocation: point) == nil,
+                                    "rapid Space missed the hovered image")
+                    }
+                    let stack = Array(model.capture.pins.dropFirst(total))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        defer { stack.forEach { $0.close() } }
                         do {
-                            try require(transitioned && !pin.isPresenting, "pin transition did not start or finish")
+                            try require(transitioned && stack.count == 3 && stack.allSatisfy { !$0.isPresenting && $0.isVisible },
+                                        "rapid pin transitions did not finish")
+                            guard let visible = pin.screen?.visibleFrame else { throw UserFacingError("Smoke: pin has no screen") }
+                            try require(stack.allSatisfy { visible.contains($0.frame) }, "pin escaped its screen")
+                            for (previous, next) in zip(stack, stack.dropFirst()) {
+                                try require(next.frame.origin != previous.frame.origin && next.frame.intersects(previous.frame),
+                                            "consecutive pins did not cascade")
+                                if visible.insetBy(dx: 6, dy: 6).contains(previous.frame.offsetBy(dx: 28, dy: -28)) {
+                                    try require(next.frame.minX > previous.frame.minX && next.frame.maxY < previous.frame.maxY,
+                                                "pin did not move down and right despite available space")
+                                }
+                            }
                             try require(pin.isVisible && pin.image.size.width > 600 && model.capture.document === before &&
                                         used.count == count && !model.clipboard.entries[1].pinned, "pin used preview pixels or changed other content")
                             try require(controller.isShown && controller.panel.isVisible && controller.panel.isKeyWindow &&
@@ -202,7 +218,7 @@ enum ShortcutSmokeChecks {
                                         "clipboard navigation stopped after Space")
                             try require(controller.handle(event(53)) == nil && !controller.isShown && pin.isVisible,
                                         "Escape should dismiss only the clipboard after Space")
-                            print("PASS: \(layout) Space pins the hovered original image and keeps the clipboard ready for arrows and Escape")
+                            print("PASS: \(layout) three rapid Space presses cascade pins and keep the clipboard ready for arrows and Escape")
                             if layout == .vertical {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { checkImagePin(.horizontal) }
                             } else { finish() }

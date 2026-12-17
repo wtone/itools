@@ -4,6 +4,20 @@ import IToolsCore
 enum CaptureTextSmokeChecks {
     private static func checkPinPlacement() throws {
         let screen = CGRect(x: -1400, y: -90, width: 1400, height: 900)
+        let initial = CGRect(x: -900, y: 240, width: 400, height: 220)
+        let previous = CGRect(x: -940, y: 250, width: 200, height: 160)
+        let otherDisplay = previous.offsetBy(dx: 1400, dy: 0)
+        let corner = CGRect(x: screen.maxX - initial.width, y: screen.minY, width: initial.width, height: initial.height)
+        func cascade(_ frames: [CGRect]) -> CGRect {
+            CGRect(origin: PinnedImagePanel.cascadeOrigin(for: initial, within: screen, alongside: frames), size: initial.size)
+        }
+        let next = cascade([previous, otherDisplay])
+        let edge = cascade([corner])
+        guard cascade([otherDisplay]) == initial, next.minX == previous.minX + 28, next.maxY == previous.maxY - 28,
+              screen.contains(edge), edge != corner, cascade([corner, edge]) != corner else {
+            throw UserFacingError("Smoke: mixed-size pins crossed displays, left the visible frame or reused a slot")
+        }
+        print("PASS: mixed-size pins cascade by their title bars and stay on their own display at the edge")
         func result(_ pin: CGRect) -> CGRect {
             CaptureRecognitionPanel.resultFrame(beside: pin, size: CGSize(width: 460, height: 340), visible: screen)
         }
