@@ -61,6 +61,8 @@ enum SmokeChecks {
             .font: NSFont.systemFont(ofSize: 18), .foregroundColor: NSColor.gray])
         NSGraphicsContext.restoreGraphicsState()
         let image = NSImage(size: size); image.addRepresentation(rep)
+        try PinEdgeSmokeChecks.run(image: image)
+        try PinEdgeSmokeChecks.verifyGroup(model: model, image: image)
         try CaptureTextSmokeChecks.run(image: image)
         let retina = NSImage(cgImage: rep.cgImage!, size: NSSize(width: 320, height: 170))
         let stitched = try CaptureService.stitchedImage([retina, image])

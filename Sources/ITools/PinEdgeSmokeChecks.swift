@@ -1,0 +1,127 @@
+import AppKit
+import IToolsCore
+
+enum PinEdgeSmokeChecks {
+    static func verifyOverview(model: AppModel, window: NSWindow) throws {
+        guard model.captureEnabled else { return }
+        model.page = .overview
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let count = NSPasteboard.general.changeCount
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let space = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, characters: " ",
+                                               charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49) else {
+                throw UserFacingError("Smoke: cannot make practice Space event")
+            }
+            window.sendEvent(space)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        guard let pin = model.capture.lessonPin, pin.isVisible, pin.temporary,
+              NSPasteboard.general.changeCount == count else {
+            throw UserFacingError("Smoke: overview Space did not post a private practice pin")
+        }
+        pin.close()
+        print("PASS: Space in the native overview creates a temporary practice pin without touching the clipboard")
+    }
+
+    static func verifyGroup(model: AppModel, image: NSImage) throws {
+        let service = model.capture
+        let board = NSPasteboard.withUniqueName()
+        let count = NSPasteboard.general.changeCount
+        defer {
+            service.pins.forEach { $0.close() }
+            board.releaseGlobally()
+        }
+        service.pinLesson(from: nil)
+        service.pinLesson(from: nil)
+        guard let first = service.lessonPin, service.pins.count == 1 else {
+            throw UserFacingError("Smoke: missing or duplicate practice pin")
+        }
+        try service.acceptRegionCapture(AnnotationDocument(image: image), disposition: .temporaryPin, pasteboard: board)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.32))
+        first.alphaValue = 0.65
+        let frame = first.frame
+        model.performCommand("capture.togglePins")
+        guard service.hiddenPins.count == 2, !service.pins.contains(where: { $0.isVisible }) else {
+            throw UserFacingError("Smoke: hide group failed")
+        }
+        try service.acceptRegionCapture(AnnotationDocument(image: image), disposition: .temporaryPin, pasteboard: board)
+        guard !first.isVisible, service.pins.last?.isVisible == true, service.hiddenPins.count == 2 else {
+            throw UserFacingError("Smoke: new pin exposed an earlier group")
+        }
+        service.restoreHiddenPins()
+        model.performCommand("capture.togglePins")
+        model.performCommand("capture.togglePins")
+        guard service.pins.allSatisfy({ $0.isVisible }), service.hiddenPins.isEmpty, first.frame == frame,
+              abs(first.alphaValue - 0.65) < 0.01, NSPasteboard.general.changeCount == count else {
+            throw UserFacingError("Smoke: group restore lost pin state or touched the general pasteboard")
+        }
+        first.close()
+        guard service.lessonPin == nil, service.pins.count == 2 else {
+            throw UserFacingError("Smoke: ending the exercise affected other pins")
+        }
+        print("PASS: practice and temporary pins survive group hide, mixed restore, shortcut toggle and selective close")
+    }
+
+    static func run(image: NSImage) throws {
+        let display = CGRect(x: -1440, y: -80, width: 1440, height: 900)
+        let usable = display.insetBy(dx: 70, dy: 40)
+        func side(_ x: CGFloat, _ start: CGFloat = -720, others: [CGRect] = []) -> Bool? {
+            PinEdgeSlot.side(startX: start, point: CGPoint(x: x, y: 320), visible: usable, screen: display, others: others)
+        }
+        guard side(usable.minX) == true, side(usable.maxX) == false,
+              side(usable.minX, usable.minX + 3) == nil, side(display.minX) == nil,
+              side(usable.maxX, others: [display.offsetBy(dx: display.width, dy: 0)]) == nil else {
+            throw UserFacingError("Smoke: pin edge intent, dock or display seam")
+        }
+        let screens = NSScreen.screens
+        guard let screen = screens.min(by: { $0.frame.minX < $1.frame.minX }) else {
+            throw UserFacingError("Smoke: no screen for pin shelf")
+        }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let pins = [true, false].map { PinnedImagePanel(image: image, source: AnnotationDocument(image: image),
+                                                       pasteboard: board, temporary: $0) }
+        defer { pins.forEach { $0.close() } }
+        let area = screen.visibleFrame
+        let point = CGPoint(x: area.minX + 5, y: area.midY)
+        let first = pins[0], original = first.contentView, originalSize = first.frame.size
+        first.alphaValue = 0.7
+        for pin in pins {
+            pin.orderFrontRegardless()
+            pin.setFrameOrigin(point)
+            guard !pin.isShelved else { throw UserFacingError("Smoke: programmatic move shelved a pin") }
+            pin.edge.track(startX: area.midX, point: point, pressed: true)
+            guard !pin.isShelved else { throw UserFacingError("Smoke: drag preview committed before mouse-up") }
+            pin.edge.track(startX: area.midX, point: point, pressed: false)
+            guard pin.isVisible, pin.isShelved, pin.frame.width <= 34, area.contains(pin.frame) else {
+                throw UserFacingError("Smoke: edge release failed to create a visible tab in \(area), got \(pin.frame)")
+            }
+        }
+        guard first.frame.intersection(pins[1].frame).isEmpty, let tab = first.contentView as? NSButton,
+              let event = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+                                                 windowNumber: first.windowNumber, context: nil, eventNumber: 0,
+                                                 trackingNumber: 0, userData: nil) else {
+            throw UserFacingError("Smoke: adjacent pin tabs overlapped or missing tab")
+        }
+        first.edge.mouseExited(with: event)
+        first.edge.mouseEntered(with: event)
+        guard first.childWindows?.first?.isVisible == true else { throw UserFacingError("Smoke: no pin hover preview") }
+        first.edge.mouseExited(with: event)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        guard first.childWindows?.first == nil else { throw UserFacingError("Smoke: leaving a pin kept its preview") }
+        first.edge.mouseEntered(with: event)
+        first.orderOut(nil)
+        guard !first.isVisible, first.childWindows?.first == nil else { throw UserFacingError("Smoke: hidden tab leaked a preview") }
+        first.orderFrontRegardless()
+        tab.performClick(nil)
+        guard first.isVisible, !first.isShelved, first.contentView === original, first.image === image,
+              first.title.hasPrefix("仅贴图"), first.styleMask.contains(.resizable),
+              first.frame.size == originalSize, abs(first.alphaValue - 0.7) < 0.01 else {
+            throw UserFacingError("Smoke: fixed pin did not restore image, title, scale or opacity")
+        }
+        print("PASS: native pin edge tabs avoid screen seams and Dock, separate, peek, retract, hide and restore on click")
+    }
+}

@@ -64,7 +64,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
                 DispatchQueue.main.async {
                     guard self.preparation == token else { return }
                     if !allowed {
-                        self.stop(); PermissionCenter.shared.show(.microphone, operation: "录音")
+                        self.stop(); PermissionCenter.shared.show(.microphone, operation: "录音", next: .audio)
                     } else if audioOnly {
                         begin(nil)
                     } else {

@@ -20,6 +20,46 @@ private final class PermissionPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
+
+// Only reversible navigation and a new user-confirmed selection can follow a grant.
+enum PermissionReturn: String {
+    case select, text, capture, recording, audio, clipboard, layout, files, tools, lock
+
+    var kind: PermissionKind {
+        switch self {
+        case .select, .text, .capture, .recording: return .screen
+        case .audio: return .microphone
+        default: return .accessibility
+        }
+    }
+    var operation: String {
+        switch self {
+        case .select: return "区域截图"
+        case .text: return "屏幕文字识别"
+        case .capture: return "截图"
+        case .recording: return "录屏"
+        case .audio: return "录音"
+        case .clipboard: return "直接粘贴"
+        case .layout: return "窗口布局"
+        case .files: return "显示/不显示隐藏文件"
+        case .lock: return "锁屏"
+        case .tools: return "快捷操作"
+        }
+    }
+    var button: String {
+        switch self {
+        case .select: return "继续框选截图"
+        case .text: return "继续框选文字"
+        case .capture: return "返回截图工具"
+        case .recording, .audio: return "返回录制设置"
+        case .clipboard: return "打开剪贴板"
+        case .layout: return "返回窗口布局"
+        case .files: return "返回访达工具"
+        case .tools, .lock: return "打开快捷面板"
+        }
+    }
+}
+
 final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = PermissionCenter()
     @Published private(set) var accessibility = false
@@ -29,6 +69,9 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var kind = PermissionKind.accessibility
     @Published private(set) var operation = ""
     @Published private(set) var feedback = ""
+    @Published private(set) var nextStep: PermissionReturn?
+    private var originalApp: NSRunningApplication?
+    var onContinue: ((PermissionReturn, NSRunningApplication?) -> Void)?
     private(set) var visitingSettings = false
     private var panel: NSPanel?
     private var observer: NSObjectProtocol?
@@ -43,8 +86,7 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
         super.init()
         refresh()
         observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self else { return }; self.refresh(); self.visitingSettings = false
-            if self.panel?.isVisible == true { self.panel?.makeKeyAndOrderFront(nil) }
+            self?.didReturnToApp()
         }
     }
     func refresh() {
@@ -55,7 +97,18 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
         switch kind { case .accessibility: return accessibility && (!["直接粘贴", "锁屏", "显示/不显示隐藏文件"].contains(operation) || eventPosting)
         case .screen: return screen; case .microphone: return microphone == .authorized; case .automation: return false }
     }
-    func show(_ kind: PermissionKind, operation: String = "") {
+    func didReturnToApp() {
+        refresh()
+        if visitingSettings {
+            visitingSettings = false
+            presentGuide()
+        } else if panel?.isVisible == true { panel?.makeKeyAndOrderFront(nil) }
+    }
+    func show(_ kind: PermissionKind, operation: String = "", next: PermissionReturn? = nil, afterRestart: Bool = false) {
+        // After a relaunch the foreground app may be System Settings, not the previous target.
+        nextStep = afterRestart && (next == .select || next == .text) ? .capture : next
+        originalApp = next == nil || afterRestart ? nil : AppFocus.shared.captureFrontmost()
+        visitingSettings = false
         self.kind = kind; self.operation = operation; feedback = ""; refresh()
         preparePresentation?()
         if panel == nil {
@@ -69,28 +122,49 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
             window.contentView = NSHostingView(rootView: PermissionHelpView(center: self))
             panel = window
         }
+        presentGuide()
+    }
+    private func presentGuide() {
+        guard panel != nil else { return }
         if panel?.isVisible != true { panel?.center() }
         NSApp.activate(ignoringOtherApps: true); panel?.makeKeyAndOrderFront(nil)
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
     }
-    func close() { panel?.orderOut(nil); timer?.invalidate(); timer = nil }
+    func continueTask() {
+        refresh()
+        guard allowed, let step = nextStep, step.kind == kind else { return }
+        let target = originalApp
+        close()
+        onContinue?(step, target)
+    }
+    private func clearRequest() {
+        visitingSettings = false; nextStep = nil; originalApp = nil
+        timer?.invalidate(); timer = nil
+    }
+    func close() { panel?.orderOut(nil); clearRequest() }
     func report(_ message: String) { feedback = message; panel?.makeKeyAndOrderFront(nil) }
-    func windowWillClose(_ notification: Notification) { timer?.invalidate(); timer = nil }
+    func windowWillClose(_ notification: Notification) { clearRequest() }
     func openSettings(_ kind: PermissionKind) {
         visitingSettings = true; feedback = ""; preparePresentation?(); panel?.orderOut(nil)
         timer?.invalidate(); timer = nil
         // Do not combine an asynchronous AX system prompt with our own alert.
         // Accessibility can be enabled by selecting this app with the system's + button.
-        if kind == .screen && !screen { _ = CGRequestScreenCaptureAccess(); refresh() }
+        if kind == .screen && !screen {
+            _ = CGRequestScreenCaptureAccess()
+            refresh()
+            if screen { didReturnToApp(); return }
+        }
         if kind == .microphone && microphone == .notDetermined {
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in DispatchQueue.main.async { self?.refresh() } }
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in DispatchQueue.main.async {
+                if self?.visitingSettings == true && NSApp.isActive { self?.didReturnToApp() }
+            } }
             return
         }
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + kind.pane)!
         if !NSWorkspace.shared.open(url) {
             feedback = "未能打开系统设置。请手动进入「隐私与安全性 → \(kind.title)」。"
-            NSApp.activate(ignoringOtherApps: true); panel?.makeKeyAndOrderFront(nil)
+            didReturnToApp()
         }
     }
     func revealApplication() {
@@ -107,7 +181,7 @@ private struct PermissionHelpView: View {
             Label(center.kind.title + (center.kind == .automation ? "授权说明" : center.allowed ? "已生效" : "需要授权"), systemImage: center.allowed ? "checkmark.shield.fill" : "hand.raised.fill")
                 .font(.system(size: 23, weight: .semibold)).foregroundColor(center.allowed ? .green : accent)
             Text(center.operation.isEmpty ? "管理当前运行的 iTools 所需权限。" : "「\(center.operation)」需要这项权限。")
-            Text(center.allowed ? "当前运行的 iTools 已通过系统检测。请回到目标应用，再主动执行刚才的操作。" : instructions)
+            Text(center.allowed ? (center.nextStep == nil ? "当前运行的 iTools 已通过系统检测。" : "权限已生效。点下方按钮继续，或关闭此窗口。") : instructions)
                 .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
             if center.kind == .accessibility {
                 Text("窗口控制：\(center.accessibility ? "已授权" : "未生效") · 模拟键盘输入：\(center.eventPosting ? "已授权" : "未生效")")
@@ -121,7 +195,7 @@ private struct PermissionHelpView: View {
             HStack {
                 Button("在访达中显示此应用") { center.revealApplication() }
                 Button("重新检测") { center.refresh() }
-                if center.relaunch != nil { Button("重新打开 iTools") { center.relaunch?() } }
+                if center.relaunch != nil && !center.allowed { Button("重新打开 iTools") { center.relaunch?() } }
             }
             Spacer(minLength: 0)
             HStack {
@@ -129,7 +203,14 @@ private struct PermissionHelpView: View {
                     .font(.system(size: 11)).foregroundColor(.secondary)
                 Spacer()
                 Button("关闭") { center.close() }
-                Button("打开系统设置") { center.openSettings(center.kind) }.keyboardShortcut(.defaultAction)
+                if center.allowed {
+                    if let next = center.nextStep {
+                        Button(next.button) { center.continueTask() }.buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("permission.continue")
+                    }
+                } else {
+                    Button("打开系统设置") { center.openSettings(center.kind) }.keyboardShortcut(.defaultAction)
+                }
             }
         }.padding(24).frame(width: 560, height: 460)
             .background(FrostedBackground()).buttonStyle(ToolButtonStyle())
@@ -151,16 +232,21 @@ private struct PermissionHelpView: View {
 enum Permissions {
     static var screen: Bool { PermissionCenter.shared.refresh(); return PermissionCenter.shared.screen }
     static var accessibility: Bool { PermissionCenter.shared.refresh(); return PermissionCenter.shared.accessibility }
-    static func requireScreen() -> Bool {
-        if screen { return true }; PermissionCenter.shared.show(.screen, operation: "截图与录制"); return false
+    static func requireScreen(for task: PermissionReturn = .recording) -> Bool {
+        if screen { return true }
+        PermissionCenter.shared.show(.screen, operation: task.operation, next: task)
+        return false
     }
     static func requireAccessibility(operation: String = "窗口控制") -> Bool {
-        if accessibility { return true }; PermissionCenter.shared.show(.accessibility, operation: operation); return false
+        if accessibility { return true }
+        PermissionCenter.shared.show(.accessibility, operation: operation, next: operation == "窗口控制" ? .layout : .tools)
+        return false
     }
     static func requireEventPosting(operation: String = "直接粘贴") -> Bool {
         let center = PermissionCenter.shared; center.refresh()
         if center.accessibility && center.eventPosting { return true }
-        center.show(.accessibility, operation: operation); return false
+        let step: PermissionReturn = operation == "直接粘贴" ? .clipboard : operation == "锁屏" ? .lock : .files
+        center.show(.accessibility, operation: operation, next: step); return false
     }
     static func open(_ pane: String) {
         guard let kind = [PermissionKind.accessibility, .screen, .microphone, .automation].first(where: { $0.pane == pane }) else { return }

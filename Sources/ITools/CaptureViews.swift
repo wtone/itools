@@ -18,6 +18,7 @@ struct CapturePage: View {
                           allowsHover: { capture.document.editingTextID == nil })
             }.frame(width: 340)
             if !recording {
+                PinGroupControls(capture: capture, shortcut: shortcuts.hint("capture.togglePins"))
                 HStack {
                     Button { capture.capture() } label: {
                         HStack(spacing: 6) {
@@ -322,6 +323,31 @@ struct RecordingPage: View {
                     Button("在访达显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
             }
+        }
+    }
+}
+
+struct PinGroupControls: View {
+    @ObservedObject var capture: CaptureService
+    let shortcut: String?
+
+    var body: some View {
+        if !capture.pins.isEmpty {
+            HStack(spacing: 8) {
+                Label("\(capture.pins.count) 张贴图", systemImage: "pin.fill")
+                    .foregroundColor(accent).font(.system(size: 12, weight: .medium))
+                Spacer()
+                if !capture.hiddenPins.isEmpty && capture.hiddenPins.count < capture.pins.count {
+                    Button("恢复隐藏的 \(capture.hiddenPins.count) 张") { capture.restoreHiddenPins() }
+                }
+                Button { capture.togglePins() } label: {
+                    HStack(spacing: 5) {
+                        Text(capture.pinGroupAction)
+                        ShortcutBadge(keys: shortcut)
+                    }
+                }.accessibilityIdentifier("pins.toggle")
+            }.disabled(capture.busy).padding(.vertical, 6).padding(.horizontal, 12)
+                .instrumentSurface(radius: 11, tint: accent)
         }
     }
 }

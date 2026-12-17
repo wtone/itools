@@ -223,7 +223,7 @@ struct UtilitiesPage: View {
                     WindowLayoutButton(layout: nil, service: model.windows) { model.windows.restore() }
                 }
                 HStack { Text("窗口工具需要辅助功能权限。").font(.system(size: 11)).foregroundColor(.secondary); Button("查看 / 设置窗口快捷键") { model.showShortcutSettings?(.windows) } }
-            }
+            }.id("utility.layout")
             SectionBlock(title: "保持唤醒", detail: awake.active ? "运行中" : "未开启") {
                 HStack {
                     if awake.active {

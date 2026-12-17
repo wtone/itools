@@ -12,6 +12,7 @@ public struct MenuPanelScreen: Equatable {
 /// A presentation is a snapshot of the clicked display, never a live status-button attachment.
 public struct MenuPanelPlacement: Equatable {
     public static let arrowHeight: CGFloat = 10
+    public static let contentHeight: CGFloat = 560
     public let screenID: UInt32
     public let frame: CGRect
     public let arrowX: CGFloat
@@ -24,7 +25,7 @@ public struct MenuPanelPlacement: Equatable {
         guard !visible.isNull, visible.width > 0, visible.height > 0 else { return nil }
         let margin = min(8, min(visible.width, visible.height) / 8)
         let available = visible.insetBy(dx: margin, dy: margin)
-        let size = CGSize(width: min(540, available.width), height: min(770, available.height))
+        let size = CGSize(width: min(540, available.width), height: min(contentHeight + arrowHeight, available.height))
         // The NSStatusBarButton can describe the primary-screen replica even for an external-screen click.
         let anchor = buttonRect.flatMap { rect -> CGRect? in
             rect.insetBy(dx: -2, dy: -2).contains(pointer) && rect.intersects(screen.frame) ? rect : nil

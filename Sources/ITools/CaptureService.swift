@@ -31,7 +31,9 @@ final class CaptureService: ObservableObject {
     private(set) var scrollingController: ScrollingCaptureController?
     private var regionController: RegionCaptureController?
     private var process: Process?
-    private(set) var pins: [PinnedImagePanel] = []
+    @Published private(set) var pins: [PinnedImagePanel] = []
+    @Published private(set) var hiddenPins: Set<ObjectIdentifier> = []
+    private(set) weak var lessonPin: PinnedImagePanel?
     private(set) var resultPanel: QuickResultPanel?
     private(set) var resultEditors: [PinnedImagePanel] = []
     private var recognitionPanel: FloatingToolPanel?
@@ -44,7 +46,7 @@ final class CaptureService: ObservableObject {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
     func capture(fullScreen: Bool = false, delay: Int = 0, ocr: Bool = false, pasteboard: NSPasteboard = .general) {
-        guard !busy, Permissions.requireScreen() else { return }
+        guard !busy, Permissions.requireScreen(for: fullScreen || delay > 0 ? .capture : ocr ? .text : .select) else { return }
         guard !RegionSelector.shared.isSelecting else { NoticeCenter.shared.success("请先完成当前区域选择"); return }
         QuickResultPanel.dismissAll()
         recognitionPanel?.close()
@@ -56,18 +58,18 @@ final class CaptureService: ObservableObject {
                 guard let self = self else { return }
                 self.regionController = nil
                 guard let result = result else { self.busy = false; NoticeCenter.shared.success("已取消截图，原图片和剪贴板保留"); return }
-                if case let .scrolling(displayID, pixels, document, pin, targetPID, initialWheel, releaseSelection) = result {
-                    self.startLongCapture(document: document, pin: pin, pasteboard: pasteboard, visiblePins: visiblePins, displayID: displayID,
+                if case let .scrolling(displayID, pixels, document, disposition, targetPID, initialWheel, releaseSelection) = result {
+                    self.startLongCapture(document: document, disposition: disposition, pasteboard: pasteboard, visiblePins: visiblePins, displayID: displayID,
                                           pixels: pixels, targetPID: targetPID, initialWheel: initialWheel, releaseSelection: releaseSelection)
                     return
                 }
-                guard case let .region(document, pin, frame) = result else { return }
+                guard case let .region(document, disposition, frame) = result else { return }
                 self.busy = false
                 do {
-                    try self.acceptRegionCapture(document, pin: pin, pasteboard: pasteboard, sourceFrame: frame, showResult: !ocr)
+                    try self.acceptRegionCapture(document, disposition: disposition, pasteboard: pasteboard, sourceFrame: frame, showResult: !ocr)
                     if ocr { self.recognize(presentResult: true, source: document) }
                 } catch {
-                    if self.document !== document { self.receiveCapture(document, saved: false) }
+                    if disposition != .temporaryPin, self.document !== document { self.receiveCapture(document, saved: false) }
                     NoticeCenter.shared.report(error)
                 }
             }
@@ -113,9 +115,15 @@ final class CaptureService: ObservableObject {
         }
     }
     /// Preserve editable objects after finishing the overlay; only the saved/clipboard PNG is flattened.
-    func acceptRegionCapture(_ result: AnnotationDocument, scrollingFrames: Int? = nil, pin: Bool = false,
+    func acceptRegionCapture(_ result: AnnotationDocument, scrollingFrames: Int? = nil, disposition: CaptureDisposition = .saveAndCopy,
                              pasteboard: NSPasteboard = .general, sourceFrame: CGRect? = nil, showResult: Bool = true) throws {
-        guard let image = result.render(), let data = image.png else { throw UserFacingError("无法生成截图，请重试。") }
+        guard let image = result.render() else { throw UserFacingError("无法生成截图，请重试。") }
+        if disposition == .temporaryPin {
+            showPin(image, source: result, pasteboard: pasteboard, from: sourceFrame, temporary: true)
+            NoticeCenter.shared.success("已临时贴图，未保存或复制")
+            return
+        }
+        guard let data = image.png else { throw UserFacingError("无法生成截图，请重试。") }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let prefix = (scrollingFrames ?? 1) > 1 ? "Long-" : "Shot-"
         let url = folder.appendingPathComponent(prefix + Self.timestamp() + ".png")
@@ -123,10 +131,10 @@ final class CaptureService: ObservableObject {
         resultPanel?.close()
         receiveCapture(result, saved: true)
         refreshRecent()
-        if pin { showPin(image, source: result, pasteboard: pasteboard, from: sourceFrame) }
+        if disposition == .pin { showPin(image, source: result, pasteboard: pasteboard, from: sourceFrame) }
         pasteboard.clearContents()
         guard pasteboard.setData(data, forType: .png) else { throw UserFacingError("截图已保存，但复制失败；可在编辑器重新复制。") }
-        if !pin, showResult, let sourceFrame {
+        if disposition == .saveAndCopy, showResult, let sourceFrame {
             offerResult(image: image, file: url, source: result, pasteboard: pasteboard, frame: sourceFrame, frames: scrollingFrames)
         }
         if let frames = scrollingFrames {
@@ -150,7 +158,8 @@ final class CaptureService: ObservableObject {
             editor.editCopy { [weak self, weak editor] draft, pin in
                 guard let self, let editor else { return }
                 do {
-                    try self.acceptRegionCapture(draft, scrollingFrames: frames, pin: pin, pasteboard: pasteboard, sourceFrame: editor.frame)
+                    try self.acceptRegionCapture(draft, scrollingFrames: frames, disposition: pin ? .pin : .saveAndCopy,
+                                                 pasteboard: pasteboard, sourceFrame: editor.frame)
                     editor.close()
                 } catch { NoticeCenter.shared.report(error) }
             }
@@ -165,19 +174,19 @@ final class CaptureService: ObservableObject {
         receiveCapture(result, saved: true)
         return Self.copyImage(result.render(), to: pasteboard) ? result : nil
     }
-    private func startLongCapture(document: AnnotationDocument, pin: Bool, pasteboard: NSPasteboard, visiblePins: [PinnedImagePanel],
+    private func startLongCapture(document: AnnotationDocument, disposition: CaptureDisposition, pasteboard: NSPasteboard, visiblePins: [PinnedImagePanel],
                                   displayID: CGDirectDisplayID, pixels: CGRect,
                                   targetPID: pid_t?, initialWheel: CGEvent?, releaseSelection: @escaping () -> Void) {
-        let controller = ScrollingCaptureController(document: document, pinOnFinish: pin); scrollingController = controller
+        let controller = ScrollingCaptureController(document: document, disposition: disposition); scrollingController = controller
         let completion: (ScrollingCaptureController.Output?) -> Void = { [weak self] result in
             guard let self = self else { return }
             self.busy = false; self.scrollingController = nil
             visiblePins.forEach { $0.orderFrontRegardless() }
             guard let result = result else { NoticeCenter.shared.success("已取消长截图，原图片和剪贴板保留"); return }
             let frame = NSScreen.screens.compactMap(\.captureGeometry).first { $0.id == displayID }?.globalPoints(from: pixels)
-            do { try self.acceptRegionCapture(result.document, scrollingFrames: result.frames, pin: result.pin, pasteboard: pasteboard, sourceFrame: frame) }
+            do { try self.acceptRegionCapture(result.document, scrollingFrames: result.frames, disposition: result.disposition, pasteboard: pasteboard, sourceFrame: frame) }
             catch {
-                if self.document !== result.document { self.receiveCapture(result.document, saved: false) }
+                if result.disposition != .temporaryPin, self.document !== result.document { self.receiveCapture(result.document, saved: false) }
                 NoticeCenter.shared.report(error)
             }
         }
@@ -259,7 +268,7 @@ final class CaptureService: ObservableObject {
     }
     func pin() {
         if let region = regionController { region.pinSelection(); return }
-        if let scrolling = scrollingController { scrolling.finish(pin: true); return }
+        if let scrolling = scrollingController { scrolling.finish(as: .pin); return }
         guard let image = document.render() else { return }
         showPin(image, source: document)
     }
@@ -273,12 +282,53 @@ final class CaptureService: ObservableObject {
         showPin(image, source: AnnotationDocument(image: image), from: frame)
         return true
     }
-    private func showPin(_ image: NSImage, source: AnnotationDocument, pasteboard: NSPasteboard = .general, from frame: CGRect? = nil) {
-        let panel = PinnedImagePanel(image: image, source: source, pasteboard: pasteboard, sourceFrame: frame)
+    func pinLesson(from frame: CGRect?) {
+        guard !busy, lessonPin == nil else { return }
+        let image = PinLessonImage.sample
+        lessonPin = showPin(image, source: AnnotationDocument(image: image), from: frame, temporary: true, overSource: true)
+    }
+
+    @discardableResult
+    private func showPin(_ image: NSImage, source: AnnotationDocument, pasteboard: NSPasteboard = .general,
+                         from frame: CGRect? = nil, temporary: Bool = false, overSource: Bool = false) -> PinnedImagePanel {
+        let panel = PinnedImagePanel(image: image, source: source, pasteboard: pasteboard, sourceFrame: frame, temporary: temporary)
+        if overSource, let frame, let visible = panel.screen?.visibleFrame {
+            let size = panel.frame.size
+            panel.setFrameOrigin(CGPoint(x: min(visible.maxX - size.width, max(visible.minX, frame.midX - size.width / 2)),
+                                         y: min(visible.maxY - size.height, max(visible.minY, frame.midY - size.height / 2))))
+        }
         panel.place(among: pins)
-        panel.onClose = { [weak self, weak panel] in self?.pins.removeAll { $0 === panel } }
+        panel.onClose = { [weak self, weak panel] in
+            guard let self, let panel else { return }
+            if self.lessonPin === panel { self.lessonPin = nil }
+            self.hiddenPins.remove(ObjectIdentifier(panel))
+            self.pins.removeAll { $0 === panel }
+        }
         pins.append(panel)
         panel.present(from: frame)
+        return panel
+    }
+
+    var pinGroupAction: String {
+        if hiddenPins.count == pins.count { return "恢复全部贴图" }
+        return "隐藏全部贴图"
+    }
+
+    func togglePins() {
+        guard !pins.isEmpty else { NoticeCenter.shared.success("还没有贴图"); return }
+        guard !busy, !RegionSelector.shared.isSelecting else { return }
+        if hiddenPins.count == pins.count {
+            restoreHiddenPins()
+        } else {
+            hiddenPins = Set(pins.map(ObjectIdentifier.init))
+            pins.forEach { $0.orderOut(nil) }
+        }
+    }
+
+    func restoreHiddenPins() {
+        guard !busy, !RegionSelector.shared.isSelecting else { return }
+        for panel in pins where hiddenPins.contains(ObjectIdentifier(panel)) { panel.orderFrontRegardless() }
+        hiddenPins.removeAll()
     }
     func recognize(presentResult: Bool = false, source: AnnotationDocument? = nil) {
         let target = source ?? document

@@ -4,7 +4,7 @@ import SwiftUI
 /// Both live captures and pinned images keep marks in the original image's pixel coordinates.
 final class ScrollingAnnotationWorkspace: NSView {
     enum Mode {
-        case capture(frames: Int, resume: () -> Void, pin: () -> Void)
+        case capture(frames: Int, disposition: CaptureDisposition, resume: () -> Void, pin: (CaptureDisposition) -> Void)
         case pinned(completeAndCopy: () -> Void)
         case result(pin: () -> Void)
     }
@@ -17,8 +17,8 @@ final class ScrollingAnnotationWorkspace: NSView {
         super.init(frame: frame)
         guard let size = document.image?.size else { return }
         switch mode {
-        case .capture(_, _, let pin):
-            canvas.onSpacePin = pin
+        case .capture(_, _, _, let pin):
+            canvas.onSpacePin = { pin(.pin) }
             setAccessibilityLabel("长截图标注"); canvas.setAccessibilityLabel("已拼接长图")
         case .pinned: setAccessibilityLabel("编辑贴图"); canvas.setAccessibilityLabel("贴图画布")
         case .result(let pin):
@@ -74,7 +74,7 @@ private struct ScrollingAnnotationToolbar: View {
         CaptureAnnotationTools(document: document, pixelScale: pixelScale, overlay: overlay,
                                hint: hint, completeTitle: completeTitle, complete: complete, cancel: cancel) {
             switch mode {
-            case .capture(_, let resume, _):
+            case .capture(_, _, let resume, _):
                 Text("长图标注").font(.system(size: 12, weight: .semibold))
                 Button(action: resume) { Label("继续捕获", systemImage: "play.fill") }
                     .buttonStyle(CaptureButtonStyle(selected: true)).help("保留标注，继续滚动捕获")
@@ -85,7 +85,14 @@ private struct ScrollingAnnotationToolbar: View {
             }
         } action: {
             switch mode {
-            case .capture(_, _, let pin), .result(let pin):
+            case .capture(_, let disposition, _, let pin):
+                if disposition != .temporaryPin {
+                    TemporaryPinButton { pin(.temporaryPin) }
+                }
+                if disposition == .saveAndCopy {
+                    Button { pin(.pin) } label: { CapturePinLabel() }.help("保存、复制并贴到屏幕（空格或 ⌘T）")
+                }
+            case .result(let pin):
                 Button(action: pin) { CapturePinLabel() }.help("保存、复制并贴到屏幕（空格或 ⌘T）")
             case .pinned(let completeAndCopy):
                 Button(action: completeAndCopy) { Label("完成并复制", systemImage: "doc.on.doc") }
@@ -96,13 +103,17 @@ private struct ScrollingAnnotationToolbar: View {
 
     private var hint: String {
         switch mode {
-        case .capture(let frames, _, _): return "已暂停 · \(frames) 段 · \(Int(document.image?.size.height ?? 0)) px"
+        case .capture(let frames, let disposition, _, _):
+            return disposition == .temporaryPin ? "已暂停 · \(frames) 段 · 不保存、不复制" :
+                "已暂停 · \(frames) 段 · \(Int(document.image?.size.height ?? 0)) px"
         case .pinned: return "仅更新当前贴图 · Esc 放弃修改"
         case .result: return "保存副本 · 空格贴图 · Esc 取消"
         }
     }
     private var completeTitle: String {
         if case .pinned = mode { return "完成" }
+        if case .capture(_, .temporaryPin, _, _) = mode { return "仅贴图 空格" }
+        if case .capture(_, .pin, _, _) = mode { return "完成并贴图 空格" }
         return "完成并复制"
     }
 }

@@ -15,7 +15,7 @@ enum ToolPage: String, CaseIterable, Identifiable {
     }
     var subtitle: String {
         switch self {
-        case .overview: return "把常用工具收在一起，让这台 Mac 继续顺手。"
+        case .overview: return "截图、贴图、取文字，随时从菜单栏打开。"
         case .capture: return "截取、标注与记录，灵感就在眼前。"
         case .clipboard: return "复制过的内容，需要时找得到。"
         case .files: return "新建、整理与快速打开，少走几层文件夹。"
@@ -28,6 +28,8 @@ enum ToolPage: String, CaseIterable, Identifiable {
 final class AppModel: ObservableObject {
     @Published var recordingTab = false
     @Published var page: ToolPage = .overview
+    @Published var practicingPin = ProcessInfo.processInfo.arguments.contains("--smoke-test") ||
+        !UserDefaults.standard.bool(forKey: "overview.pinLessonCompleted")
     @Published var captureEnabled = true { didSet { UserDefaults.standard.set(captureEnabled, forKey: "capture.enabled") } }
     @Published var filesEnabled = true { didSet { UserDefaults.standard.set(filesEnabled, forKey: "files.enabled") } }
     let clipboard = ClipboardService()

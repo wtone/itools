@@ -33,15 +33,16 @@ enum ScrollingCaptureSmokeChecks {
     static func run(destination: URL) throws {
         try checkNativeLayout(destination: destination)
         try checkLiveAnnotations()
+        try checkTemporaryPins()
         let directFeed = Feed(offset: 65)
         let firstViewport = AnnotationDocument(image: NSImage(cgImage: image(offset: 0), size: .zero))
-        let direct = ScrollingCaptureController(document: firstViewport, pinOnFinish: true, frameProvider: { _, _ in directFeed.read() })
+        let direct = ScrollingCaptureController(document: firstViewport, disposition: .pin, frameProvider: { _, _ in directFeed.read() })
         defer { direct.cancel() }
         var directOutput: ScrollingCaptureController.Output?
         direct.prepareSyntheticCheck(autoStart: true) { directOutput = $0 }
         try wait { direct.started && direct.count == 2 && !direct.processing }
         direct.finish(); try wait { directOutput != nil }
-        guard directOutput?.frames == 2, directOutput?.document.image?.size.height == 305, directOutput?.pin == true else {
+        guard directOutput?.frames == 2, directOutput?.document.image?.size.height == 305, directOutput?.disposition == .pin else {
             throw UserFacingError("Smoke: wheel start lost the frozen first viewport, scrolled frame or pin choice")
         }
         print("PASS: first live sample already scrolled; frozen viewport and pin choice survive the wheel handoff")
@@ -123,6 +124,38 @@ enum ScrollingCaptureSmokeChecks {
         print("PASS: finishing during an in-flight sample waits and captures a fresh final frame; no desktop or general pasteboard accessed")
     }
 
+    private static func checkTemporaryPins() throws {
+        for initial in [CaptureDisposition.saveAndCopy, .temporaryPin] {
+            let feed = Feed(offset: 65)
+            let doc = AnnotationDocument(image: NSImage(cgImage: image(offset: 0), size: .zero))
+            let controller = ScrollingCaptureController(document: doc, disposition: initial, frameProvider: { _, _ in feed.read() })
+            defer { controller.cancel() }
+            var output: ScrollingCaptureController.Output?
+            controller.prepareSyntheticCheck(autoStart: true) { output = $0 }
+            try wait { controller.started && controller.count == 2 && !controller.processing }
+            if initial == .temporaryPin {
+                controller.annotate()
+                try wait { controller.editorWindow != nil }
+                doc.add(Annotation(tool: .rectangle, points: [.init(x: 15, y: 40), .init(x: 95, y: 80)], color: .red, width: 3))
+                controller.resumeCapture()
+                controller.togglePause(); controller.annotate()
+                guard let editor = controller.editorWindow?.contentView as? ScrollingAnnotationWorkspace else {
+                    throw UserFacingError("Smoke: temporary pin could not reopen long editor")
+                }
+                editor.canvas.onSpacePin?()
+            } else {
+                controller.finish(as: .temporaryPin)
+            }
+            try wait { output != nil }
+            guard let result = output, result.frames == 2, result.document.image?.size.height == 305,
+                  result.disposition == .temporaryPin, initial != .temporaryPin || result.document.marks.count == 1 else {
+                throw UserFacingError("Smoke: temporary long capture lost privacy, frames or annotations")
+            }
+            try RegionCaptureSmokeChecks.checkTemporaryPin(result.document, disposition: result.disposition, frames: result.frames)
+        }
+        print("PASS: temporary long pins from live capture and editor Space preserve privacy after annotation and resume")
+    }
+
     private static func checkLiveAnnotations() throws {
         let feed = Feed()
         let document = AnnotationDocument(image: NSImage(cgImage: feed.read(), size: .zero))
@@ -169,8 +202,8 @@ enum ScrollingCaptureSmokeChecks {
             throw UserFacingError("Smoke: long screenshot did not start inline text")
         }
         text.insertText("长图标注", replacementRange: NSRange(location: 0, length: 0))
-        feed.set(image(offset: 195)); controller.finish(pin: true)
-        guard let result = output, result.pin, result.document === document, result.frames == 3, document.editingTextID == nil,
+        feed.set(image(offset: 195)); controller.finish(as: .pin)
+        guard let result = output, result.disposition == .pin, result.document === document, result.frames == 3, document.editingTextID == nil,
               document.marks.last?.text == "长图标注", controller.editorWindow == nil else {
             throw UserFacingError("Smoke: completing from the editor lost text or sampled unreviewed changes")
         }
@@ -395,7 +428,7 @@ enum ScrollingCaptureSmokeChecks {
         let window = SelectionWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; defer { window.close() }
         let workspace = ScrollingAnnotationWorkspace(frame: frame, document: document, pixelScale: CGFloat(scale),
-                                                     mode: .capture(frames: stitcher.count, resume: {}, pin: {}), complete: {}, cancel: {})
+                                                     mode: .capture(frames: stitcher.count, disposition: .saveAndCopy, resume: {}, pin: { _ in }), complete: {}, cancel: {})
         window.contentView = workspace
         workspace.layoutSubtreeIfNeeded()
         let clip = workspace.scrollView.contentView

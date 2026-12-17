@@ -4,13 +4,13 @@ import IToolsCore
 
 /// A single selection stays locked while the target application continues receiving scrolling.
 final class ScrollingCaptureController: ObservableObject {
-    struct Output { let document: AnnotationDocument; let frames: Int; let pin: Bool }
+    struct Output { let document: AnnotationDocument; let frames: Int; let disposition: CaptureDisposition }
     private static let pinShortcutID: UInt32 = 0x50494E
     private static let spaceShortcutID: UInt32 = 0x535043
     private var registeredPinShortcut = false
     @Published private(set) var registeredSpaceShortcut = false
     private var activationObserver: NSObjectProtocol?
-    private(set) var pinOnFinish: Bool
+    private(set) var disposition: CaptureDisposition
     @Published private(set) var started = false
     @Published private(set) var paused = false
     @Published private(set) var processing = false
@@ -49,8 +49,8 @@ final class ScrollingCaptureController: ObservableObject {
     private let synthetic: Bool
     private var completion: ((Output?) -> Void)?
 
-    init(document: AnnotationDocument = AnnotationDocument(), pinOnFinish: Bool = false, frameProvider: ((CGRect, CGWindowID) -> CGImage?)? = nil) {
-        self.document = document; self.pinOnFinish = pinOnFinish
+    init(document: AnnotationDocument = AnnotationDocument(), disposition: CaptureDisposition = .saveAndCopy, frameProvider: ((CGRect, CGWindowID) -> CGImage?)? = nil) {
+        self.document = document; self.disposition = disposition
         self.synthetic = frameProvider != nil
         self.frameProvider = frameProvider ?? { rect, anchor in
             // WindowServer truncates fractional point sizes. Read whole points, then restore
@@ -154,7 +154,7 @@ final class ScrollingCaptureController: ObservableObject {
                 return nil
             }
             if event.isCapturePinShortcut, self.started {
-                if !event.isARepeat { self.finish(pin: true) }
+                if !event.isARepeat { self.finish(as: .pin) }
                 return nil
             }
             if let editor = self.editorWindow, event.window === editor, event.keyCode == 36 || event.keyCode == 76 {
@@ -174,7 +174,7 @@ final class ScrollingCaptureController: ObservableObject {
             let chord = KeyChord(17, 1)
             registeredPinShortcut = HotKeyCenter.shared.register(Self.pinShortcutID, key: chord.key, modifiers: chord.carbonModifiers) { [weak self] in
                 guard let self = self, self.document.editingTextID == nil else { return }
-                self.finish(pin: true)
+                self.finish(as: .pin)
             } == noErr
             activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -191,7 +191,7 @@ final class ScrollingCaptureController: ObservableObject {
         if enabled {
             registeredSpaceShortcut = HotKeyCenter.shared.register(Self.spaceShortcutID, key: 49, modifiers: 0) { [weak self] in
                 guard let self, self.target?.isActive == true, self.editorWindow == nil else { return }
-                self.finish(pin: true)
+                self.finish(as: .pin)
             } == noErr
         } else {
             HotKeyCenter.shared.unregister(Self.spaceShortcutID)
@@ -263,7 +263,7 @@ final class ScrollingCaptureController: ObservableObject {
                     self.needsRealignment = false
                     self.preview = thumbnail
                     if !self.paused && !self.finishing {
-                        self.message = self.started ? "在选区内向下滚动，完成后自动复制" : "点击开始捕获后，在选区内向下滚动"
+                        self.message = self.started ? "请在选区内继续向下滚动" : "点击开始捕获后，在选区内向下滚动"
                     }
                 case .unchanged:
                     guard self.started, !self.paused, !self.finishing else { break }
@@ -339,8 +339,8 @@ final class ScrollingCaptureController: ObservableObject {
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let workspace = ScrollingAnnotationWorkspace(frame: CGRect(origin: .zero, size: anchor.frame.size), document: document,
                                                     pixelScale: CGFloat(stitcher.width) / captureRect.width,
-                                                    mode: .capture(frames: count, resume: { [weak self] in self?.resumeCapture() },
-                                                                   pin: { [weak self] in self?.finish(pin: true) }),
+                                                    mode: .capture(frames: count, disposition: disposition, resume: { [weak self] in self?.resumeCapture() },
+                                                                   pin: { [weak self] in self?.finish(as: $0) }),
                                                     complete: { [weak self] in self?.finish() },
                                                     cancel: { [weak self] in self?.cancel() })
         window.contentView = workspace; editorWindow = window; toolbar?.orderOut(nil)
@@ -360,11 +360,12 @@ final class ScrollingCaptureController: ObservableObject {
         toolbar?.orderFrontRegardless()
         togglePause()
     }
-    func finish(captureFinalFrame: Bool = true, pin: Bool = false) {
+    func finish(as requested: CaptureDisposition? = nil, captureFinalFrame: Bool = true) {
         guard completion != nil, !finishing else { return }
-        if pin {
+        if let requested {
             guard count > 0, !preparingEditor else { return }
-            pinOnFinish = true
+            // An ordinary pin shortcut must never persist a temporary capture.
+            if disposition != .temporaryPin { disposition = requested }
         }
         // While editing, export exactly the reviewed pixels, even if the target changed.
         if editorWindow != nil { finishing = true; completeOutput(); return }
@@ -382,7 +383,7 @@ final class ScrollingCaptureController: ObservableObject {
         }
     }
     private func completeOutput() {
-        let output = editorWindow != nil || updateDocument() ? Output(document: document, frames: stitcher.count, pin: pinOnFinish) : nil
+        let output = editorWindow != nil || updateDocument() ? Output(document: document, frames: stitcher.count, disposition: disposition) : nil
         let callback = completion; completion = nil; close(); callback?(output)
     }
     func cancel() {
@@ -452,6 +453,13 @@ struct ScrollingCaptureHUD: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var busy: Bool { controller.finishing || controller.preparingEditor }
     private var pinShortcut: String { controller.registeredSpaceShortcut ? "空格" : "⌘T" }
+    private var completeTitle: String {
+        switch controller.disposition {
+        case .saveAndCopy: return controller.count > 1 ? "完成并复制" : "保存当前区域"
+        case .pin: return "完成并贴图 " + pinShortcut
+        case .temporaryPin: return "仅贴图 " + pinShortcut
+        }
+    }
     private var status: String {
         if controller.finishing { return "正在完成" }
         if controller.paused { return "已暂停" }
@@ -504,8 +512,11 @@ struct ScrollingCaptureHUD: View {
                 HStack(spacing: 6) {
                     Text(controller.message).foregroundColor(controller.needsRealignment ? Color.orange : CaptureStyle.muted).lineLimit(2)
                     Spacer(minLength: 0)
-                    if controller.started && !controller.pinOnFinish {
-                        Button { controller.finish(pin: true) } label: {
+                    if controller.started && controller.disposition != .temporaryPin {
+                        TemporaryPinButton { controller.finish(as: .temporaryPin) }.disabled(busy)
+                    }
+                    if controller.started && controller.disposition == .saveAndCopy {
+                        Button { controller.finish(as: .pin) } label: {
                             CapturePinLabel(shortcut: pinShortcut)
                         }.help(controller.registeredSpaceShortcut ? "完成长截图并贴到屏幕（空格或 ⌘T）" : "完成长截图并贴到屏幕 ⌘T").disabled(busy)
                         Rectangle().fill(CaptureStyle.line).frame(width: 1, height: 18)
@@ -519,8 +530,7 @@ struct ScrollingCaptureHUD: View {
                         .help("Esc 取消，保留原剪贴板").accessibilityLabel("取消")
                     if controller.started {
                         Button { controller.finish() } label: {
-                            Label(controller.pinOnFinish ? "完成并贴图 " + pinShortcut : controller.count > 1 ? "完成并复制" : "保存当前区域",
-                                  systemImage: "checkmark").frame(minWidth: 92)
+                            Label(completeTitle, systemImage: "checkmark").frame(minWidth: 92)
                         }.buttonStyle(CaptureButtonStyle(prominent: true)).disabled(busy)
                     } else {
                         Button(controller.count == 0 && !controller.processing ? "重试" : "开始捕获") {

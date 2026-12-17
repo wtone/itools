@@ -35,6 +35,44 @@ enum RegionCaptureSmokeChecks {
         guard let image = rep.cgImage else { throw UserFacingError("Smoke: region fixture encoding failed") }
         return image
     }
+    static func checkTemporaryPin(_ result: AnnotationDocument, disposition: CaptureDisposition, frames: Int? = nil) throws {
+        let service = CaptureService()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("保留这条消息", forType: .string)
+        let changeCount = board.changeCount, recent = service.recent, previous = service.document
+        let history = Storage.url("clipboard.json")
+        let priorHistory = try? Data(contentsOf: history)
+        func files() -> [String]? { try? FileManager.default.contentsOfDirectory(atPath: service.folder.path).sorted() }
+        let before = files()
+        try service.acceptRegionCapture(result, scrollingFrames: frames, disposition: disposition, pasteboard: board,
+                                        sourceFrame: CGRect(x: 60, y: 60, width: 160, height: 120))
+        guard let pin = service.pins.first, service.pins.count == 1, pin.isVisible, pin.temporary,
+              pin.image.png == result.render()?.png, service.resultPanel == nil else {
+            throw UserFacingError("Smoke: temporary capture did not produce one isolated annotated pin")
+        }
+        if frames == nil {
+            let original = pin.image
+            guard let menu = pin.contentView?.menu, let edit = menu.item(withTitle: "编辑"), let action = edit.action,
+                  NSApp.sendAction(action, to: pin, from: edit),
+                  let editor = pin.contentView as? ScrollingAnnotationWorkspace else {
+                throw UserFacingError("Smoke: temporary pin missing context menu or editor")
+            }
+            editor.canvas.document.add(.init(tool: .redact, points: [.init(x: 30, y: 30), .init(x: 110, y: 80)], color: .black, width: 2))
+            pin.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: pin.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+            guard pin.image.png != original.png, pin.isVisible, pin.temporary else {
+                throw UserFacingError("Smoke: editing a temporary pin lost the image or privacy choice")
+            }
+        }
+        pin.close()
+        guard service.pins.isEmpty, service.document === previous, service.recent == recent, files() == before,
+              board.changeCount == changeCount, board.string(forType: .string) == "保留这条消息",
+              (try? Data(contentsOf: history)) == priorHistory else {
+            throw UserFacingError("Smoke: temporary pin changed editor, files, clipboard or history")
+        }
+    }
+
     static func run(destination: URL) throws {
         let displays = [
             CaptureDisplayGeometry(id: 11, frame: CGRect(x: 0, y: 0, width: 800, height: 600), scale: 2),
@@ -70,6 +108,15 @@ enum RegionCaptureSmokeChecks {
         }
         let external = windows[1].contentView as! RegionCaptureWorkspace
         external.windowCandidates = [CGRect(x: 20, y: 100, width: 400, height: 240), CGRect(x: 0, y: 0, width: 800, height: 600)]
+        let background = CGRect(x: 5, y: 20, width: 760, height: 550)
+        let foreground = CGRect(x: 50, y: 110, width: 340, height: 200)
+        let overlap = CGPoint(x: 220, y: 220)
+        guard external.controlCandidate(background, at: CGPoint(x: 560, y: 220)) == background,
+              external.controlCandidate(background, at: overlap) == nil,
+              external.controlCandidate(foreground, at: overlap) == foreground else {
+            throw UserFacingError("Smoke: background hover target leaked into the front window")
+        }
+        print("PASS: moving over a foreground window discards a stale background control before the next AX result")
         external.windowPickMode = true
         let externalClick = NSEvent.mouseEvent(with: .leftMouseDown, location: CGPoint(x: 220, y: 220), modifierFlags: [], timestamp: 0,
                                               windowNumber: windows[1].windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
@@ -97,8 +144,8 @@ enum RegionCaptureSmokeChecks {
                                    charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!
         let center = CGPoint(x: 350, y: 325)
         var handoff: (CGDirectDisplayID, CGRect, CGFloat)?
-        view.onScroll = { id, pixels, _, pin, event in
-            if let event, let wheel = NSEvent(cgEvent: event), !pin { handoff = (id, pixels, wheel.scrollingDeltaY) }
+        view.onScroll = { id, pixels, _, disposition, event in
+            if let event, let wheel = NSEvent(cgEvent: event), disposition == .saveAndCopy { handoff = (id, pixels, wheel.scrollingDeltaY) }
         }
         view.canvas.scrollWheel(with: wheel(in: window, at: center))
         guard handoff == nil else { throw UserFacingError("Smoke: wheel started long capture in region mode") }
@@ -283,16 +330,19 @@ enum RegionCaptureSmokeChecks {
         guard service.resultPanel == nil, !revised.isVisible, service.pins.count == 1,
               service.pins.first?.image.png == copy else { throw UserFacingError("Smoke: edited result did not pin exactly once") }
         service.pins.first?.close()
-        try service.acceptRegionCapture(result, pin: true, pasteboard: isolated, sourceFrame: origin)
-        guard service.resultPanel == nil, service.pins.count == 1 else { throw UserFacingError("Smoke: direct pin opened a second result") }
+        try service.acceptRegionCapture(result, disposition: .pin, pasteboard: isolated, sourceFrame: origin)
+        guard service.resultPanel == nil, service.pins.count == 1, service.pins.first?.temporary == false,
+              isolated.data(forType: .png) == data else { throw UserFacingError("Smoke: direct pin lost its copy or opened a second result") }
         service.pins.first?.close()
         print("PASS: result card → independent editable marks → Return saves a copy → one pin, direct pin skips the card")
+        try checkTemporaryPin(result, disposition: .temporaryPin)
+        print("PASS: temporary region pin keeps original clipboard, history, recent files and main editor unchanged")
         let pinKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
                                       windowNumber: window.windowNumber, context: nil, characters: "t", charactersIgnoringModifiers: "t",
                                       isARepeat: false, keyCode: 17)!
         var shouldPin = false
-        view.onComplete = { pin in
-            if view.mode.scrolling { view.startScrolling(pin: pin) } else { shouldPin = pin }
+        view.onComplete = { disposition in
+            if view.mode.scrolling { view.startScrolling(disposition: disposition) } else { shouldPin = disposition == .pin }
         }
         guard view.handleCaptureShortcut(pinKey), shouldPin, !ocr.handleCaptureShortcut(pinKey) else {
             throw UserFacingError("Smoke: region pin shortcut lost its destination or intercepted OCR")
@@ -306,7 +356,10 @@ enum RegionCaptureSmokeChecks {
             throw UserFacingError("Smoke: only an unmodified Space tap should pin the region once")
         }
         var initialLongDocument: AnnotationDocument?
-        view.onScroll = { _, _, document, pin, _ in initialLongDocument = document; shouldPin = pin }
+        var longDisposition: CaptureDisposition?
+        view.onScroll = { _, _, document, disposition, _ in
+            initialLongDocument = document; longDisposition = disposition; shouldPin = disposition == .pin
+        }
         view.mode.scrolling = true; shouldPin = false
         guard view.handleCaptureShortcut(pinKey), shouldPin, initialLongDocument?.marks == result.marks, initialLongDocument?.image?.size == result.image?.size,
               initialLongDocument?.tool == result.tool else { throw UserFacingError("Smoke: switching to scrolling dropped the first viewport's annotations") }
@@ -317,6 +370,8 @@ enum RegionCaptureSmokeChecks {
             throw UserFacingError("Smoke: Space did not preserve the pin request for scrolling capture")
         }
         print("PASS: Space picks windows before selection, pans without pinning, and pins a region or pending long screenshot on release")
+        view.onComplete?(.temporaryPin)
+        guard longDisposition == .temporaryPin else { throw UserFacingError("Smoke: lost temporary pin choice before scrolling") }
         print("PASS: switching to long capture carries cropped native coordinates, text and the selected drawing tool")
         view.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",

@@ -27,7 +27,7 @@ struct QuickPanelView: View {
                     Text(editing ? "自定义快捷入口" : "iTools").font(.system(size: 16, weight: .semibold))
                     if !editing {
                         HStack(spacing: 6) {
-                            Text("系统状态与快捷操作").font(.system(size: 10))
+                            Text("快捷操作").font(.system(size: 10))
                             ShortcutBadge(keys: shortcuts.hint("app.toolbox")).help("打开或收起菜单栏面板")
                         }.foregroundColor(InterfaceStyle.secondary)
                     }
@@ -43,40 +43,35 @@ struct QuickPanelView: View {
             if recorder.isActive {
                 recordingBar.padding(.horizontal, 12).padding(.top, 10)
             }
-            GeometryReader { viewport in
-                GlassScrollView(softIndicators: true) {
-                    VStack(spacing: 10) {
-                        if editing {
-                            QuickPanelSettingsView(preferences: preferences, shortcuts: shortcuts)
-                        } else {
-                            if awake.active {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "cup.and.saucer.fill")
-                                    Text(awake.keepsDisplay ? "防休眠 · 保持亮屏" : "正在防止自动休眠")
-                                    Text(awake.deadlineLabel)
-                                    Spacer()
-                                    Button("停止防休眠") { awake.stop() }
-                                }.font(.system(size: 11)).foregroundColor(.green)
-                            }
-                            if preferences.actions.isEmpty {
-                                Text("切到右上角「编辑」添加快捷操作").font(.system(size: 12)).foregroundColor(.secondary)
-                            } else {
-                                actions(Array(preferences.actions.prefix(5)), title: "常用操作")
-                            }
-                            if preferences.showMetrics {
-                                if viewport.size.height < 565 {
-                                    CompactMetrics(monitor: monitor, navigate: navigate)
-                                } else {
-                                    QuickStatusCards(monitor: monitor, navigate: navigate)
-                                }
-                            }
-                            if preferences.actions.count > 5 {
-                                actions(Array(preferences.actions.dropFirst(5)), title: "更多操作")
-                            }
-                            systemShortcuts
+            GlassScrollView(softIndicators: true) {
+                VStack(spacing: 12) {
+                    if editing {
+                        QuickPanelSettingsView(preferences: preferences, shortcuts: shortcuts)
+                    } else {
+                        if awake.active {
+                            HStack(spacing: 5) {
+                                Image(systemName: "cup.and.saucer.fill")
+                                Text(awake.keepsDisplay ? "防休眠 · 保持亮屏" : "正在防止自动休眠")
+                                Text(awake.deadlineLabel)
+                                Spacer()
+                                Button("停止防休眠") { awake.stop() }
+                            }.font(.system(size: 11)).foregroundColor(.green)
                         }
-                    }.padding(12)
-                }
+                        if preferences.actions.isEmpty {
+                            Text("切到右上角「编辑」添加快捷操作").font(.system(size: 12)).foregroundColor(.secondary)
+                        } else {
+                            actions(Array(preferences.actions.prefix(5)), title: "常用操作", prominent: true)
+                        }
+                        PinGroupControls(capture: model.capture, shortcut: shortcuts.hint("capture.togglePins"))
+                        if preferences.showMetrics {
+                            CompactMetrics(monitor: monitor, navigate: navigate)
+                        }
+                        if preferences.actions.count > 5 {
+                            actions(Array(preferences.actions.dropFirst(5)), title: "更多操作")
+                        }
+                        systemShortcuts
+                    }
+                }.padding(12)
             }
             Rectangle().fill(InterfaceStyle.border.opacity(0.6)).frame(height: 0.5)
             HStack {
@@ -94,7 +89,7 @@ struct QuickPanelView: View {
                     .accessibilityIdentifier("itools.quick-panel.shortcut-guide")
                 Button { navigate(.settings) } label: { Image(systemName: "gearshape") }.help("iTools 设置")
                 Menu {
-                    Toggle("显示状态卡片", isOn: $preferences.showMetrics)
+                    Toggle("显示实时状态", isOn: $preferences.showMetrics)
                     Button(clipboard.enabled ? "暂停剪贴板记录" : "开启剪贴板记录") { clipboard.enabled.toggle() }
                     Button("粘贴队列下一项") { close(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { clipboard.pasteNext() } }
                     Divider()
@@ -121,12 +116,12 @@ struct QuickPanelView: View {
         }.padding(10).background(Color.red.opacity(0.09)).cornerRadius(9)
     }
 
-    private func actions(_ items: [QuickAction], title: String) -> some View {
+    private func actions(_ items: [QuickAction], title: String, prominent: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(title).font(.system(size: 12, weight: .semibold)).padding(.leading, 2)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7, alignment: .top), count: 5), spacing: 7) {
                 ForEach(items) { action in
-                    QuickActionButton(action: action, active: isActive(action), enabled: isEnabled(action),
+                    QuickActionButton(action: action, prominent: prominent, active: isActive(action), enabled: isEnabled(action),
                                       shortcut: shortcuts.hint("quick." + action.rawValue)) { run(action) }
                         .layoutPreview(action, service: model.windows)
                 }
@@ -175,6 +170,7 @@ struct QuickPanelView: View {
 }
 private struct QuickActionButton: View {
     let action: QuickAction
+    let prominent: Bool
     let active: Bool
     let enabled: Bool
     let shortcut: String?
@@ -183,11 +179,23 @@ private struct QuickActionButton: View {
     @Environment(\.colorScheme) private var scheme
     private var tint: Color {
         switch action {
+        case .screenshot: return InterfaceStyle.violet
+        case .recording: return .red
         case .awake, .keepDisplay, .files: return InterfaceStyle.amber
-        case .darkMode, .screenSaver, .menuBarAutoHide, .ocr: return InterfaceStyle.violet
-        case .cleanScreen, .cleanKeyboard, .desktopCover: return InterfaceStyle.cyan
-        case .screenshot, .clipboard, .colorPicker, .recording, .emptyTrash: return InterfaceStyle.pink
+        case .darkMode, .screenSaver, .menuBarAutoHide: return InterfaceStyle.violet
+        case .cleanScreen, .cleanKeyboard, .desktopCover, .ocr: return InterfaceStyle.cyan
+        case .clipboard, .colorPicker, .emptyTrash: return InterfaceStyle.pink
         default: return accent
+        }
+    }
+    private var label: String {
+        switch action {
+        case .screenshot: return "截图"
+        case .clipboard: return "剪贴板"
+        case .ocr: return "提取文字"
+        case .recording: return "录屏"
+        case .splitScreen: return "分屏"
+        default: return action.title
         }
     }
     private var helpText: String {
@@ -206,9 +214,9 @@ private struct QuickActionButton: View {
                         if active {
                             RoundedRectangle(cornerRadius: 11).fill(LinearGradient(colors: [tint, tint.opacity(0.78)], startPoint: .topLeading, endPoint: .bottomTrailing))
                         }
-                        Image(systemName: action.icon).font(.system(size: 17, weight: .medium))
+                        Image(systemName: action.icon).font(.system(size: prominent ? 20 : 17, weight: .medium))
                             .foregroundColor(active ? .white : tint)
-                    }.frame(width: 36, height: 36)
+                    }.frame(width: prominent ? 42 : 36, height: prominent ? 42 : 36)
                         .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.white.opacity(scheme == .dark ? 0.20 : 0.65), lineWidth: 0.7))
                     if active {
                         Image(systemName: "checkmark").font(.system(size: 6.5, weight: .bold)).foregroundColor(tint)
@@ -216,7 +224,8 @@ private struct QuickActionButton: View {
                     }
                 }
                 VStack(spacing: 1) {
-                    Text(action.title).font(.system(size: 10.5)).lineLimit(1).minimumScaleFactor(0.85)
+                    Text(label).font(.system(size: prominent ? 12 : 10.5, weight: prominent ? .medium : .regular))
+                        .lineLimit(1).minimumScaleFactor(0.85)
                     if enabled, let shortcut = shortcut {
                         Text(shortcut).font(.system(size: 10, weight: .medium)).foregroundColor(accent)
                             .lineLimit(1).minimumScaleFactor(0.8)
@@ -344,7 +353,7 @@ struct QuickPanelSettingsView: View {
     @ObservedObject var shortcuts: ShortcutManager
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("显示实时状态卡片", isOn: $preferences.showMetrics).toggleStyle(.switch).controlSize(.small)
+            Toggle("显示实时状态", isOn: $preferences.showMetrics).toggleStyle(.switch).controlSize(.small)
             HStack { Text("快捷入口").font(.system(size: 14, weight: .semibold)); Spacer(); Button("恢复默认") { preferences.reset() }.font(.system(size: 11)) }
             Text("前五项显示在面板顶部。用箭头调整顺序，修改自动保存。").font(.system(size: 11)).foregroundColor(.secondary)
             ForEach(preferences.actions + QuickAction.allCases.filter { !preferences.actions.contains($0) }) { action in

@@ -129,6 +129,7 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
             case .clipboard: model.showClipboard?(false)
             case .files: model.navigate(.files)
             case .displaySettings: model.quickSystem.openPreferences("com.apple.preference.displays")
+            case .splitScreen: model.performCommand("utility.layout")
             case .leftWindow, .rightWindow, .maximize, .restoreWindow: break
             case .colorPicker: if model.captureEnabled { model.capture.pickColor() }
             case .recording: model.navigate(.capture, recording: true)
@@ -205,8 +206,9 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
         defer { NSApp.appearance = previousAppearance }
         for (name, appearance) in [("quick-panel", NSAppearance.Name.aqua), ("quick-panel-dark", NSAppearance.Name.darkAqua)] {
             NSApp.appearance = NSAppearance(named: appearance)
-            let host = NSHostingView(rootView: view().frame(width: 540, height: 760).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
-            try export(host, size: NSSize(width: 540, height: 760), appearance: appearance, name: name, destination: destination)
+            let size = NSSize(width: 540, height: MenuPanelPlacement.contentHeight)
+            let host = NSHostingView(rootView: view().frame(width: size.width, height: size.height).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
+            try export(host, size: size, appearance: appearance, name: name, destination: destination)
         }
         NSApp.appearance = NSAppearance(named: .aqua)
         let compact = NSHostingView(rootView: view().frame(width: 540, height: 500).environment(\.colorScheme, .light))

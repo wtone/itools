@@ -74,7 +74,9 @@ enum AppCommands {
             .init("capture.full", "全屏截图", "截图与标注", "主显示器", .init(20, 6)),
             .init("capture.delay", "延迟 5 秒截图", "截图与标注"), .init("capture.open", "打开图片", "截图与标注"),
             .init("capture.copy", "复制当前图片", "截图与标注"), .init("capture.export", "导出当前图片", "截图与标注"),
-            .init("capture.pin", "当前图片贴图置顶", "截图与标注"), .init("capture.ocr", "识别当前图片文字 / 二维码", "截图与标注"),
+            .init("capture.pin", "当前图片贴图置顶", "截图与标注"),
+            .init("capture.togglePins", "隐藏 / 恢复全部贴图", "截图与标注", "保留当前贴图的位置、缩放和边缘收纳状态"),
+            .init("capture.ocr", "识别当前图片文字 / 二维码", "截图与标注"),
             .init("capture.stitch", "纵向拼接多张图片", "截图与标注"), .init("capture.undo", "撤销上次标注", "截图与标注"),
             .init("record.full", "开始全屏录制", "录屏与录音", "先选择保存位置，使用当前录制设置"),
             .init("record.region", "开始区域录制", "录屏与录音"), .init("record.audio", "开始录音", "录屏与录音"),
@@ -122,6 +124,7 @@ extension AppModel {
             }
             files.performAction(action.id); return
         }
+        if id == "capture.togglePins" { capture.togglePins(); return }
         if id.hasPrefix("capture.") || id.hasPrefix("record.") || id.hasPrefix("mark.") {
             guard captureEnabled else { navigate(.settings); NoticeCenter.shared.success("请先启用截图与录制模块"); return }
             if id.hasPrefix("mark."), let tool = MarkTool(rawValue: String(id.dropFirst(5))) { navigate(.capture); capture.document.tool = tool; return }

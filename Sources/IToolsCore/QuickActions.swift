@@ -6,7 +6,7 @@ public enum QuickAction: String, CaseIterable, Identifiable {
     case cleanScreen, cleanKeyboard, desktopCover, dockAutoHide, menuBarAutoHide
     case screenshot, ocr, clipboard, files, displaySettings
     case leftWindow, rightWindow, maximize, restoreWindow, colorPicker
-    case recording, emptyTrash, dockSettings
+    case recording, emptyTrash, dockSettings, splitScreen
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -20,6 +20,7 @@ public enum QuickAction: String, CaseIterable, Identifiable {
         case .leftWindow: return "左半屏"; case .rightWindow: return "右半屏"; case .maximize: return "最大化窗口"
         case .restoreWindow: return "还原窗口"; case .colorPicker: return "屏幕取色"
         case .recording: return "录屏与录音"; case .emptyTrash: return "清空废纸篓"; case .dockSettings: return "Dock 设置"
+        case .splitScreen: return "窗口分屏"
         }
     }
     public var icon: String {
@@ -34,6 +35,7 @@ public enum QuickAction: String, CaseIterable, Identifiable {
         case .rightWindow: return "rectangle.righthalf.inset.filled"; case .maximize: return "arrow.up.left.and.arrow.down.right"
         case .restoreWindow: return "arrow.uturn.backward"; case .colorPicker: return "eyedropper"
         case .recording: return "record.circle"; case .emptyTrash: return "trash"; case .dockSettings: return "gearshape"
+        case .splitScreen: return "rectangle.split.2x1"
         }
     }
     public var detail: String {
@@ -45,10 +47,15 @@ public enum QuickAction: String, CaseIterable, Identifiable {
         case .desktopCover: return "临时覆盖桌面图标，文件不会移动；退出 iTools 后恢复"
         case .dockAutoHide, .menuBarAutoHide: return "切换系统的自动隐藏设置，首次操作可能需要自动化授权"
         case .emptyTrash: return "由 Finder 清空废纸篓，执行前需确认，无法撤销"
+        case .splitScreen: return "打开窗口布局，悬停预览，点击排列上一个应用窗口"
         default: return title
         }
     }
-    public static let defaults: [QuickAction] = [.awake,.darkMode,.lockScreen,.keepDisplay,.screenSaver,.cleanScreen,.cleanKeyboard,.desktopCover,.dockAutoHide,.menuBarAutoHide,.screenshot,.ocr,.clipboard,.files,.displaySettings]
+    public static let defaults: [QuickAction] = [
+        .screenshot, .clipboard, .ocr, .recording, .splitScreen,
+        .awake, .darkMode, .lockScreen, .keepDisplay, .screenSaver,
+        .cleanScreen, .cleanKeyboard, .desktopCover, .files, .displaySettings
+    ]
 }
 public final class QuickPanelPreferences: ObservableObject {
     public static let key = "quickPanel.actions"

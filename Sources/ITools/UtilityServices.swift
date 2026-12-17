@@ -80,7 +80,7 @@ final class WindowService {
             let message = limited ? "应用限制了窗口大小" : "窗口已调整为" + layout.title
             NoticeCenter.shared.success(message)
             undo.show(message, in: display.visible) { [weak self] in self?.restore() }
-        } catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局") }
+        } catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局", next: .layout) }
         catch { NoticeCenter.shared.report(error) }
     }
     func restore() {
@@ -88,7 +88,7 @@ final class WindowService {
         guard let last = history.last else { NoticeCenter.shared.success("还没有可还原的窗口布局"); return }
         guard Permissions.requireAccessibility() else { return }
         do { try set(last.0, frame: last.1); history.removeLast(); undo.dismiss(); NoticeCenter.shared.success("已还原窗口") }
-        catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局") }
+        catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局", next: .layout) }
         catch { NoticeCenter.shared.report(error) }
     }
 }

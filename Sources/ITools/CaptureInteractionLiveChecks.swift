@@ -103,7 +103,7 @@ enum CaptureInteractionLiveChecks {
             try requireFixture()
             return (window, moved)
         }
-        func checkPin(_ window: NSWindow, pixels: CGSize, scrolling: Bool) throws -> PinnedImagePanel {
+        func checkPin(_ window: NSWindow, pixels: CGSize, scrolling: Bool) throws -> (PinnedImagePanel, CGSize) {
             try requireFixture()
             key(49, " ", window)
             key(49, " ", window, type: .keyUp)
@@ -128,11 +128,11 @@ enum CaptureInteractionLiveChecks {
             guard pin.alphaValue > 0, pin.alphaValue < 1, pin.frame.size == zoomed else {
                 throw UserFacingError("Smoke: Command-wheel did not independently adjust opacity")
             }
-            return pin
+            return (pin, original)
         }
 
         let (region, button) = try selectControl(scrolling: false)
-        let firstPin = try checkPin(region, pixels: button.size, scrolling: false)
+        let (firstPin, _) = try checkPin(region, pixels: button.size, scrolling: false)
         let previousSize = firstPin.frame.size, previousAlpha = firstPin.alphaValue
         print("PASS: live native button → single-click selection → pixel adjustments → Space → zoom and opacity on an independent pin")
 
@@ -195,7 +195,7 @@ enum CaptureInteractionLiveChecks {
         NSApp.sendEvent(mouse(.leftMouseDragged, end, editor))
         NSApp.sendEvent(mouse(.leftMouseUp, end, editor))
         let expected = CGSize(width: viewport.width, height: CGFloat(controller.height))
-        let secondPin = try checkPin(editor, pixels: expected, scrolling: true)
+        let (secondPin, initialSize) = try checkPin(editor, pixels: expected, scrolling: true)
         guard service.document.marks.first?.tool == .redact, service.pins.first === firstPin, firstPin !== secondPin,
               firstPin.isVisible, firstPin.frame.size == previousSize, firstPin.alphaValue == previousAlpha,
               !controller.hasVisibleCaptureMask, controller.editorWindow == nil, !main.isVisible else {
@@ -205,9 +205,9 @@ enum CaptureInteractionLiveChecks {
         let center = CGPoint(x: zoomed.width / 2, y: zoomed.height / 2)
         secondPin.sendEvent(mouse(.leftMouseDown, center, secondPin, clicks: 2))
         secondPin.sendEvent(mouse(.leftMouseUp, center, secondPin, clicks: 2))
-        guard secondPin.frame.width < zoomed.width, secondPin.alphaValue == 1,
+        guard secondPin.frame.size == initialSize, secondPin.alphaValue == 1,
               firstPin.frame.size == previousSize, firstPin.alphaValue == previousAlpha else {
-            throw UserFacingError("Smoke: double click did not reset only the selected pin")
+            throw UserFacingError("Smoke: pin reset expected \(initialSize) after zoom to \(zoomed), got \(secondPin.frame.size) at opacity \(secondPin.alphaValue)")
         }
         print("PASS: dragging from a highlighted control still manually selects; double-click resets only the chosen pin")
         print("PASS: live scroll area → Tab and pixel adjustments → one wheel tick → \(controller.count) frames → annotation → Space → zoom and opacity; first pin restored, main panel hidden")

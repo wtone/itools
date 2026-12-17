@@ -9,7 +9,17 @@ final class MenuBarTests: XCTestCase {
         defaults = UserDefaults(suiteName: suite)!
     }
     override func tearDown() { defaults.removePersistentDomain(forName: suite) }
+    func testFreshInstallationKeepsBrandIconAfterAppKitPositionsIt() {
+        XCTAssertTrue(MenuBarPreferences(defaults: defaults).visibleMetrics.isEmpty)
+        defaults.set(0, forKey: "NSStatusItem Preferred Position iTools.metrics")
+        XCTAssertTrue(MenuBarPreferences(defaults: defaults).visibleMetrics.isEmpty)
+    }
+    func testFreshSmokePreferencesDoNotWriteNewDefaults() {
+        XCTAssertTrue(MenuBarPreferences(defaults: defaults, persistChanges: false).visibleMetrics.isEmpty)
+        XCTAssertNil(defaults.object(forKey: MenuBarPreferences.key))
+    }
     func testOldUserStartsWithCPUOnlyAndAllOffSurvivesRelaunch() {
+        defaults.set(0, forKey: "NSStatusItem Preferred Position iTools.metrics")
         let settings = MenuBarPreferences(defaults: defaults)
         XCTAssertEqual(settings.enabledMetrics, [.cpu])
         settings.set(.cpu, enabled: false)
@@ -18,6 +28,7 @@ final class MenuBarTests: XCTestCase {
     func testSwitchesPersistIndependentlyWithoutChangingMonitorSetting() {
         defaults.set(false, forKey: "monitor.enabled")
         let settings = MenuBarPreferences(defaults: defaults)
+        settings.set(.cpu, enabled: true)
         settings.set(.memory, enabled: true)
         settings.set(.gpu, enabled: true)
         settings.set(.network, enabled: true)

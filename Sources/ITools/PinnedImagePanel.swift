@@ -2,36 +2,41 @@ import AppKit
 
 final class PinnedImagePanel: NSPanel {
     private(set) var image: NSImage
+    let temporary: Bool
     var onClose: (() -> Void)?
     private let baseImage: NSImage
     private var marks: [Annotation]
     private let pasteboard: NSPasteboard
     private let picture = PinnedImageView()
-    private let initialScale: CGFloat
+    private var initialScale: CGFloat
     private var presentation: (frame: CGRect, opacity: CGFloat)?
     private var saveCopy: ((AnnotationDocument, Bool) -> Void)?
     private var entrance: (timer: Timer, frame: CGRect, imageRect: CGRect)?
+    private var edgePresentation: (frame: CGRect, imageRect: CGRect, opacity: CGFloat)?
+    private static let pinStyle: NSWindow.StyleMask = [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel]
+    let edge = PinEdgeShelf()
+    var isShelved: Bool { edgePresentation != nil }
     var isPresenting: Bool { entrance != nil }
     private var editor: ScrollingAnnotationWorkspace? { contentView as? ScrollingAnnotationWorkspace }
     override var canBecomeKey: Bool { editor != nil || picture.imageText.hasSelection }
 
-    init(image: NSImage, source: AnnotationDocument, pasteboard: NSPasteboard, sourceFrame: CGRect? = nil) {
+    init(image: NSImage, source: AnnotationDocument, pasteboard: NSPasteboard, sourceFrame: CGRect? = nil, temporary: Bool = false) {
         self.image = image
+        self.temporary = temporary
         self.pasteboard = pasteboard
         // Keep a pin independent of the main editor while preserving its editable marks.
         baseImage = source.marks.isEmpty ? image : source.image ?? image
         marks = source.marks
         let size = image.size
         initialScale = min(1, 700 / max(size.width, size.height))
-        super.init(contentRect: .zero, styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel],
-                   backing: .buffered, defer: false)
+        super.init(contentRect: .zero, styleMask: Self.pinStyle, backing: .buffered, defer: false)
         level = .floating; hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isReleasedWhenClosed = false
         picture.imageText.pasteboard = pasteboard
         picture.imageText.statusChanged = { [weak self] in self?.updateTitle() }
         picture.image = image
-        picture.toolTip = "拖选文字可复制或翻译 · 右键提取文字 · 按住 ⌥ 拖动图片 · 滚轮缩放 · ⌘ 滚轮调透明度 · 双击重置"
+        picture.toolTip = "拖到屏幕左右边缘收纳 · 拖选文字可复制或翻译 · 右键提取文字 · 按住 ⌥ 拖动图片 · 滚轮缩放 · ⌘ 滚轮调透明度 · 双击重置"
         let menu = NSMenu()
         for (title, action, symbol) in [("复制", #selector(copyPin), "doc.on.doc"), ("编辑", #selector(editPin), "pencil.tip"),
                                         ("提取文字", #selector(extractText), "text.viewfinder"), ("翻译", #selector(translateText), "character.bubble")] {
@@ -42,6 +47,7 @@ final class PinnedImagePanel: NSPanel {
         picture.menu = menu
         contentView = picture
         zoom(to: initialScale, around: nil, sourceFrame: sourceFrame)
+        edge.attach(to: self)
     }
 
     // A pin may still be flying in or temporarily expanded for editing.
@@ -50,13 +56,15 @@ final class PinnedImagePanel: NSPanel {
 
     func place(among pins: [PinnedImagePanel]) {
         guard !pins.isEmpty, let display = screen else { return }
-        let others = pins.filter(\.isVisible).map(\.restingFrame)
+        let others = pins.filter { $0.isVisible && !$0.isShelved }.map(\.restingFrame)
         let visible = display.visibleFrame.insetBy(dx: 6, dy: 6)
         let target = Self.placement(for: frame, within: visible, alongside: others,
                                     titleHeight: frame.height - contentRect(forFrameRect: frame).height)
         if target.size != frame.size {
             let content = contentRect(forFrameRect: target)
-            zoom(to: min(initialScale, content.width / image.size.width, content.height / image.size.height), around: nil)
+            // Double-click should return to the size first shown alongside the other pins.
+            initialScale = min(initialScale, content.width / image.size.width, content.height / image.size.height)
+            zoom(to: initialScale, around: nil)
         }
         setFrameOrigin(target.origin)
     }
@@ -264,6 +272,7 @@ final class PinnedImagePanel: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         if isPresenting && [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown].contains(event.type) { finishEntrance() }
+        if isShelved { super.sendEvent(event); return }
         if let editor = editor {
             if event.type == .keyDown, editor.canvas.document.editingTextID == nil {
                 if saveCopy != nil, event.isCapturePinShortcut {
@@ -281,6 +290,7 @@ final class PinnedImagePanel: NSPanel {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard !isShelved else { return }
         guard editor == nil else { super.scrollWheel(with: event); return }
         let steps = max(-4, min(4, event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? 16 : 1)))
         guard steps != 0 else { return }
@@ -325,11 +335,56 @@ final class PinnedImagePanel: NSPanel {
     }
 
     fileprivate func updateTitle() {
+        guard !isShelved else { return }
         let status = picture.imageText.recognizing ? " · 正在识别文字…" : ""
-        title = "贴图 \(Int((picture.imageRect.width / image.size.width * 100).rounded()))% · 不透明度 \(Int((alphaValue * 100).rounded()))%" + status
+        let name = temporary ? "仅贴图" : "贴图"
+        title = "\(name) \(Int((picture.imageRect.width / image.size.width * 100).rounded()))% · 不透明度 \(Int((alphaValue * 100).rounded()))%" + status
+    }
+
+    var canShelve: Bool { !isShelved && isVisible && !isPresenting && contentView === picture && !inLiveResize }
+
+    func shelve(as tab: NSButton, at target: CGRect) {
+        edgePresentation = (frame, picture.imageRect, alphaValue)
+        picture.imageText.dismiss()
+        contentView = nil
+        styleMask = [.nonactivatingPanel]
+        title = temporary ? "仅贴图" : "贴图"
+        level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        isMovable = false
+        alphaValue = 1
+        isOpaque = false
+        backgroundColor = .clear
+        setFrame(target, display: false)
+        contentView = tab
+    }
+
+    func unshelve(in visible: CGRect, left: Bool) {
+        guard let state = edgePresentation else { return }
+        edgePresentation = nil
+        let center = frame.midY
+        contentView = nil
+        styleMask = Self.pinStyle
+        level = .floating
+        isMovable = true
+        backgroundColor = .windowBackgroundColor
+        isOpaque = true
+        alphaValue = state.opacity
+        let width = min(state.frame.width, visible.width), height = min(state.frame.height, visible.height)
+        let origin = CGPoint(x: left ? visible.minX : visible.maxX - width,
+                             y: max(visible.minY, min(visible.maxY - height, center - height / 2)))
+        setFrame(CGRect(origin: origin, size: CGSize(width: width, height: height)), display: false)
+        contentView = picture
+        picture.position(state.imageRect)
+        updateTitle()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        edge.cancelInteraction()
+        super.orderOut(sender)
     }
 
     override func close() {
+        edge.cancelInteraction()
         finishEntrance()
         super.close()
         onClose?()
@@ -386,6 +441,7 @@ private final class PinnedImageView: NSView {
         if event.clickCount == 2 { imageText.dismiss(); (window as? PinnedImagePanel)?.resetView(); return }
         if imageText.begin(event) { return }
         if imageRect.width <= bounds.width + 1 && imageRect.height <= bounds.height + 1 {
+            (window as? PinnedImagePanel)?.edge.beginMove(at: NSEvent.mouseLocation)
             window?.performDrag(with: event); return
         }
         dragOrigin = event.locationInWindow; initial = imageRect

@@ -4,7 +4,7 @@ import Combine
 import Carbon
 import IToolsCore
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     static let mainWindowID = NSUserInterfaceItemIdentifier("IToolsMainWindow")
     static let showInDockKey = "showInDock"
 
@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let model = AppModel()
     private var window: NSWindow!
     private var status: NSStatusItem!
+    private var menuHint: NSPopover?
     private var quickPanelController: QuickPanelController?
     private var clipboardPanelController: ClipboardPanelController?
     private var shortcutGuideController: ShortcutGuideController?
@@ -75,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.appearance = appearance == "system" ? nil : NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 790), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.identifier = Self.mainWindowID
+        window.delegate = self
         window.title = "iTools"; window.minSize = NSSize(width: 990, height: 730)
         window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -91,6 +93,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.quickPanelController?.close(); self?.clipboardPanelController?.close(); self?.shortcutGuideController?.close(returnFocus: false)
         }
         PermissionCenter.shared.relaunch = { [weak self] in self?.relaunchForPermissions() }
+        PermissionCenter.shared.onContinue = { [weak self] task, target in
+            self?.continueAfterPermission(task, target: target)
+        }
         model.showClipboard = { [weak self] snippets in
             self?.quickPanelController?.close(); self?.shortcutGuideController?.close()
             self?.clipboardPanelController?.toggle(snippets: snippets)
@@ -185,6 +190,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.start(); registerShortcuts()
         if ProcessInfo.processInfo.arguments.contains("--permission-help") {
             PermissionCenter.shared.show(.accessibility, operation: "直接粘贴")
+        } else if let option = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--permission-return=") }),
+                  let step = PermissionReturn(rawValue: String(option.dropFirst("--permission-return=".count))) {
+            PermissionCenter.shared.show(step.kind, operation: step.operation, next: step, afterRestart: true)
+        }
+    }
+    private func continueAfterPermission(_ task: PermissionReturn, target: NSRunningApplication?) {
+        switch task {
+        case .capture: model.navigate(.capture)
+        case .recording, .audio: model.navigate(.capture, recording: true)
+        case .layout: model.performCommand("utility.layout")
+        case .files: model.navigate(.files)
+        case .tools, .lock: model.showToolbox?()
+        case .clipboard where target == nil: model.navigate(.clipboard)
+        case .select, .text, .clipboard:
+            let proceed = { [weak self] in
+                guard let self else { return }
+                if let target, target.isTerminated || !target.isActive {
+                    self.model.navigate(task == .clipboard ? .clipboard : .capture)
+                    NoticeCenter.shared.success("原应用已关闭或无法切回，请选择目标窗口后重试。")
+                    return
+                }
+                if task == .clipboard { self.model.showClipboard?(false) }
+                else { self.model.takeScreenshot(ocr: task == .text) }
+            }
+            if let target {
+                target.activate(options: .activateIgnoringOtherApps)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: proceed)
+            } else { proceed() }
         }
     }
     private func runNextFinderVisibility() {
@@ -205,8 +238,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     func showWindow() {
+        menuHint?.close()
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         if let permission = PermissionCenter.shared.windowForChecks, permission.isVisible { permission.makeKeyAndOrderFront(nil) }
+    }
+    func windowWillClose(_ notification: Notification) {
+        let key = "overview.didExplainMenuBar"
+        guard notification.object as? NSWindow === window, !UserDefaults.standard.bool(forKey: key),
+              !ProcessInfo.processInfo.arguments.contains("--smoke-test"),
+              let button = status?.button, MenuBarDisplayScope.isWindowOnScreen(button) else { return }
+        let hint = NSPopover()
+        let label = model.shortcuts.hint("app.toolbox").map { "也可按 " + $0 + " 打开快捷面板。" }
+        hint.contentViewController = NSHostingController(rootView: VStack(alignment: .leading, spacing: 5) {
+            Text("iTools 仍在这里运行").font(.headline)
+            Text(label ?? "点按打开快捷面板，右键查看更多操作。").font(.callout)
+        }.padding(15).fixedSize())
+        hint.behavior = .transient
+        hint.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        hint.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        menuHint = hint
+        if hint.isShown { UserDefaults.standard.set(true, forKey: key) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in
+            hint.close(); self?.menuHint = nil
+        }
     }
     private func relaunchForPermissions() {
         guard !model.recorder.isActive, !model.recorder.converting, !model.capture.busy, !model.files.working else {
@@ -215,6 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let launcher = Process(); launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
         // Positional arguments carry the path; no path or user text is interpreted as shell code.
         launcher.arguments = ["-c", "i=0; while kill -0 \"$1\" 2>/dev/null; do i=$((i+1)); [ \"$i\" -lt 100 ] || exit 1; sleep 0.1; done; exec /usr/bin/open \"$2\"", "itools-relaunch", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path]
+        if let step = PermissionCenter.shared.nextStep {
+            launcher.arguments?[1] += " --args \"$3\""
+            launcher.arguments?.append("--permission-return=" + step.rawValue)
+        }
         do { try launcher.run(); NSApp.terminate(nil) } catch { PermissionCenter.shared.report(error.localizedDescription) }
     }
     private func setupMainMenu() {
@@ -277,6 +335,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         handleStatusClick(sender, right: NSApp.currentEvent?.type == .rightMouseUp)
     }
     private func handleStatusClick(_ sender: NSStatusBarButton, right: Bool) {
+        menuHint?.close()
+        if !right && PermissionCenter.shared.visitingSettings {
+            PermissionCenter.shared.didReturnToApp()
+            return
+        }
         // Reject stale native events from a display removed/rearranged during a click.
         if let event = NSApp.currentEvent, [.leftMouseUp, .rightMouseUp].contains(event.type),
            menuBarMonitor?.allowsMenuBarClick(at: NSEvent.mouseLocation) == false { return }
@@ -298,6 +361,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         menu.removeAllItems(); menuActions.removeAll()
         add("打开 iTools", menu: menu) { self.showWindow() }
+        if !model.capture.pins.isEmpty {
+            let keys = model.shortcuts.hint("capture.togglePins").map { "    " + $0 } ?? ""
+            add(model.capture.pinGroupAction + keys, menu: menu) { self.model.capture.togglePins() }
+            if !model.capture.hiddenPins.isEmpty && model.capture.hiddenPins.count < model.capture.pins.count {
+                add("恢复已隐藏的贴图", menu: menu) { self.model.capture.restoreHiddenPins() }
+            }
+        }
         menu.addItem(.separator())
         if model.captureEnabled { add("区域截图    " + model.shortcuts.display("quick.screenshot"), menu: menu) { self.model.takeScreenshot() }; add("屏幕文字识别    " + model.shortcuts.display("quick.ocr"), menu: menu) { self.model.takeScreenshot(ocr: true) } }
         add("剪贴板历史    " + model.shortcuts.display("quick.clipboard"), menu: menu) { self.model.showClipboard?(false) }
@@ -405,6 +475,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let destination = URL(fileURLWithPath: directory)
         try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         let interfacePreview = ProcessInfo.processInfo.arguments.contains("--interface-preview")
+        if !ProcessInfo.processInfo.arguments.contains("--capture-editor-check") {
+            do { try PinEdgeSmokeChecks.verifyOverview(model: model, window: window) }
+            catch { print("FAIL: \(error.localizedDescription)"); exit(5) }
+        }
         if interfacePreview {
             model.clipboard.entries = [
                 ClipEntry(kind: .text, text: "单击复制，双击粘贴到之前的应用。", source: "iTools 界面样例", payload: []),

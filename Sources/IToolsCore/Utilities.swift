@@ -92,7 +92,7 @@ public struct Capability: Identifiable {
 }
 public enum CapabilityCatalog {
     public static let all: [Capability] = [
-        .init(id: "capture", title: "截图、延时截图、标注、贴图、OCR、取色", state: .builtIn, note: "离线 OCR；标注支持画笔、矩形、箭头、文字和遮盖"),
+        .init(id: "capture", title: "截图、标注、贴图、OCR、取色", state: .builtIn, note: "仅贴图不自动保存或复制，支持边缘收纳、整组隐藏与恢复"),
         .init(id: "record", title: "录屏、麦克风录音、GIF 转换", state: .builtIn, note: "AVFoundation 兼容 Intel；系统声音使用虚拟音频设备"),
         .init(id: "stitch", title: "手动滚动长截图、图片纵向拼接", state: .builtIn, note: "框选后手动向下滚动即可连续拼接，也可导入多张图按顺序拼接"),
         .init(id: "clipboard", title: "剪贴板历史、分组、收藏、快捷短语", state: .builtIn, note: "文本、富文本、图片和文件；本地保存"),

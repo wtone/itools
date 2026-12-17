@@ -51,10 +51,16 @@ public final class MenuBarPreferences: ObservableObject {
         var seen: Set<MenuBarMetric> = []
         let known = storedOrder.compactMap(MenuBarMetric.init(rawValue:)).filter { seen.insert($0).inserted }
         metricOrder = known + MenuBarMetric.allCases.filter { !seen.contains($0) }
-        // Keep the previous CPU-only default. An explicitly empty selection must stay empty.
         if let stored = defaults.stringArray(forKey: Self.key) {
             enabledMetrics = Set(stored.compactMap(MenuBarMetric.init(rawValue:)))
-        } else { enabledMetrics = [.cpu] }
+        } else {
+            // v0.15 saved the native slot on first launch, even with the implicit CPU setting.
+            let existing = ["NSStatusItem Preferred Position iTools.metrics", Self.orderKey, Self.displayModeKey,
+                            QuickPanelPreferences.key, "quickPanel.showMetrics"].contains { defaults.object(forKey: $0) != nil }
+            enabledMetrics = existing ? [.cpu] : []
+            // Remember a fresh install before AppKit creates its native slot.
+            if persistChanges { defaults.set(enabledMetrics.map(\.rawValue), forKey: Self.key) }
+        }
     }
     public func move(_ metric: MenuBarMetric, to target: MenuBarMetric) {
         guard metric != target, let from = metricOrder.firstIndex(of: metric),

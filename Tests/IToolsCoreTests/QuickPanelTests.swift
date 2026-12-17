@@ -12,8 +12,18 @@ final class QuickPanelTests: XCTestCase {
     func testFreshDefaultsAndExplicitEmptyPersist() {
         let prefs = QuickPanelPreferences(defaults: defaults)
         XCTAssertEqual(prefs.actions, QuickAction.defaults)
+        XCTAssertEqual(Array(prefs.actions.prefix(5)), [.screenshot, .clipboard, .ocr, .recording, .splitScreen])
+        XCTAssertEqual(Set(prefs.actions).count, prefs.actions.count)
         for action in QuickAction.defaults { prefs.set(action, enabled: false) }
         XCTAssertTrue(QuickPanelPreferences(defaults: defaults).actions.isEmpty)
+    }
+    func testOldActionsStayInPlaceUntilReset() {
+        let selected: [QuickAction] = [.dockAutoHide, .screenSaver, .screenshot, .menuBarAutoHide, .clipboard, .files]
+        defaults.set(selected.map(\.rawValue), forKey: QuickPanelPreferences.key)
+        let prefs = QuickPanelPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.actions, selected)
+        prefs.reset()
+        XCTAssertEqual(QuickPanelPreferences(defaults: defaults).actions, QuickAction.defaults)
     }
     func testReorderingAndVisibilitySurviveRelaunch() {
         let prefs = QuickPanelPreferences(defaults: defaults)

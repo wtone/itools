@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 enum CaptureStyle {
-    static let toolbarSize = CGSize(width: 616, height: 94)
+    static let toolbarSize = CGSize(width: 660, height: 94)
     static let ink = Color(white: 0.16)
     static let muted = Color(white: 0.40)
     static let tool = Color(red: 0.37, green: 0.42, blue: 0.49)
@@ -66,6 +66,16 @@ struct CapturePinLabel: View {
             Label(title, systemImage: "pin")
             ShortcutBadge(keys: shortcut)
         }.fixedSize()
+    }
+}
+
+struct TemporaryPinButton: View {
+    var startsScrolling = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Text("仅贴图").fixedSize() }
+            .help(startsScrolling ? "开始长截图，完成时仅贴图，不保存、不替换剪贴板" : "临时置顶，不保存、不替换剪贴板")
     }
 }
 

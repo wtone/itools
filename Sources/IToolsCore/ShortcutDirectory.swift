@@ -64,7 +64,7 @@ public enum ShortcutDirectory {
         if id.hasPrefix("file.") { return (.files, action.group.replacingOccurrences(of: "文件 · ", with: "")) }
         if id == "quick.emptyTrash" || id == "files.stopScan" { return (.files, "显示、权限与清理") }
         if id.hasPrefix("files.") || id == "quick.files" { return (.files, "文件工具入口") }
-        if id.hasPrefix("window.") || ["quick.leftWindow", "quick.rightWindow", "quick.maximize", "quick.restoreWindow"].contains(id) { return (.windows, "窗口布局") }
+        if id.hasPrefix("window.") || ["quick.splitScreen", "quick.leftWindow", "quick.rightWindow", "quick.maximize", "quick.restoreWindow"].contains(id) { return (.windows, "窗口布局") }
         if ["quick.awake", "quick.keepDisplay", "quick.lockScreen", "quick.screenSaver"].contains(id) { return (.windows, "专注与唤醒") }
         if id.hasPrefix("utility.") { return (.windows, "便笺与小工具") }
         if id.hasPrefix("metric.") || id == "monitor.toggle" { return (.system, "菜单栏与监控") }
