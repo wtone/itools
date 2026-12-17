@@ -275,7 +275,7 @@ final class CaptureService: ObservableObject {
     }
     private func showPin(_ image: NSImage, source: AnnotationDocument, pasteboard: NSPasteboard = .general, from frame: CGRect? = nil) {
         let panel = PinnedImagePanel(image: image, source: source, pasteboard: pasteboard, sourceFrame: frame)
-        panel.cascade(among: pins)
+        panel.place(among: pins)
         panel.onClose = { [weak self, weak panel] in self?.pins.removeAll { $0 === panel } }
         pins.append(panel)
         panel.present(from: frame)

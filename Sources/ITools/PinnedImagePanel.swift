@@ -46,16 +46,81 @@ final class PinnedImagePanel: NSPanel {
 
     // A pin may still be flying in or temporarily expanded for editing.
     private var restingFrame: CGRect { entrance?.frame ?? presentation?.frame ?? frame }
+    private static let minimumPicture = CGSize(width: 120, height: 62)
 
-    func cascade(among pins: [PinnedImagePanel]) {
+    func place(among pins: [PinnedImagePanel]) {
         guard !pins.isEmpty, let display = screen else { return }
         let others = pins.filter(\.isVisible).map(\.restingFrame)
         let visible = display.visibleFrame.insetBy(dx: 6, dy: 6)
-        setFrameOrigin(Self.cascadeOrigin(for: frame, within: visible, alongside: others))
+        let target = Self.placement(for: frame, within: visible, alongside: others,
+                                    titleHeight: frame.height - contentRect(forFrameRect: frame).height)
+        if target.size != frame.size {
+            let content = contentRect(forFrameRect: target)
+            zoom(to: min(initialScale, content.width / image.size.width, content.height / image.size.height), around: nil)
+        }
+        setFrameOrigin(target.origin)
     }
 
-    static func cascadeOrigin(for frame: CGRect, within visible: CGRect, alongside others: [CGRect]) -> CGPoint {
+    static func placement(for frame: CGRect, within visible: CGRect, alongside others: [CGRect], titleHeight: CGFloat) -> CGRect {
         let pins = others.filter { visible.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+        guard !pins.isEmpty else { return frame }
+        if pins.count >= 3 {
+            return CGRect(origin: cascadeOrigin(for: frame, within: visible, alongside: pins), size: frame.size)
+        }
+
+        // Keep all four strips around each pin so a wide or tall image can span the entire free side.
+        var best: CGRect?
+        var bestScale: CGFloat = 0
+        func distance(_ rect: CGRect) -> (CGFloat, CGFloat) {
+            (abs(rect.midY - frame.midY), abs(rect.midX - frame.midX))
+        }
+        for gap: CGFloat in [12, 0] {
+            var spaces = [visible]
+            for pin in pins {
+                let occupied = pin.insetBy(dx: -gap, dy: -gap)
+                spaces = spaces.flatMap { room -> [CGRect] in
+                    let cut = room.intersection(occupied)
+                    if cut.isEmpty { return [room] }
+                    return [
+                        room.divided(atDistance: cut.maxX - room.minX, from: .minXEdge).remainder,
+                        room.divided(atDistance: room.maxX - cut.minX, from: .maxXEdge).remainder,
+                        room.divided(atDistance: cut.maxY - room.minY, from: .minYEdge).remainder,
+                        room.divided(atDistance: room.maxY - cut.minY, from: .maxYEdge).remainder
+                    ]
+                }
+            }
+            // Drop the gutter only if it restores full size or no usable space was found.
+            let allowScaling = best == nil
+            for room in spaces where room.width >= minimumPicture.width && room.height >= minimumPicture.height + titleHeight {
+                let scale = min(1, room.width / frame.width, (room.height - titleHeight) / (frame.height - titleHeight))
+                guard scale >= bestScale, allowScaling || scale == 1 else { continue }
+                let width = scale == 1 ? frame.width : max(minimumPicture.width, floor(frame.width * scale))
+                let height = scale == 1 ? frame.height : max(minimumPicture.height, floor((frame.height - titleHeight) * scale)) + titleHeight
+                let candidate = CGRect(x: max(room.minX, min(room.maxX - width, frame.midX - width / 2)),
+                                       y: max(room.minY, min(room.maxY - height, frame.midY - height / 2)),
+                                       width: width, height: height)
+                if let best, scale == bestScale, distance(best) <= distance(candidate) { continue }
+                best = candidate
+                bestScale = scale
+            }
+            if bestScale == 1 { break }
+        }
+        if let best { return best }
+
+        // Even the minimum window cannot fit beside the existing pins.
+        let corners = [visible.minX, visible.maxX - frame.width].flatMap { x in
+            [visible.minY, visible.maxY - frame.height].map { y in CGRect(origin: CGPoint(x: x, y: y), size: frame.size) }
+        }
+        func overlap(_ candidate: CGRect) -> CGFloat {
+            pins.reduce(0) { sum, pin in
+                let shared = candidate.intersection(pin)
+                return sum + shared.width * shared.height
+            }
+        }
+        return corners.min { overlap($0) < overlap($1) } ?? frame
+    }
+
+    private static func cascadeOrigin(for frame: CGRect, within visible: CGRect, alongside pins: [CGRect]) -> CGPoint {
         let step: CGFloat = 28
         var fallback = frame.origin
         var bestGap: CGFloat = 0
@@ -246,7 +311,8 @@ final class PinnedImagePanel: NSPanel {
             CGPoint(x: (anchor.x - old.minX) / old.width, y: (anchor.y - old.minY) / old.height)
         let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         let limit = contentRect(forFrameRect: visible)
-        let width = min(limit.width, max(120, size.width)), height = min(limit.height, max(62, size.height))
+        let width = min(limit.width, max(Self.minimumPicture.width, size.width))
+        let height = min(limit.height, max(Self.minimumPicture.height, size.height))
         var rect = frameRect(forContentRect: CGRect(x: focus.x - width * fraction.x, y: focus.y - height * fraction.y,
                                                    width: width, height: height))
         rect.origin.x = min(visible.maxX - rect.width, max(visible.minX, rect.minX))

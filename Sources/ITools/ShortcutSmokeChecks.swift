@@ -190,7 +190,7 @@ enum ShortcutSmokeChecks {
                                 model.capture.pins.count == total + 1, "Space missed the hovered image")
                     let pin = model.capture.pins.last!
                     let transitioned = pin.isPresenting || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                    for _ in 0..<2 {
+                    for _ in 0..<3 {
                         try require(controller.handle(event(49, " "), mouseLocation: point) == nil,
                                     "rapid Space missed the hovered image")
                     }
@@ -198,27 +198,28 @@ enum ShortcutSmokeChecks {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         defer { stack.forEach { $0.close() } }
                         do {
-                            try require(transitioned && stack.count == 3 && stack.allSatisfy { !$0.isPresenting && $0.isVisible },
+                            try require(transitioned && stack.count == 4 && stack.allSatisfy { !$0.isPresenting && $0.isVisible },
                                         "rapid pin transitions did not finish")
                             guard let visible = pin.screen?.visibleFrame else { throw UserFacingError("Smoke: pin has no screen") }
                             try require(stack.allSatisfy { visible.contains($0.frame) }, "pin escaped its screen")
-                            for (previous, next) in zip(stack, stack.dropFirst()) {
-                                try require(next.frame.origin != previous.frame.origin && next.frame.intersects(previous.frame),
-                                            "consecutive pins did not cascade")
-                                if visible.insetBy(dx: 6, dy: 6).contains(previous.frame.offsetBy(dx: 28, dy: -28)) {
-                                    try require(next.frame.minX > previous.frame.minX && next.frame.maxY < previous.frame.maxY,
-                                                "pin did not move down and right despite available space")
-                                }
+                            let first = stack[0].frame, second = stack[1].frame, third = stack[2].frame, fourth = stack[3].frame
+                            try require(first.intersection(second).isEmpty && first.intersection(third).isEmpty &&
+                                        second.intersection(third).isEmpty, "first three pins overlapped despite available space")
+                            try require(fourth.origin != third.origin && !fourth.intersection(third).isEmpty,
+                                        "fourth pin did not cascade over the third")
+                            if visible.insetBy(dx: 6, dy: 6).contains(third.offsetBy(dx: 28, dy: -28)) {
+                                try require(fourth.minX > third.minX && fourth.maxY < third.maxY,
+                                            "fourth pin did not move down and right despite available space")
                             }
-                            try require(pin.isVisible && pin.image.size.width > 600 && model.capture.document === before &&
+                            try require(stack.allSatisfy { $0.image.size.width > 600 } && model.capture.document === before &&
                                         used.count == count && !model.clipboard.entries[1].pinned, "pin used preview pixels or changed other content")
                             try require(controller.isShown && controller.panel.isVisible && controller.panel.isKeyWindow &&
                                         controller.state.selectedID == selected, "Space dismissed the clipboard or changed selection")
                             try require(controller.handle(event(125)) == nil && controller.state.selectedID == marker.id,
                                         "clipboard navigation stopped after Space")
-                            try require(controller.handle(event(53)) == nil && !controller.isShown && pin.isVisible,
+                            try require(controller.handle(event(53)) == nil && !controller.isShown && stack.allSatisfy { $0.isVisible },
                                         "Escape should dismiss only the clipboard after Space")
-                            print("PASS: \(layout) three rapid Space presses cascade pins and keep the clipboard ready for arrows and Escape")
+                            print("PASS: \(layout) four rapid Space presses separate the first three pins, cascade the fourth and preserve arrows and Escape")
                             if layout == .vertical {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { checkImagePin(.horizontal) }
                             } else { finish() }
@@ -230,7 +231,7 @@ enum ShortcutSmokeChecks {
         func check(_ index: Int) {
             guard index < 3 else {
                 print("PASS: vertical/horizontal/snippets open in record mode; immediate digit copies correct record; Command-F focuses actual search editor; search numbers and IME protected; Down/Esc restore digit selection; glass backdrop and pale native scroller")
-                let image = NSImage(size: NSSize(width: 720, height: 240))
+                let image = NSImage(size: NSSize(width: 720, height: 120))
                 image.lockFocus(); NSColor.systemBlue.setFill(); CGRect(origin: .zero, size: image.size).fill(); image.unlockFocus()
                 guard let data = image.png else { finish(UserFacingError("Smoke: image fixture unavailable")); return }
                 model.clipboard.entries[1] = ClipEntry(kind: .image, text: "图片", source: "iTools",
