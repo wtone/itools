@@ -1,9 +1,20 @@
 import AppKit
+import SwiftUI
 import IToolsCore
 
 enum CaptureRegionSmokeChecks {
     /// Production views and windows with synthetic geometry. Never show a window or capture the desktop.
     static func run(destination: URL) throws {
+        func luminance(_ color: Color) -> Double {
+            let rgb = NSColor(color).usingColorSpace(.sRGB)!
+            func linear(_ c: CGFloat) -> Double {
+                c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+        }
+        let ratio = (luminance(CaptureStyle.green) + 0.05) / (luminance(CaptureStyle.ink) + 0.05)
+        guard ratio >= 4.5 else { throw UserFacingError("Smoke: capture action contrast below 4.5") }
+        print(String(format: "PASS: capture and recording action contrast %.2f:1", ratio))
         let displays = [
             CaptureDisplayGeometry(id: 11, frame: CGRect(x: 0, y: 0, width: 800, height: 600), scale: 2),
             CaptureDisplayGeometry(id: 22, frame: CGRect(x: -900, y: 80, width: 900, height: 700), scale: 1),

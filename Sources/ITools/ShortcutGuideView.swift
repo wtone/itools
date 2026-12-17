@@ -24,10 +24,7 @@ struct ShortcutGuideView: View {
     @FocusState private var searchFocused: Bool
     let close: () -> Void
     let run: (String) -> Void
-    private var sections: [ShortcutSection] {
-        ShortcutDirectory.sections(actions: manager.preferences.actions, category: state.isSearching ? nil : state.category,
-                                   query: state.query, assignedOnly: state.assignedOnly, bindings: manager.preferences.bindings)
-    }
+    private var sections: [ShortcutSection] { state.sections(manager) }
     private var visibleCount: Int { sections.reduce(0) { $0 + $1.actions.count } }
     private func matchesHelp(_ text: String) -> Bool {
         state.query.split(whereSeparator: { $0.isWhitespace }).allSatisfy { text.localizedCaseInsensitiveContains(String($0)) }
@@ -201,7 +198,8 @@ struct ShortcutGuideView: View {
     private var emptyState: some View {
         VStack(spacing: 13) {
             Image(systemName: "magnifyingglass").font(.system(size: 27)).foregroundColor(.secondary)
-            Text(state.assignedOnly ? "没有符合条件的已设置项" : "没有找到匹配的功能").font(.system(size: 16, weight: .medium))
+            Text(state.query == ShortcutWorkspaceState.conflictQuery ? "当前没有按键冲突" :
+                 state.assignedOnly ? "没有符合条件的已设置项" : "没有找到匹配的功能").font(.system(size: 16, weight: .medium))
             Text("试试功能名称、分类或按键，也可以清除筛选条件。").font(.system(size: 12)).foregroundColor(.secondary)
             Button("清除筛选") { state.query = ""; state.assignedOnly = false }
         }.frame(maxWidth: .infinity).padding(36)
@@ -326,6 +324,12 @@ final class ShortcutGuideController: NSObject, NSWindowDelegate {
     private var monitor: Any?
     private var target: NSRunningApplication?
     init(model: AppModel) { self.model = model; editor = ShortcutEditor(manager: model.shortcuts); super.init(); panel.delegate = self }
+    func showConflicts() {
+        editor.cancel()
+        state.assignedOnly = false
+        state.query = ShortcutWorkspaceState.conflictQuery
+        show()
+    }
     func show(toggle: Bool = false, category: ShortcutCategory? = nil) {
         if toggle && panel.isVisible { close(); return }
         if let category = category { editor.cancel(); state.category = category; state.query = "" }

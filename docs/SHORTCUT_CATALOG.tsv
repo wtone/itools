@@ -16,6 +16,7 @@
 截图与标注	复制当前图片	未设置	capture.copy
 截图与标注	导出当前图片	未设置	capture.export
 截图与标注	当前图片贴图置顶	未设置	capture.pin
+截图与标注	仅贴图	未设置	capture.temporaryPin
 截图与标注	隐藏 / 恢复全部贴图	未设置	capture.togglePins
 截图与标注	识别当前图片文字 / 二维码	未设置	capture.ocr
 截图与标注	纵向拼接多张图片	未设置	capture.stitch

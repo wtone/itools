@@ -204,7 +204,34 @@ async function showDownloads() {
   }
 }
 
+function setupPinDemo() {
+  const demo = document.querySelector('.pin-demo');
+  const next = demo.querySelector('.demo-control button');
+  const edge = demo.querySelector('.demo-edge');
+  const message = demo.querySelector('[role=status]');
+  const steps = {
+    start: ['pinned', '行程单已置顶', '收纳到右侧'],
+    pinned: ['stored', '悬停 1 可预览', '展开贴图'],
+    stored: ['restored', '贴图已展开', '粘贴示例备注'],
+    restored: ['end', '已粘贴「出站口见」', '再试一次'],
+    end: ['start', '备注已复制', '试试仅贴图']
+  };
+  function advance() {
+    const [state, status, label] = steps[demo.dataset.state];
+    demo.dataset.state = state;
+    edge.hidden = state !== 'stored';
+    message.textContent = status;
+    next.textContent = label;
+  }
+  next.addEventListener('click', advance);
+  edge.addEventListener('click', () => {
+    advance();
+    next.focus({preventScroll: true});
+  });
+}
+
 if (typeof document !== 'undefined') {
+  setupPinDemo();
   setupPreview();
   showDownloads();
 }

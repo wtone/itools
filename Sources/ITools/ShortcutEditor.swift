@@ -2,11 +2,19 @@ import SwiftUI
 import IToolsCore
 
 final class ShortcutWorkspaceState: ObservableObject {
+    static let conflictQuery = "按键冲突"
     @Published var category: ShortcutCategory = .general
     @Published var query = ""
     @Published var assignedOnly = false
     @Published var searchRequest = 0
     var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    func sections(_ manager: ShortcutManager) -> [ShortcutSection] {
+        let actions = manager.preferences.actions
+        let conflictsOnly = query == Self.conflictQuery
+        return ShortcutDirectory.sections(actions: conflictsOnly ? actions.filter { manager.failures[$0.id] != nil } : actions,
+                                          category: isSearching ? nil : category, query: conflictsOnly ? "" : query,
+                                          assignedOnly: assignedOnly, bindings: manager.preferences.bindings)
+    }
 }
 
 final class ShortcutEditor: ObservableObject {

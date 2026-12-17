@@ -27,12 +27,21 @@ struct CaptureTextResult: View {
     private let pasteboard: NSPasteboard
     private let close: () -> Void
     private let closeAfterCopy: Bool
+    private let boxes: [CGRect]
+    private let source: CGImage?
+    private let highlight: (CGRect?) -> Void
+    @State private var preview: CGImage?
     @State private var translating: Bool
     @State private var toEnglish: Bool
     @State private var confirmingGoogle = false
     @State private var feedback = ""
 
-    init(text: String, translate: Bool, pasteboard: NSPasteboard, closeAfterCopy: Bool = false, close: @escaping () -> Void) {
+    init(text: String, translate: Bool, pasteboard: NSPasteboard, closeAfterCopy: Bool = false,
+         boxes: [CGRect] = [], source: CGImage? = nil, highlight: @escaping (CGRect?) -> Void = { _ in },
+         close: @escaping () -> Void) {
+        self.boxes = boxes
+        self.source = source
+        self.highlight = highlight
         _text = State(initialValue: text)
         self.pasteboard = pasteboard
         self.close = close
@@ -88,8 +97,22 @@ struct CaptureTextResult: View {
                     Button("复制原文") { copy(text, label: "原文") }.disabled(isEmpty)
                 }
             }
-            TextEditor(text: $text)
-                .font(.system(size: 13))
+            if !boxes.isEmpty {
+                if let preview {
+                    ScrollView(.horizontal) {
+                        Image(decorative: preview, scale: 1).resizable().scaledToFit().frame(height: 32)
+                            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.orange, lineWidth: 1.5))
+                    }.frame(height: 36)
+                } else {
+                    Text("点按文字行核对原图 · 下划线提示易混字符").font(.caption).foregroundColor(.secondary)
+                        .frame(height: source == nil ? nil : 36)
+                }
+            }
+            CaptureReviewEditor(text: $text, boxes: boxes) { box in
+                highlight(box)
+                if let source { preview = box.flatMap { Self.previewLine($0, in: source) } }
+            }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel("提取文字")
                 .padding(5)
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(CaptureStyle.line).allowsHitTesting(false))
@@ -124,6 +147,13 @@ struct CaptureTextResult: View {
         .padding(16).frame(minWidth: Self.minimumWidth, maxWidth: .infinity, minHeight: 280, maxHeight: .infinity)
         .capturePanel()
         .ignoresSafeArea()
+    }
+
+    static func previewLine(_ box: CGRect, in image: CGImage) -> CGImage? {
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        let rect = CGRect(x: box.minX * width, y: (1 - box.maxY) * height,
+                          width: box.width * width, height: box.height * height)
+        return image.cropping(to: rect.insetBy(dx: -3, dy: -3).integral.intersection(CGRect(x: 0, y: 0, width: width, height: height)))
     }
 
     fileprivate static func readableText(_ value: String) -> some View {

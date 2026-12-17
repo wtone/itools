@@ -22,7 +22,11 @@ final class ShortcutManager: ObservableObject {
     var isEditing = false
     private var observer: AnyCancellable?
     init() { observer = preferences.objectWillChange.sink { [weak self] in self?.objectWillChange.send() } }
-    func display(_ id: String) -> String { preferences.bindings[id]?.display ?? "未设置" }
+    func display(_ id: String) -> String { badge(id) ?? "未设置" }
+    func badge(_ id: String) -> String? { failures[id] == nil ? hint(id) : "按键冲突" }
+    func menuTitle(_ title: String, _ id: String) -> String {
+        title + (badge(id).map { "    " + $0 } ?? "")
+    }
     func hint(_ id: String) -> String? {
         failures[id] == nil ? preferences.bindings[id]?.display : nil
     }
@@ -38,17 +42,20 @@ final class ShortcutManager: ObservableObject {
         }
     }
     func rebuild() {
-        HotKeyCenter.shared.stop(); failures = [:]
+        HotKeyCenter.shared.stop()
         guard started, !suspended else { return }
+        var conflicts: [String: String] = [:]
         for action in preferences.actions {
             if let chord = preferences.bindings[action.id] {
                 let result = register(chord, for: action.id)
-                if result != noErr { failures[action.id] = "无法注册，可能被系统或其他应用占用（\(result)）" }
+                if result != noErr { conflicts[action.id] = "按键冲突，可能被系统或其他应用占用（\(result)）" }
             }
         }
+        failures = conflicts
     }
     func set(_ chord: KeyChord?, for id: String) -> String? {
         if let chord = chord {
+            if id == "capture.temporaryPin", chord == KeyChord(17, 1) { return "⌘T 已用于保存、复制并贴图，请换一组按键。" }
             if let error = preferences.error(for: chord, action: id) { return error }
             if started && !suspended {
                 let result = register(chord, for: id)
@@ -75,6 +82,7 @@ enum AppCommands {
             .init("capture.delay", "延迟 5 秒截图", "截图与标注"), .init("capture.open", "打开图片", "截图与标注"),
             .init("capture.copy", "复制当前图片", "截图与标注"), .init("capture.export", "导出当前图片", "截图与标注"),
             .init("capture.pin", "当前图片贴图置顶", "截图与标注"),
+            .init("capture.temporaryPin", "仅贴图", "截图与标注", "区域、长截图或当前图片临时置顶，不保存、不改剪贴板"),
             .init("capture.togglePins", "隐藏 / 恢复全部贴图", "截图与标注", "保留当前贴图的位置、缩放和边缘收纳状态"),
             .init("capture.ocr", "识别当前图片文字 / 二维码", "截图与标注"),
             .init("capture.stitch", "纵向拼接多张图片", "截图与标注"), .init("capture.undo", "撤销上次标注", "截图与标注"),
@@ -129,6 +137,7 @@ extension AppModel {
             guard captureEnabled else { navigate(.settings); NoticeCenter.shared.success("请先启用截图与录制模块"); return }
             if id.hasPrefix("mark."), let tool = MarkTool(rawValue: String(id.dropFirst(5))) { navigate(.capture); capture.document.tool = tool; return }
             if id == "capture.pin" { capture.pin(); return }
+            if id == "capture.temporaryPin" { capture.pin(temporary: true); return }
             if !["capture.full","capture.delay","record.pause","record.stop","record.region","record.full"].contains(id) { navigate(.capture, recording: id.hasPrefix("record.")) }
             switch id {
             case "capture.full": capture.capture(fullScreen: true)

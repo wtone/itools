@@ -145,9 +145,8 @@ final class RegionCaptureController {
         }
     }
 
-    func pinSelection() {
-        guard allowScrolling, let view = activeView, view.selection != nil else { return }
-        view.onComplete?(.pin)
+    func pinSelection(as disposition: CaptureDisposition = .pin) {
+        activeView?.pinSelection(as: disposition)
     }
     func cancel() { finish(nil) }
     static func windowsToRestore(_ windows: [NSWindow], cancelled: Bool) -> [NSWindow] {
@@ -514,6 +513,10 @@ final class RegionCaptureWorkspace: NSView {
     }
     private func windowRect(at point: CGPoint) -> CGRect? {
         windowCandidates.first { $0.contains(point) }
+    }
+    func pinSelection(as disposition: CaptureDisposition) {
+        guard allowScrolling, selection != nil, document.editingTextID == nil, dragStart == nil else { return }
+        onComplete?(disposition)
     }
     @discardableResult func handleCaptureShortcut(_ event: NSEvent) -> Bool {
         let canvasFocused = window?.firstResponder === canvas || window?.firstResponder === canvas.imageText || window?.firstResponder === self

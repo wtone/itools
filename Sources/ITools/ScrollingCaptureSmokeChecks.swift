@@ -195,7 +195,7 @@ enum ScrollingCaptureSmokeChecks {
                 }
                 editor.canvas.onSpacePin?()
             } else {
-                controller.finish(as: .temporaryPin)
+                controller.pinSelection(as: .temporaryPin)
             }
             try wait { output != nil }
             guard let result = output, result.frames == 2, result.document.image?.size.height == 305,

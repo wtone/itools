@@ -5,9 +5,9 @@ enum CaptureStyle {
     static let toolbarSize = CGSize(width: 660, height: 94)
     static let ink = Color(white: 0.16)
     static let muted = Color(white: 0.40)
-    static let tool = Color(red: 0.37, green: 0.42, blue: 0.49)
+    static let tool = Color(red: 0.31, green: 0.37, blue: 0.44)
     static let green = Color(red: 0.03, green: 0.67, blue: 0.41)
-    static let active = Color(red: 0.01, green: 0.56, blue: 0.35)
+    static let active = Color(red: 0.01, green: 0.39, blue: 0.25)
     static let selection = NSColor(srgbRed: 0.05, green: 0.81, blue: 0.53, alpha: 1)
     static let line = Color.black.opacity(0.09)
 }
@@ -37,21 +37,26 @@ struct CaptureButtonStyle: ButtonStyle {
         let selected: Bool
         let prominent: Bool
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.colorSchemeContrast) private var contrast
         @State private var hovering = false
 
         var body: some View {
-            let tint = selected ? CaptureStyle.active : CaptureStyle.tool
+            let strong = contrast == .increased
+            let tint = strong ? Color.black : prominent ? CaptureStyle.ink : selected ? CaptureStyle.active : CaptureStyle.tool
             let fill = prominent ? CaptureStyle.green : selected ? CaptureStyle.green.opacity(0.12) : Color.clear
+            let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
             configuration.label
                 .font(.system(size: 12, weight: prominent || selected ? .semibold : .medium))
-                .foregroundColor(prominent ? .white : tint)
+                .foregroundColor(tint)
                 .padding(.horizontal, prominent ? 12 : 6)
                 .frame(minWidth: 30, minHeight: 30)
-                .background(fill)
-                .overlay(Color.black.opacity(configuration.isPressed ? 0.09 : hovering && enabled ? 0.055 : 0))
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(fill.overlay((prominent ? Color.white : Color.black)
+                    .opacity(configuration.isPressed ? 0.09 : hovering && enabled ? 0.045 : 0)))
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(selected || (strong && prominent) ? tint : .clear,
+                                            lineWidth: strong ? 2 : 1).allowsHitTesting(false))
                 .contentShape(Rectangle())
-                .opacity(enabled ? 1 : 0.28)
+                .opacity(enabled ? 1 : strong ? 0.55 : 0.36)
                 .onHover { hovering = $0 }
         }
     }
@@ -62,9 +67,12 @@ struct CapturePinLabel: View {
     var shortcut = "空格"
 
     var body: some View {
-        HStack(spacing: 4) {
-            Label(title, systemImage: "pin")
-            ShortcutBadge(keys: shortcut)
+        VStack(spacing: 1) {
+            HStack(spacing: 4) {
+                Label(title, systemImage: "pin")
+                ShortcutBadge(keys: shortcut)
+            }
+            Text("保存并复制").font(.system(size: 10)).foregroundColor(CaptureStyle.muted)
         }.fixedSize()
     }
 }
@@ -74,7 +82,12 @@ struct TemporaryPinButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) { Text("仅贴图").fixedSize() }
+        Button(action: action) {
+            VStack(spacing: 1) {
+                Text("仅贴图")
+                Text("保留剪贴板").font(.system(size: 10)).foregroundColor(CaptureStyle.muted)
+            }.fixedSize()
+        }
             .help(startsScrolling ? "开始长截图，完成时仅贴图，不保存、不替换剪贴板" : "临时置顶，不保存、不替换剪贴板")
     }
 }

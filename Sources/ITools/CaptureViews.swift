@@ -10,6 +10,7 @@ struct CapturePage: View {
     @ObservedObject var shortcuts: ShortcutManager
     @Binding var recording: Bool
     @State private var previewURL: URL?
+    @State private var editorText = CaptureTextOverlay()
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             HStack {
@@ -54,7 +55,7 @@ struct CapturePage: View {
                     HStack(spacing: 5) { ShortcutBadge(keys: "空格 / ⌘T"); Text("框选后贴图") }
                         .help("贴图上滚轮缩放，按住 ⌘ 滚动调节透明度，双击恢复")
                 }.font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary)
-                if capture.document.image != nil { EditorView(capture: capture, document: capture.document).padding(16).instrumentSurface() }
+                if capture.document.image != nil { EditorView(capture: capture, document: capture.document, imageText: editorText).padding(16).instrumentSurface() }
                 else { EmptyState(icon: "viewfinder", title: "从一张截图开始", detail: "框选后可直接标注，按 Esc 取消。长截图时点「标注」可编辑长图。") }
                 if capture.recognitionOutdated {
                     HStack {
@@ -64,9 +65,10 @@ struct CapturePage: View {
                     }.padding(14).instrumentSurface()
                 } else if !capture.recognizedText.isEmpty {
                     let revision = capture.editorRevision
-                    SectionBlock(title: "识别结果", detail: "文字与二维码内容") {
-                        TextEditor(text: Binding(get: { capture.recognizedText }, set: { capture.editRecognizedText($0, revision: revision) }))
-                            .id(revision).font(.system(size: 13)).frame(height: 120).border(Color.secondary.opacity(0.2))
+                    SectionBlock(title: "识别结果", detail: "点按文字行核对原图 · 下划线提示易混字符") {
+                        CaptureReviewEditor(text: Binding(get: { capture.recognizedText }, set: { capture.editRecognizedText($0, revision: revision) }),
+                                            boxes: capture.recognitionBoxes, highlight: editorText.review)
+                            .id(revision).frame(height: 120).border(Color.secondary.opacity(0.2))
                         HStack {
                             Button("复制文字") {
                                 guard revision == capture.editorRevision, !capture.recognizedText.isEmpty else { return }
@@ -158,10 +160,15 @@ enum CaptureRecognitionPanel {
             panel.place(size: size)
             return
         }
-        panel.setFrame(resultFrame(beside: pin.frame, size: size, visible: visible), display: true)
+        let others = NSApp.windows.compactMap { window -> CGRect? in
+            guard let other = window as? PinnedImagePanel, other !== pin, other.isVisible,
+                  !other.isMiniaturized, other.occupiedFrame.intersects(visible) else { return nil }
+            return other.occupiedFrame
+        }
+        panel.setFrame(resultFrame(beside: pin.occupiedFrame, size: size, visible: visible, avoiding: others), display: true)
     }
 
-    static func resultFrame(beside pin: CGRect, size: CGSize, visible: CGRect) -> CGRect {
+    static func resultFrame(beside pin: CGRect, size: CGSize, visible: CGRect, avoiding others: [CGRect] = []) -> CGRect {
         let gap: CGFloat = 12
         let width = min(size.width, visible.width), height = min(size.height, visible.height)
         func sideWidth(_ room: CGFloat) -> CGFloat {
@@ -178,16 +185,43 @@ enum CaptureRecognitionPanel {
             frame(pin.minX, pin.minY - gap - height, width),
             frame(pin.minX, pin.maxY + gap, width)
         ]
-        func overlap(_ rect: CGRect) -> CGFloat {
-            let intersection = pin.intersection(rect)
+        func overlap(_ rect: CGRect, _ obstacle: CGRect) -> CGFloat {
+            let intersection = obstacle.intersection(rect)
             return intersection.width * intersection.height
         }
-        return candidates.min { overlap($0) < overlap($1) }!
+        // Try the right side first. Slide along each side to use gaps between neighbouring pins.
+        var best = candidates[0]
+        var score = (CGFloat.infinity, CGFloat.infinity)
+        for (index, base) in candidates.enumerated() {
+            var positions = [base]
+            if !others.isEmpty {
+                let horizontal = index >= 2
+                let edges = horizontal ? [visible.minX, visible.maxX - base.width] : [visible.minY, visible.maxY - height]
+                let stops = others.flatMap { other in
+                    horizontal ? [other.minX - base.width - gap, other.maxX + gap] : [other.minY - height - gap, other.maxY + gap]
+                }
+                let farX = index == 0 ? visible.maxX - base.width : visible.minX
+                let farY = index == 2 ? visible.minY : visible.maxY - height
+                for stop in [horizontal ? base.minX : base.minY] + edges + stops {
+                    positions.append(horizontal ? frame(stop, base.minY, base.width) : frame(base.minX, stop, base.width))
+                    positions.append(horizontal ? frame(stop, farY, base.width) : frame(farX, stop, base.width))
+                }
+            }
+            for rect in positions {
+                let value = (overlap(rect, pin), others.reduce(CGFloat.zero) { $0 + overlap(rect, $1) })
+                if value == (0, 0) { return rect }
+                if value < score { best = rect; score = value }
+            }
+        }
+        return best
     }
 
-    static func makePanel(text: String, translate: Bool = false) -> FloatingToolPanel {
+    static func makePanel(text: String, translate: Bool = false, boxes: [CGRect] = [], source: CGImage? = nil) -> FloatingToolPanel {
         let panel = FloatingToolPanel(title: "屏幕识别结果")
-        let close = { [weak panel] in panel?.close() }
+        let close = { [weak panel] in
+            panel?.close()
+            panel?.contentView = nil
+        }
         if text.isEmpty {
             panel.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 12) {
                 Label("屏幕识别结果", systemImage: "text.viewfinder").font(.headline)
@@ -198,7 +232,7 @@ enum CaptureRecognitionPanel {
             panel.place(size: NSSize(width: 460, height: 130))
         } else {
             setResult(CaptureTextResult(text: text, translate: translate, pasteboard: .general,
-                                        closeAfterCopy: true) { close() }, in: panel)
+                                        closeAfterCopy: true, boxes: boxes, source: source) { close() }, in: panel)
         }
         return panel
     }
@@ -209,7 +243,7 @@ struct EditorView: View {
     @ObservedObject var capture: CaptureService
     @ObservedObject var document: AnnotationDocument
     @State private var zoom = 1.0
-    @State private var imageText = CaptureTextOverlay()
+    @State var imageText = CaptureTextOverlay()
     @ViewBuilder private var historyControls: some View {
         if document.editingTextID == nil {
             Button("撤销") { document.undo() }.disabled(!document.canUndo).keyboardShortcut("z", modifiers: .command)
@@ -228,8 +262,11 @@ struct EditorView: View {
                                 if tool == .text { Text("T").font(.system(size: 17, weight: .semibold, design: .serif)) }
                                 else { Image(systemName: tool.icon) }
                             }.frame(width: 25, height: 23)
-                                .foregroundColor(document.interactionTool == tool ? CaptureStyle.green :
-                                                    colorScheme == .dark ? .primary : CaptureStyle.tool)
+                                .foregroundColor(document.interactionTool == tool ?
+                                    (colorScheme == .dark ? CaptureStyle.green : CaptureStyle.active) :
+                                    colorScheme == .dark ? .primary : CaptureStyle.tool)
+                                .overlay(RoundedRectangle(cornerRadius: 5)
+                                    .strokeBorder(document.interactionTool == tool ? Color.primary : .clear, lineWidth: 1))
                         }.help(tool.rawValue).accessibilityLabel(tool.rawValue)
                             .modifier(HoverNavigation(delay: 125) { document.hoverTool(tool) })
                             .accessibilityAddTraits(document.interactionTool == tool ? .isSelected : [])

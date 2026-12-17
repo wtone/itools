@@ -12,13 +12,14 @@ final class PinnedImagePanel: NSPanel {
     private var presentation: (frame: CGRect, opacity: CGFloat)?
     private var saveCopy: ((AnnotationDocument, Bool) -> Void)?
     private var entrance: (timer: Timer, frame: CGRect, imageRect: CGRect)?
+    private var automaticFrame: CGRect?
     private var edgePresentation: (frame: CGRect, imageRect: CGRect, opacity: CGFloat)?
     private static let pinStyle: NSWindow.StyleMask = [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel]
     let edge = PinEdgeShelf()
     var isShelved: Bool { edgePresentation != nil }
     var isPresenting: Bool { entrance != nil }
     private var editor: ScrollingAnnotationWorkspace? { contentView as? ScrollingAnnotationWorkspace }
-    override var canBecomeKey: Bool { editor != nil || picture.imageText.hasSelection }
+    override var canBecomeKey: Bool { isShelved || editor != nil || picture.imageText.hasSelection }
 
     init(image: NSImage, source: AnnotationDocument, pasteboard: NSPasteboard, sourceFrame: CGRect? = nil, temporary: Bool = false) {
         self.image = image
@@ -52,11 +53,13 @@ final class PinnedImagePanel: NSPanel {
 
     // A pin may still be flying in or temporarily expanded for editing.
     private var restingFrame: CGRect { entrance?.frame ?? presentation?.frame ?? frame }
+    var occupiedFrame: CGRect { entrance?.frame ?? frame }
     private static let minimumPicture = CGSize(width: 120, height: 62)
 
     func place(among pins: [PinnedImagePanel]) {
         guard !pins.isEmpty, let display = screen else { return }
-        let others = pins.filter { $0.isVisible && !$0.isShelved }.map(\.restingFrame)
+        // Hidden pins still own their slots. A collapsed tab no longer occupies its old picture area.
+        let others = pins.filter { $0 !== self && !$0.isShelved }.map(\.restingFrame)
         let visible = display.visibleFrame.insetBy(dx: 6, dy: 6)
         let target = Self.placement(for: frame, within: visible, alongside: others,
                                     titleHeight: frame.height - contentRect(forFrameRect: frame).height)
@@ -67,6 +70,18 @@ final class PinnedImagePanel: NSPanel {
             zoom(to: initialScale, around: nil)
         }
         setFrameOrigin(target.origin)
+    }
+
+    func preservePosition() { automaticFrame = nil }
+
+    func resolveCover(by other: PinnedImagePanel, among pins: [PinnedImagePanel]) {
+        guard !isShelved, !other.isShelved,
+              restingFrame.contains(other.restingFrame) || other.restingFrame.contains(restingFrame) else { return }
+        // A user may have moved a newer pin while the others were hidden.
+        guard let movable = [self, other].first(where: { $0.editor == nil && $0.automaticFrame == $0.restingFrame }) else { return }
+        movable.finishEntrance()
+        movable.place(among: pins)
+        movable.automaticFrame = movable.frame
     }
 
     static func placement(for frame: CGRect, within visible: CGRect, alongside others: [CGRect], titleHeight: CGFloat) -> CGRect {
@@ -146,6 +161,7 @@ final class PinnedImagePanel: NSPanel {
     }
 
     func present(from source: CGRect?) {
+        automaticFrame = frame
         animationBehavior = .none
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { orderFrontRegardless(); return }
         let target = frame
@@ -272,7 +288,10 @@ final class PinnedImagePanel: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         if isPresenting && [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown].contains(event.type) { finishEntrance() }
-        if isShelved { super.sendEvent(event); return }
+        if isShelved {
+            if !edge.handleKey(event) { super.sendEvent(event) }
+            return
+        }
         if let editor = editor {
             if event.type == .keyDown, editor.canvas.document.editingTextID == nil {
                 if saveCopy != nil, event.isCapturePinShortcut {
@@ -344,6 +363,7 @@ final class PinnedImagePanel: NSPanel {
     var canShelve: Bool { !isShelved && isVisible && !isPresenting && contentView === picture && !inLiveResize }
 
     func shelve(as tab: NSButton, at target: CGRect) {
+        preservePosition()
         edgePresentation = (frame, picture.imageRect, alphaValue)
         picture.imageText.dismiss()
         contentView = nil

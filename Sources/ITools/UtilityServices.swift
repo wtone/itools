@@ -15,13 +15,23 @@ final class WindowService {
     func preview(_ layout: WindowLayout?) { landing.request(layout) }
     func cancelPreview() { landing.cancel() }
 
-    private static func check(_ result: AXError, fallback: String) throws {
+    static func check(_ result: AXError, fallback: String) throws {
         guard result != .success else { return }
         if result == .apiDisabled { throw WindowPermissionPending() }
+        if result == .invalidUIElement { throw ClosedWindow() }
         if result == .cannotComplete { throw UserFacingError("目标应用暂时没有响应窗口控制。请关闭它的对话框、点选目标窗口后再试。") }
         throw UserFacingError(fallback + "（系统代码 \(result.rawValue)）")
     }
     private struct WindowPermissionPending: Error {}
+    private struct ClosedWindow: LocalizedError {
+        var errorDescription: String? { "目标窗口已关闭，请重新选择窗口。" }
+    }
+    enum Placement { case matched, limited, unconfirmed }
+    static func placement(_ actual: CGRect?, expected: CGRect) -> Placement {
+        guard let actual else { return .unconfirmed }
+        return abs(actual.minX - expected.minX) <= 2 && abs(actual.minY - expected.minY) <= 2
+            && abs(actual.width - expected.width) <= 2 && abs(actual.height - expected.height) <= 2 ? .matched : .limited
+    }
     static func current(pid: pid_t, timeout: Float = 1) throws -> AXUIElement {
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, timeout)
@@ -49,15 +59,20 @@ final class WindowService {
         guard AXValueGetValue(unsafeBitCast(p, to: AXValue.self), .cgPoint, &point), AXValueGetValue(unsafeBitCast(s, to: AXValue.self), .cgSize, &size) else { throw UserFacingError("窗口不支持标准尺寸属性。") }
         return CGRect(origin: point, size: size)
     }
-    private func set(_ window: AXUIElement, frame: CGRect) throws {
+    private static func set(_ window: AXUIElement, frame: CGRect) throws {
         var point = frame.origin; var size = frame.size
-        guard let position = AXValueCreate(.cgPoint, &point), let dimensions = AXValueCreate(.cgSize, &size) else { return }
+        guard let position = AXValueCreate(.cgPoint, &point), let dimensions = AXValueCreate(.cgSize, &size) else {
+            throw UserFacingError("无法设置窗口尺寸。")
+        }
         // Size first permits moving a previously maximized window to a smaller display.
         let s = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
+        if s == .invalidUIElement || s == .apiDisabled || s == .cannotComplete {
+            try check(s, fallback: "无法设置窗口尺寸")
+        }
         let p = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position)
+        try check(p, fallback: "该窗口不支持调整位置")
         let finalSize = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
-        try Self.check(p, fallback: "该窗口不支持调整位置")
-        try Self.check(finalSize == .success ? finalSize : s, fallback: "该窗口不支持调整尺寸，可能有固定大小限制")
+        try Self.check(finalSize, fallback: "该窗口不支持调整尺寸，可能有固定大小限制")
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
     }
     func apply(_ layout: WindowLayout) {
@@ -73,22 +88,56 @@ final class WindowService {
             let old = try Self.frame(window)
             guard let display = WindowLayoutDisplay(containing: old) else { return }
             let proposed = display.frame(for: layout)
-            try set(window, frame: proposed)
-            history.append((window, old)); history = Array(history.suffix(20))
+            // Even a failed resize can leave the position changed, or vice versa.
+            let write = Result { try Self.set(window, frame: proposed) }
             let actual = try? Self.frame(window)
-            let limited = actual.map { abs($0.width - proposed.width) > 2 || abs($0.height - proposed.height) > 2 } ?? false
-            let message = limited ? "应用限制了窗口大小" : "窗口已调整为" + layout.title
+            if actual != old {
+                history.append((window, old))
+                history = Array(history.suffix(20))
+            }
+            try write.get()
+            let message: String
+            switch Self.placement(actual, expected: proposed) {
+            case .matched: message = "窗口已调整为" + layout.title
+            case .limited: message = "应用限制了窗口位置或大小"
+            case .unconfirmed: message = "窗口位置和大小待确认"
+            }
             NoticeCenter.shared.success(message)
-            undo.show(message, in: display.visible) { [weak self] in self?.restore() }
+            if actual != old { undo.show(message, in: display.visible) { [weak self] in self?.restore() } }
+            else { undo.dismiss() }
         } catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局", next: .layout) }
         catch { NoticeCenter.shared.report(error) }
     }
+    static func restoreLast(_ history: inout [(AXUIElement, CGRect)],
+                            apply: (AXUIElement, CGRect) throws -> Placement) throws -> Placement? {
+        while let (target, original) = history.last {
+            do {
+                let result = try apply(target, original)
+                if result == .matched { history.removeLast() }
+                return result
+            } catch is ClosedWindow {
+                history.removeLast()
+            }
+        }
+        return nil
+    }
     func restore() {
         cancelPreview()
-        guard let last = history.last else { NoticeCenter.shared.success("还没有可还原的窗口布局"); return }
+        guard !history.isEmpty else { NoticeCenter.shared.success("还没有可还原的窗口布局"); return }
         guard Permissions.requireAccessibility() else { return }
-        do { try set(last.0, frame: last.1); history.removeLast(); undo.dismiss(); NoticeCenter.shared.success("已还原窗口") }
-        catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局", next: .layout) }
+        do {
+            let result = try Self.restoreLast(&history) { target, original in
+                if Self.placement(try Self.frame(target), expected: original) == .matched { return .matched }
+                try Self.set(target, frame: original)
+                return Self.placement(try? Self.frame(target), expected: original)
+            }
+            switch result {
+            case .matched: undo.dismiss(); NoticeCenter.shared.success("已还原窗口")
+            case .limited: throw UserFacingError("应用限制了窗口位置或大小，尚未完全还原，可重试。")
+            case .unconfirmed: throw UserFacingError("窗口还原结果待确认，可重试。")
+            case nil: undo.dismiss(); NoticeCenter.shared.success("原窗口已关闭，没有其他可还原的窗口")
+            }
+        } catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局", next: .layout) }
         catch { NoticeCenter.shared.report(error) }
     }
 }

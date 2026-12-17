@@ -3,6 +3,7 @@ import AppKit
 final class ScrollFixtureDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow!
     private let scroll = NSScrollView()
+    private var secondary: NSWindow?
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let screen = NSScreen.screens.first else { NSApp.terminate(nil); return }
         let visible = screen.visibleFrame
@@ -43,7 +44,24 @@ final class ScrollFixtureDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(scrollOnce(_:)), name: .init("app.itools.scrollfixturedebug.scroll"),
             object: String(ProcessInfo.processInfo.processIdentifier), suspensionBehavior: .deliverImmediately)
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(toggleSecondary(_:)), name: .init("app.itools.scrollfixturedebug.layout"),
+            object: String(ProcessInfo.processInfo.processIdentifier), suspensionBehavior: .deliverImmediately)
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    }
+    @objc private func toggleSecondary(_ notification: Notification) {
+        if let secondary {
+            secondary.close()
+            self.secondary = nil
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            let other = NSWindow(contentRect: NSRect(x: 120, y: 110, width: 380, height: 280),
+                                 styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            other.isReleasedWhenClosed = false
+            other.title = "iTools 布局还原合成窗口"
+            secondary = other
+            other.makeKeyAndOrderFront(nil)
+        }
     }
     @objc private func scrollOnce(_ notification: Notification) {
         let clip = scroll.contentView

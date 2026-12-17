@@ -4,6 +4,7 @@ import IToolsCore
 enum WindowLayoutSmokeChecks {
     static func run() throws {
         guard let primary = NSScreen.screens.first else { throw UserFacingError("Smoke: no display for layout preview") }
+        try checkRestoreFailures()
         let overlay = WindowLayoutOverlay()
         let hud = WindowLayoutUndoPanel()
         defer { overlay.orderOut(nil); hud.dismiss() }
@@ -38,6 +39,38 @@ enum WindowLayoutSmokeChecks {
             return
         }
         try runFixture()
+    }
+
+    private static func checkRestoreFailures() throws {
+        let rect = CGRect(x: 250, y: 25, width: 432, height: 333)
+        let moved = rect.offsetBy(dx: 80, dy: 0)
+        let fixed = CGRect(x: 250, y: 25, width: 420, height: 333)
+        guard WindowService.placement(nil, expected: rect) == .unconfirmed,
+              WindowService.placement(moved, expected: rect) == .limited,
+              WindowService.placement(fixed, expected: rect) == .limited else {
+            throw UserFacingError("Smoke: missing, position-only or fixed-size layout reported as successful")
+        }
+        let element = AXUIElementCreateSystemWide() // Only compared in memory; test never calls AX for it.
+        var history = [(element, rect), (element, moved)]
+        for error in [AXError.apiDisabled, .cannotComplete, .attributeUnsupported, .noValue] {
+            let result = Result { try WindowService.restoreLast(&history) { _, _ in
+                try WindowService.check(error, fallback: "模拟拒绝")
+                return .matched
+            } }
+            guard case .failure = result, history.count == 2 else {
+                throw UserFacingError("Smoke: a temporary AX error consumed a restore step")
+            }
+        }
+        for status in [WindowService.Placement.unconfirmed, .limited] {
+            let result = try WindowService.restoreLast(&history) { _, _ in status }
+            guard result == status, history.count == 2 else { throw UserFacingError("Smoke: unverified layout lost retry") }
+        }
+        let restored = try WindowService.restoreLast(&history) { _, frame in
+            if frame == moved { try WindowService.check(.invalidUIElement, fallback: "已关闭") }
+            return WindowService.placement(frame, expected: rect)
+        }
+        guard restored == .matched, history.isEmpty else { throw UserFacingError("Smoke: closed window blocked undo") }
+        print("PASS: layout compares position and size, skips only invalid windows, keeps uncertain/limited and AX failures retryable")
     }
 
     private static func runFixture() throws {
@@ -81,6 +114,33 @@ enum WindowLayoutSmokeChecks {
             throw UserFacingError("Smoke: layout undo did not restore fixture")
         }
         print("PASS: synthetic AX fixture, cancel, continuous left/right preview without movement, apply and undo")
+        func toggleSecondary(open: Bool) throws -> AXUIElement {
+            DistributedNotificationCenter.default().postNotificationName(
+                .init("app.itools.scrollfixturedebug.layout"), object: String(fixture.processIdentifier),
+                userInfo: nil, deliverImmediately: true)
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+                if let focused = try? WindowService.current(pid: fixture.processIdentifier), CFEqual(focused, target) != open {
+                    return focused
+                }
+            }
+            throw UserFacingError("Smoke: layout fixture second window did not switch")
+        }
+        windows.apply(.right)
+        let secondary = try toggleSecondary(open: true)
+        windows.apply(.left)
+        guard close(try WindowService.frame(secondary), display.frame(for: .left)),
+              close(try WindowService.frame(target), display.frame(for: .right)) else {
+            throw UserFacingError("Smoke: second layout changed the wrong fixture window")
+        }
+        _ = try toggleSecondary(open: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        windows.restore()
+        guard close(try WindowService.frame(target), original), !windows.undo.isVisible else {
+            throw UserFacingError("Smoke: closing the second AX fixture blocked restoring the first")
+        }
+        print("PASS: real two-window AX fixture restores A after closing B")
     }
 
     private static func close(_ a: CGRect, _ b: CGRect) -> Bool {

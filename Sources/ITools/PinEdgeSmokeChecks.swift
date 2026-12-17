@@ -63,9 +63,66 @@ enum PinEdgeSmokeChecks {
             throw UserFacingError("Smoke: ending the exercise affected other pins")
         }
         print("PASS: practice and temporary pins survive group hide, mixed restore, shortcut toggle and selective close")
+        service.pins.forEach { $0.close() }
+        try checkHiddenPlacement(service, board: board)
+    }
+
+    private static func checkHiddenPlacement(_ service: CaptureService, board: NSPasteboard) throws {
+        func add() throws -> PinnedImagePanel {
+            try service.acceptRegionCapture(AnnotationDocument(image: PinLessonImage.sample), disposition: .temporaryPin, pasteboard: board)
+            guard let pin = service.pins.last else { throw UserFacingError("Smoke: missing temporary pin") }
+            return pin
+        }
+        let first = try add()
+        service.togglePins()
+        let second = try add()
+        service.restoreHiddenPins()
+        let third = try add()
+        let frames = service.pins.map(\.occupiedFrame)
+        guard first.occupiedFrame.intersection(second.occupiedFrame).isEmpty,
+              frames.prefix(2).allSatisfy({ !$0.intersects(third.occupiedFrame) }) else {
+            throw UserFacingError("Smoke: hidden pin lost its reserved space")
+        }
+        service.togglePins()
+        let fourth = try add()
+        service.restoreHiddenPins()
+        guard Array(service.pins.prefix(3).map(\.occupiedFrame)) == frames,
+              !frames.contains(fourth.occupiedFrame) else {
+            throw UserFacingError("Smoke: cascade covered one of three hidden pins or moved older pins")
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        second.close(); third.close(); fourth.close()
+        service.togglePins()
+        let moved = try add()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        moved.setFrame(first.frame, display: true)
+        let manual = moved.frame
+        service.restoreHiddenPins()
+        guard moved.frame == manual, !first.frame.intersects(moved.frame) else {
+            throw UserFacingError("Smoke: restoring a hidden pin displaced a manually positioned window")
+        }
+        print("PASS: one or three hidden pins reserve space, the fourth cascades, and manual placement survives restoration")
+    }
+
+    private static func checkResultPlacement() throws {
+        let visible = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        let source = CGRect(x: 420, y: 230, width: 440, height: 260)
+        let right = PinnedImagePanel.placement(for: source, within: visible, alongside: [source], titleHeight: 22)
+        let left = PinnedImagePanel.placement(for: source, within: visible, alongside: [source, right], titleHeight: 22)
+        func panel(_ extra: [CGRect]) -> CGRect {
+            CaptureRecognitionPanel.resultFrame(beside: source, size: CGSize(width: 460, height: 340), visible: visible, avoiding: extra)
+        }
+        let alone = panel([]), pair = panel([right]), crowded = panel([right, left])
+        guard alone.minX > source.maxX, pair.maxX < source.minX, pair.intersection(right).isEmpty,
+              !crowded.intersects(source), visible.contains(crowded),
+              crowded.intersection(right).height < right.height else {
+            throw UserFacingError("Smoke: text panel covered a neighbour despite free space or lost source priority")
+        }
+        print("PASS: OCR and translation panel avoids right-side neighbour, reduces overlap in a crowd and keeps single-pin preference")
     }
 
     static func run(image: NSImage) throws {
+        try checkResultPlacement()
         let display = CGRect(x: -1440, y: -80, width: 1440, height: 900)
         let usable = display.insetBy(dx: 70, dy: 40)
         func side(_ x: CGFloat, _ start: CGFloat = -720, others: [CGRect] = []) -> Bool? {
@@ -108,7 +165,13 @@ enum PinEdgeSmokeChecks {
         }
         first.edge.mouseExited(with: event)
         first.edge.mouseEntered(with: event)
-        guard first.childWindows?.first?.isVisible == true else { throw UserFacingError("Smoke: no pin hover preview") }
+        guard let preview = first.childWindows?.first, preview.isVisible,
+              let photo = preview.contentView?.subviews.first as? NSButton,
+              tab.accessibilityLabel()?.contains("左侧第 1 张，展开") == true,
+              tab.accessibilityLabel()?.contains("临时贴图") == true,
+              photo.accessibilityLabel()?.contains("预览，左侧第 1 张") == true else {
+            throw UserFacingError("Smoke: missing hover preview or ambiguous edge accessibility labels")
+        }
         first.edge.mouseExited(with: event)
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         guard first.childWindows?.first == nil else { throw UserFacingError("Smoke: leaving a pin kept its preview") }
@@ -116,6 +179,24 @@ enum PinEdgeSmokeChecks {
         first.orderOut(nil)
         guard !first.isVisible, first.childWindows?.first == nil else { throw UserFacingError("Smoke: hidden tab leaked a preview") }
         first.orderFrontRegardless()
+        let second = pins[1]
+        guard let id = screen.captureGeometry?.id, let next = second.contentView as? NSButton,
+              let prior = PinEdgeSlot.nearest(display: id, left: true, y: point.y, visible: area, occupied: []),
+              let merged = PinEdgeSlot.nearest(display: id, left: false, y: point.y, visible: area, occupied: [prior]) else {
+            throw UserFacingError("Smoke: missing edge slots after screen change")
+        }
+        second.edge.update(to: PinEdgeSlot(display: .max, left: true, frame: second.frame, number: 1))
+        second.edge.update(to: merged)
+        guard next.title == "2", second.frame == merged.frame, second.title.contains("右侧第 2 张"),
+              next.accessibilityLabel()?.contains("右侧第 2 张，展开，显示器 \(merged.displayNumber)，贴图") == true,
+              let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                          windowNumber: second.windowNumber, context: nil, characters: " ",
+                                          charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49) else {
+            throw UserFacingError("Smoke: rebased shelf title, button number or accessibility label is stale")
+        }
+        second.sendEvent(space)
+        guard !second.isShelved, first.isShelved else { throw UserFacingError("Smoke: keyboard restored the wrong tab") }
+        print("PASS: simulated display merge refreshes slot, side, preview and accessibility names, Space restores the second pin")
         tab.performClick(nil)
         guard first.isVisible, !first.isShelved, first.contentView === original, first.image === image,
               first.title.hasPrefix("仅贴图"), first.styleMask.contains(.resizable),

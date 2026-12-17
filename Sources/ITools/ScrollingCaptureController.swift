@@ -383,6 +383,10 @@ final class ScrollingCaptureController: ObservableObject {
         toolbar?.orderFrontRegardless()
         togglePause()
     }
+    func pinSelection(as disposition: CaptureDisposition) {
+        guard document.editingTextID == nil else { return }
+        finish(as: disposition)
+    }
     func finish(as requested: CaptureDisposition? = nil, captureFinalFrame: Bool = true) {
         guard completion != nil, !finishing, !reviewingPartial else { return }
         if let requested {

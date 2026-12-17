@@ -28,12 +28,16 @@ struct QuickPanelView: View {
                     if !editing {
                         HStack(spacing: 6) {
                             Text("快捷操作").font(.system(size: 10))
-                            ShortcutBadge(keys: shortcuts.hint("app.toolbox")).help("打开或收起菜单栏面板")
+                            ShortcutBadge(keys: shortcuts.badge("app.toolbox")).help("打开或收起菜单栏面板")
                         }.foregroundColor(InterfaceStyle.secondary)
                     }
                 }
                 Spacer()
                 if !editing {
+                    if !shortcuts.failures.isEmpty {
+                        Button("修改冲突快捷键…") { close(); model.showShortcutConflicts?() }
+                            .font(.system(size: 11)).foregroundColor(accent)
+                    }
                     Button("打开主窗口") { navigate(.overview) }.font(.system(size: 11))
                 }
                 HoverTabs(first: "面板", second: "编辑", selection: $editing, delay: 140).frame(width: 90)
@@ -62,7 +66,7 @@ struct QuickPanelView: View {
                         } else {
                             actions(Array(preferences.actions.prefix(5)), title: "常用操作", prominent: true)
                         }
-                        PinGroupControls(capture: model.capture, shortcut: shortcuts.hint("capture.togglePins"))
+                        PinGroupControls(capture: model.capture, shortcut: shortcuts.badge("capture.togglePins"))
                         if preferences.showMetrics {
                             CompactMetrics(monitor: monitor, navigate: navigate)
                         }
@@ -80,7 +84,7 @@ struct QuickPanelView: View {
                 Button { close(); model.showShortcutSettings?(nil) } label: {
                     HStack(spacing: 6) {
                         Label("快捷键与操作指南", systemImage: "keyboard")
-                        ShortcutBadge(keys: shortcuts.hint("app.guide"))
+                        ShortcutBadge(keys: shortcuts.badge("app.guide"))
                     }.font(.system(size: 11, weight: .medium)).foregroundColor(accent)
                         .padding(.horizontal, 9).padding(.vertical, 6)
                         .background(accent.opacity(0.09)).cornerRadius(7)
@@ -122,7 +126,7 @@ struct QuickPanelView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7, alignment: .top), count: 5), spacing: 7) {
                 ForEach(items) { action in
                     QuickActionButton(action: action, prominent: prominent, active: isActive(action), enabled: isEnabled(action),
-                                      shortcut: shortcuts.hint("quick." + action.rawValue)) { run(action) }
+                                      shortcut: shortcuts.badge("quick." + action.rawValue)) { run(action) }
                         .layoutPreview(action, service: model.windows)
                 }
             }
@@ -201,7 +205,7 @@ private struct QuickActionButton: View {
     private var helpText: String {
         guard enabled else { return "请先在设置中启用相关模块" }
         let title = action.title + (shortcut.map { "  " + $0 } ?? "")
-        if action == .screenshot { return title + "\n框选后按空格或 ⌘T 贴图，按住空格拖动选区。\n方向键微调，Tab 切换长截图。" }
+        if action == .screenshot { return title + "\n空格或 ⌘T 贴图会保存并复制，点「仅贴图」保留剪贴板。\n按住空格拖动选区，方向键微调，Tab 切换长截图。" }
         return action.detail == action.title ? title : title + "\n" + action.detail
     }
     var body: some View {
@@ -361,7 +365,7 @@ struct QuickPanelSettingsView: View {
                     Toggle(isOn: Binding(get: { preferences.actions.contains(action) }, set: { preferences.set(action, enabled: $0) })) {
                         Label(action.title, systemImage: action.icon).font(.system(size: 12))
                     }
-                    ShortcutBadge(keys: shortcuts.hint("quick." + action.rawValue))
+                    ShortcutBadge(keys: shortcuts.badge("quick." + action.rawValue))
                     Spacer()
                     if let index = preferences.actions.firstIndex(of: action) {
                         Button { preferences.move(action, by: -1) } label: { Image(systemName: "arrow.up") }.disabled(index == 0).help("向前移动")

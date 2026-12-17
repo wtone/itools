@@ -17,14 +17,14 @@ enum CaptureTextSmokeChecks {
         try wait()
         let revision = service.editorRevision
         document.tool = .redact
-        guard service.recognizedText.localizedCaseInsensitiveContains("Intel"),
+        guard service.recognizedText.localizedCaseInsensitiveContains("Intel"), service.recognitionBoxes.count >= 2,
               let panel = service.recognitionPanel, panel.isVisible else {
             throw UserFacingError("Smoke: editor OCR or its panel lost the original line")
         }
         document.add(mask)
         service.editRecognizedText("stale editor callback", revision: revision)
         service.showRecognitionResult(translate: true)
-        guard service.recognitionOutdated, service.recognizedText.isEmpty, service.previousTextDraft == nil,
+        guard service.recognitionOutdated, service.recognizedText.isEmpty, service.recognitionBoxes.isEmpty, service.previousTextDraft == nil,
               !panel.isVisible, service.recognitionPanel == nil else {
             throw UserFacingError("Smoke: redaction retained stale OCR or reopened an old translation")
         }
@@ -114,7 +114,51 @@ enum CaptureTextSmokeChecks {
         }
     }
 
+    private static func checkReview(image: NSImage) throws {
+        let board = NSPasteboard.withUniqueName()
+        let panel = FloatingToolPanel(title: "核对测试")
+        defer { panel.close(); board.releaseGlobally() }
+        let sample = "Sources/IT001s/O0l1.swift\n-10.25%"
+        let boxes = [CGRect(x: 0.05, y: 0.68, width: 0.52, height: 0.11), CGRect(x: 0.08, y: 0.14, width: 0.41, height: 0.14)]
+        let overlay = CaptureTextOverlay()
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let line = CaptureTextResult.previewLine(boxes[0], in: source),
+              line.width < source.width, line.height < source.height else {
+            throw UserFacingError("Smoke: missing the original OCR line preview")
+        }
+        let result = CaptureTextResult(text: sample, translate: false, pasteboard: board, closeAfterCopy: true,
+                                       boxes: boxes, source: source, highlight: overlay.review) {}
+        CaptureRecognitionPanel.setResult(result, in: panel)
+        panel.makeKeyAndOrderFront(nil)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        guard let root = panel.contentView,
+              let editor = descendants(root).compactMap({ $0 as? NSTextView }).first(where: { $0.isEditable }),
+              editor.string == sample, let layout = editor.layoutManager,
+              layout.temporaryAttribute(.underlineStyle, atCharacterIndex: 10, effectiveRange: nil) != nil else {
+            throw UserFacingError("Smoke: OCR changed a value or lost its review markers")
+        }
+        panel.makeFirstResponder(editor)
+        editor.setSelectedRange(NSRange(location: (sample as NSString).length - 1, length: 0))
+        guard overlay.reviewBox == boxes[1] else { throw UserFacingError("Smoke: OCR review highlighted the wrong source row") }
+        editor.setSelectedRange((sample as NSString).range(of: "IT001s"))
+        editor.insertText("ITools", replacementRange: editor.selectedRange())
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        let expected = "Sources/ITools/O0l1.swift\n-10.25%"
+        guard overlay.reviewBox == boxes[0], editor.string == expected,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                           windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                           isARepeat: false, keyCode: 36), panel.performKeyEquivalent(with: event),
+              board.string(forType: .string) == expected else {
+            throw UserFacingError("Smoke: corrected OCR value could not be copied without changing other digits")
+        }
+        editor.insertText("\n", replacementRange: NSRange(location: 0, length: 0))
+        guard overlay.reviewBox == nil else { throw UserFacingError("Smoke: multiline OCR edit kept an invalid source location") }
+        print("PASS: OCR line preview, ambiguous O/0 l/1, paths, signs, percentages and exact edited copy on a private pasteboard")
+    }
+
     static func run(image: NSImage) throws {
+        try checkReview(image: image)
         try checkEditorRecognition(image: image)
         try checkPinPlacement()
         guard CaptureTextResult.source(for: "文字")?.hasPrefix("zh") == true, CaptureTextResult.source(for: "Copy") == "en" else {
@@ -141,6 +185,12 @@ enum CaptureTextSmokeChecks {
                       let editor = descendants(root).compactMap({ $0 as? NSTextView }).first(where: { $0.isEditable }),
                       !editor.string.isEmpty else {
                     throw UserFacingError("Smoke: extracted text is missing or read-only")
+                }
+                if overlay.lines.count > 1 {
+                    editor.setSelectedRange(NSRange(location: (editor.string as NSString).length - 1, length: 0))
+                    guard overlay.reviewBox == overlay.lines.last?.rect else {
+                        throw UserFacingError("Smoke: review did not highlight the original pin or screenshot")
+                    }
                 }
                 let corrected = "Sources/ITools/CaptureTextResult.swift\n本次尚未覆盖安装到 /AppLication"
                 editor.selectAll(nil)

@@ -109,6 +109,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.quickPanelController?.close(); self?.clipboardPanelController?.close()
             self?.shortcutGuideController?.show(category: category)
         }
+        model.showShortcutConflicts = { [weak self] in
+            self?.quickPanelController?.close(); self?.clipboardPanelController?.close()
+            self?.shortcutGuideController?.showConflicts()
+        }
         model.showToolbox = { [weak self] in
             guard let self = self, let button = self.status.button else { return }
             self.clipboardPanelController?.close(); self.shortcutGuideController?.close()
@@ -368,17 +372,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.removeAllItems(); menuActions.removeAll()
         add("打开 iTools", menu: menu) { self.showWindow() }
         if !model.capture.pins.isEmpty {
-            let keys = model.shortcuts.hint("capture.togglePins").map { "    " + $0 } ?? ""
-            add(model.capture.pinGroupAction + keys, menu: menu) { self.model.capture.togglePins() }
+            add(model.shortcuts.menuTitle(model.capture.pinGroupAction, "capture.togglePins"), menu: menu) { self.model.capture.togglePins() }
             if !model.capture.hiddenPins.isEmpty && model.capture.hiddenPins.count < model.capture.pins.count {
                 add("恢复已隐藏的贴图", menu: menu) { self.model.capture.restoreHiddenPins() }
             }
         }
         menu.addItem(.separator())
-        if model.captureEnabled { add("区域截图    " + model.shortcuts.display("quick.screenshot"), menu: menu) { self.model.takeScreenshot() }; add("屏幕文字识别    " + model.shortcuts.display("quick.ocr"), menu: menu) { self.model.takeScreenshot(ocr: true) } }
-        add("剪贴板历史    " + model.shortcuts.display("quick.clipboard"), menu: menu) { self.model.showClipboard?(false) }
-        add("快捷键与操作指南    " + model.shortcuts.display("app.guide"), menu: menu) { self.model.showShortcutSettings?(nil) }
-        add("粘贴队列下一项    " + model.shortcuts.display("clipboard.next"), menu: menu) { self.model.clipboard.pasteNext() }
+        if model.captureEnabled {
+            add(model.shortcuts.menuTitle("区域截图", "quick.screenshot"), menu: menu) { self.model.takeScreenshot() }
+            add(model.shortcuts.menuTitle("屏幕文字识别", "quick.ocr"), menu: menu) { self.model.takeScreenshot(ocr: true) }
+        }
+        add(model.shortcuts.menuTitle("剪贴板历史", "quick.clipboard"), menu: menu) { self.model.showClipboard?(false) }
+        add(model.shortcuts.menuTitle("快捷键与操作指南", "app.guide"), menu: menu) { self.model.showShortcutSettings?(nil) }
+        if !model.shortcuts.failures.isEmpty {
+            add("修改冲突快捷键…", menu: menu) { self.model.showShortcutConflicts?() }
+        }
+        add(model.shortcuts.menuTitle("粘贴队列下一项", "clipboard.next"), menu: menu) { self.model.clipboard.pasteNext() }
         add(model.clipboard.enabled ? "暂停剪贴板记录" : "开启剪贴板记录", menu: menu) { self.model.clipboard.enabled.toggle() }
         if model.recorder.isActive && model.recorder.state != .stopping {
             if model.recorder.state == .recording || model.recorder.state == .paused {

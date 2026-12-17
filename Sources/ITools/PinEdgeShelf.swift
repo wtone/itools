@@ -6,6 +6,9 @@ struct PinEdgeSlot: Equatable {
     let frame: CGRect
     let number: Int
 
+    var position: String { "\(left ? "左侧" : "右侧")第 \(number) 张" }
+    var displayNumber: Int { (NSScreen.screens.firstIndex { $0.captureGeometry?.id == display } ?? 0) + 1 }
+
     // Leave internal display seams available for moving a pin to the next monitor.
     static func side(startX: CGFloat, point: CGPoint, visible: CGRect, screen: CGRect, others: [CGRect]) -> Bool? {
         let left = point.x < visible.midX
@@ -59,15 +62,14 @@ final class PinEdgeShelf: NSObject {
 
     @objc private func screensChanged() {
         cancelInteraction()
-        guard let pin, let slot, let display = NSScreen.screens.first(where: { $0.captureGeometry?.id == slot.display }) ?? NSScreen.main else { return }
+        guard let slot, let display = NSScreen.screens.first(where: { $0.captureGeometry?.id == slot.display }) ?? NSScreen.main else { return }
         guard let next = position(on: display, left: slot.left, y: slot.frame.midY) else { restore(); return }
-        self.slot = next
-        pin.setFrame(next.frame, display: true)
-        (pin.contentView as? NSButton)?.title = String(next.number)
+        update(to: next)
     }
 
     @objc private func willMove() {
         guard NSEvent.pressedMouseButtons & 1 != 0 else { return }
+        pin?.preservePosition()
         beginMove(at: NSEvent.mouseLocation)
     }
 
@@ -135,24 +137,52 @@ final class PinEdgeShelf: NSObject {
         let button = NSButton(frame: bounds)
         button.target = self; button.action = #selector(restore)
         button.isBordered = false
-        button.setAccessibilityLabel("展开并固定贴图")
         button.addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
                                               owner: self, userInfo: nil))
         return button
     }
 
     private func collapse(_ pin: PinnedImagePanel, to slot: PinEdgeSlot) {
-        self.slot = slot
         waitForExit = slot.frame.contains(NSEvent.mouseLocation)
         let tab = button(in: CGRect(origin: .zero, size: slot.frame.size))
         tab.wantsLayer = true; tab.layer?.backgroundColor = tint.cgColor; tab.layer?.cornerRadius = 10
-        tab.title = String(slot.number)
         tab.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        tab.image = NSImage(systemSymbolName: slot.left ? "chevron.right" : "chevron.left", accessibilityDescription: nil)
         tab.imagePosition = .imageAbove; tab.contentTintColor = .white
-        tab.toolTip = "悬停查看 · 点击展开并固定"
         pin.shelve(as: tab, at: slot.frame)
+        update(to: slot)
         reveal(tab)
+    }
+
+    func update(to slot: PinEdgeSlot) {
+        guard let pin, let tab = pin.contentView as? NSButton else { return }
+        self.slot = slot
+        pin.setFrame(slot.frame, display: true)
+        let detail = "显示器 \(slot.displayNumber)，\(pin.temporary ? "临时贴图" : "贴图")"
+        pin.title = "\(slot.position)，\(detail)"
+        tab.title = String(slot.number)
+        tab.image = NSImage(systemSymbolName: slot.left ? "chevron.right" : "chevron.left", accessibilityDescription: nil)
+        tab.setAccessibilityLabel("\(slot.position)，展开，\(detail)")
+        tab.toolTip = pin.title + " · 悬停查看 · 点击或按空格展开 · Tab 切换"
+    }
+
+    func handleKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, let pin, let slot,
+              event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        switch event.keyCode {
+        case 36, 49, 76:
+            if !event.isARepeat { restore() }
+        case 48:
+            let tabs = NSApp.windows.compactMap { $0 as? PinnedImagePanel }
+                .filter { $0.isVisible && $0.isShelved && $0.edge.slot?.display == slot.display }
+                .sorted { ($0.edge.slot?.number ?? 0) < ($1.edge.slot?.number ?? 0) }
+            guard tabs.count > 1, let index = tabs.firstIndex(of: pin) else { return false }
+            let next = tabs[(index + (event.modifierFlags.contains(.shift) ? -1 : 1) + tabs.count) % tabs.count]
+            endPeek()
+            next.makeKeyAndOrderFront(nil)
+            next.makeFirstResponder(next.contentView)
+        default: return false
+        }
+        return true
     }
 
     private func reveal(_ view: NSView) {
@@ -176,6 +206,7 @@ final class PinEdgeShelf: NSObject {
         panel.level = pin.level
         panel.contentView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         let photo = button(in: CGRect(origin: .zero, size: frame.size))
+        photo.setAccessibilityLabel("预览，\(pin.title)，展开")
         photo.image = pin.image; photo.imagePosition = .imageOnly
         photo.imageScaling = .scaleProportionallyDown
         panel.contentView?.addSubview(photo)

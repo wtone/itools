@@ -39,6 +39,7 @@ final class CaptureTextOverlay: NSView, ObservableObject {
     private typealias Caret = (line: Int, column: Int)
     private var anchor: Caret?
     private var highlights: [CGRect] = []
+    private(set) var reviewBox: CGRect?
     private var actions: NSPanel?
     private var result: FloatingToolPanel?
     var hasSelection: Bool { anchor != nil || !selectedText.isEmpty }
@@ -126,7 +127,9 @@ final class CaptureTextOverlay: NSView, ObservableObject {
             showStatus("未识别到文字，请尝试更清晰的图片。")
             return
         }
-        let view = CaptureTextResult(text: text, translate: translate, pasteboard: pasteboard) { [weak self] in
+        let boxes = translate && !selectedText.isEmpty ? highlights : lines.map(\.rect)
+        let view = CaptureTextResult(text: text, translate: translate, pasteboard: pasteboard,
+                                     boxes: boxes, highlight: { [weak self] in self?.review($0) }) { [weak self] in
             self?.closeResult()
         }
         showResult { CaptureRecognitionPanel.setResult(view, in: $0, owner: window) }
@@ -158,6 +161,7 @@ final class CaptureTextOverlay: NSView, ObservableObject {
     }
 
     private func closeResult() {
+        review(nil)
         pendingTranslation = nil
         guard let panel = result else { return }
         result = nil
@@ -229,7 +233,22 @@ final class CaptureTextOverlay: NSView, ObservableObject {
         return true
     }
 
+    func review(_ box: CGRect?) {
+        guard reviewBox != box else { return }
+        reviewBox = box
+        if let box { scrollToVisible(rect(box).insetBy(dx: -5, dy: -5)) }
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        if let reviewBox {
+            let outline = NSBezierPath(roundedRect: rect(reviewBox).insetBy(dx: -2, dy: -2), xRadius: 3, yRadius: 3)
+            NSColor.systemOrange.withAlphaComponent(0.15).setFill()
+            outline.fill()
+            NSColor.systemOrange.setStroke()
+            outline.lineWidth = 2
+            outline.stroke()
+        }
         NSColor.selectedContentBackgroundColor.withAlphaComponent(0.36).setFill()
         for box in highlights { rect(box).fill() }
     }

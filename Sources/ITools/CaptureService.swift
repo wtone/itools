@@ -28,6 +28,7 @@ final class CaptureService: ObservableObject {
     private var editorChanges: AnyCancellable?
     private(set) var editorRevision = 0
     private var textWasEdited = false
+    private(set) var recognitionBoxes: [CGRect] = []
     @Published private(set) var recognizedText = ""
     @Published private(set) var recognitionOutdated = false
     @Published var previousTextDraft: String?
@@ -59,6 +60,7 @@ final class CaptureService: ObservableObject {
 
     private func invalidateRecognition() {
         editorRevision &+= 1
+        recognitionBoxes = []
         if panelFollowsEditor {
             recognitionPanel?.close()
             recognitionPanel = nil
@@ -73,6 +75,7 @@ final class CaptureService: ObservableObject {
 
     func editRecognizedText(_ text: String, revision: Int) {
         guard revision == editorRevision, text != recognizedText else { return }
+        if recognizedText.filter(\.isNewline).count != text.filter(\.isNewline).count { recognitionBoxes = [] }
         recognizedText = text
         textWasEdited = true
     }
@@ -312,11 +315,13 @@ final class CaptureService: ObservableObject {
         savedMarks = document.marks
         NoticeCenter.shared.success("图片已导出")
     }
-    func pin() {
-        if let region = regionController { region.pinSelection(); return }
-        if let scrolling = scrollingController { scrolling.finish(as: .pin); return }
+    func pin() { pin(temporary: false) }
+    func pin(temporary: Bool) {
+        let disposition: CaptureDisposition = temporary ? .temporaryPin : .pin
+        if let region = regionController { region.pinSelection(as: disposition); return }
+        if let scrolling = scrollingController { scrolling.pinSelection(as: disposition); return }
         guard let image = document.render() else { return }
-        showPin(image, source: document)
+        showPin(image, source: document, temporary: temporary)
     }
     func pinClipboardImage(_ entry: ClipEntry, from frame: CGRect) -> Bool {
         guard entry.kind == .image, let data = entry.payload.first?.data, let original = NSImage(data: data),
@@ -373,7 +378,11 @@ final class CaptureService: ObservableObject {
 
     func restoreHiddenPins() {
         guard !busy, !RegionSelector.shared.isSelecting else { return }
-        for panel in pins where hiddenPins.contains(ObjectIdentifier(panel)) { panel.orderFrontRegardless() }
+        let visible = pins.filter { $0.isVisible && !hiddenPins.contains(ObjectIdentifier($0)) }
+        for panel in pins where hiddenPins.contains(ObjectIdentifier(panel)) {
+            for other in visible { panel.resolveCover(by: other, among: pins) }
+            panel.orderFrontRegardless()
+        }
         hiddenPins.removeAll()
     }
     func recognize(presentResult: Bool = false, source: AnnotationDocument? = nil) {
@@ -383,7 +392,7 @@ final class CaptureService: ObservableObject {
         let followsEditor = target === document, revision = editorRevision
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try CaptureTextRecognition.recognize(image, includeCodes: true).text }
+            let result = Result { try CaptureTextRecognition.recognize(image, includeCodes: true) }
             DispatchQueue.main.async {
                 self.busy = false
                 if followsEditor {
@@ -391,13 +400,15 @@ final class CaptureService: ObservableObject {
                     guard revision == self.editorRevision else { self.recognitionOutdated = true; return }
                 }
                 switch result {
-                case .success(let text):
+                case .success(let recognition):
+                    let text = recognition.text, boxes = recognition.lines.map(\.rect)
                     if followsEditor {
+                        self.recognitionBoxes = boxes
                         self.recognitionOutdated = false
                         self.textWasEdited = false
                         self.recognizedText = text
                     }
-                    if presentResult { self.presentRecognition(text, translate: false, followsEditor: followsEditor) }
+                    if presentResult { self.presentRecognition(text, translate: false, followsEditor: followsEditor, boxes: boxes, source: image) }
                     NoticeCenter.shared.success(text.isEmpty ? "未识别到文字或二维码，试试更清晰的图片" : "文字识别完成，内容仅在本机处理")
                 case .failure(let error): NoticeCenter.shared.report(error)
                 }
@@ -406,12 +417,13 @@ final class CaptureService: ObservableObject {
     }
     func showRecognitionResult(translate: Bool = false) {
         guard !recognizedText.isEmpty, !recognitionOutdated else { return }
-        presentRecognition(recognizedText, translate: translate, followsEditor: true)
+        let image = document.imageForRecognition()?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        presentRecognition(recognizedText, translate: translate, followsEditor: true, boxes: recognitionBoxes, source: image)
     }
-    private func presentRecognition(_ text: String, translate: Bool, followsEditor: Bool) {
+    private func presentRecognition(_ text: String, translate: Bool, followsEditor: Bool, boxes: [CGRect], source: CGImage?) {
         recognitionPanel?.close()
         panelFollowsEditor = followsEditor
-        recognitionPanel = CaptureRecognitionPanel.makePanel(text: text, translate: translate)
+        recognitionPanel = CaptureRecognitionPanel.makePanel(text: text, translate: translate, boxes: boxes, source: source)
         recognitionPanel?.makeKeyAndOrderFront(nil)
     }
     func pickColor() {

@@ -4,6 +4,59 @@ import Carbon
 import IToolsCore
 
 enum ShortcutWorkspaceSmokeChecks {
+    private static func verifyConflictAndPin(model: AppModel) throws {
+        let manager = model.shortcuts, original = manager.preferences.bindings
+        let command = "quick.clipboard", temporary = "capture.temporaryPin"
+        guard let candidate = [103, 111, 100, 101].map({ KeyChord(UInt32($0), 15) }).first(where: { !original.values.contains($0) }) else {
+            throw UserFacingError("Smoke: no spare conflict fixture chord")
+        }
+        var blocker: EventHotKeyRef?
+        let guide = ShortcutGuideController(model: model)
+        let previousRun = manager.run
+        manager.run = { _ in }
+        defer {
+            guide.close(returnFocus: false)
+            manager.stop()
+            manager.run = previousRun
+            if let blocker { UnregisterEventHotKey(blocker) }
+            _ = manager.set(original[temporary], for: temporary)
+            _ = manager.set(original[command], for: command)
+        }
+        guard manager.set(candidate, for: command) == nil,
+              RegisterEventHotKey(candidate.key, candidate.carbonModifiers, EventHotKeyID(signature: 0x4954534D, id: 9909),
+                                  GetApplicationEventTarget(), 0, &blocker) == noErr else {
+            throw UserFacingError("Smoke: cannot reserve startup conflict")
+        }
+        manager.start()
+        guide.showConflicts()
+        let filtered = guide.state.sections(manager).flatMap(\.actions).map(\.id)
+        guard manager.hint(command) == nil, manager.badge(command) == "按键冲突",
+              manager.menuTitle("剪贴板历史", command) == "剪贴板历史    按键冲突",
+              filtered.contains(command), Set(filtered) == Set(manager.failures.keys) else {
+            throw UserFacingError("Smoke: menu, overview or shortcut guide advertised a failed binding")
+        }
+        if let item = blocker { UnregisterEventHotKey(item); blocker = nil }
+        manager.rebuild()
+        guard manager.badge(command) == candidate.display, manager.menuTitle("历史", command).hasSuffix(candidate.display),
+              !guide.state.sections(manager).flatMap(\.actions).contains(where: { $0.id == command }) else {
+            throw UserFacingError("Smoke: stale shortcut conflict after successful registration")
+        }
+        guard manager.set(nil, for: command) == nil, manager.menuTitle("历史", command) == "历史",
+              manager.set(KeyChord(17, 1), for: temporary) != nil,
+              manager.set(candidate, for: temporary) == nil, manager.hint(temporary) == candidate.display else {
+            throw UserFacingError("Smoke: temporary pin assignment replaced a reserved shortcut")
+        }
+        if model.captureEnabled, model.capture.document.image != nil {
+            let count = NSPasteboard.general.changeCount, recent = model.capture.recent, pins = model.capture.pins.count
+            model.performCommand(temporary)
+            guard model.capture.pins.count == pins + 1, let panel = model.capture.pins.last, panel.temporary,
+                  model.capture.recent == recent, NSPasteboard.general.changeCount == count else {
+                throw UserFacingError("Smoke: configurable temporary pin changed clipboard or recent files")
+            }
+            panel.close()
+        }
+        print("PASS: startup shortcut conflicts, filtered guide, registration recovery and temporary pin command")
+    }
     static func run(model: AppModel, destination: URL, completion: @escaping (Error?) -> Void) {
         let manager = model.shortcuts, catalog = model.shortcuts.preferences.actions
         let original = manager.preferences.bindings
@@ -22,6 +75,7 @@ enum ShortcutWorkspaceSmokeChecks {
             completion(error)
         }
         do {
+            try verifyConflictAndPin(model: model)
             let organized = ShortcutDirectory.sections(actions: catalog, category: nil)
             let ids = organized.flatMap(\.actions).map(\.id)
             try require(Set(ids) == Set(catalog.map(\.id)) && ids.count == catalog.count, "catalog lost or duplicated actions")

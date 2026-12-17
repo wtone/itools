@@ -11,7 +11,7 @@ struct OverviewView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if model.practicingPin && model.captureEnabled {
-                PinLesson(capture: model.capture) {
+                PinLesson(capture: model.capture, temporaryKeys: shortcuts.hint("capture.temporaryPin")) {
                     if !ProcessInfo.processInfo.arguments.contains("--smoke-test") {
                         UserDefaults.standard.set(true, forKey: "overview.pinLessonCompleted")
                     }
@@ -21,6 +21,10 @@ struct OverviewView: View {
             HStack {
                 Text("常用操作").font(.system(size: 15, weight: .semibold))
                 Spacer()
+                if !shortcuts.failures.isEmpty {
+                    Button("修改冲突快捷键…") { model.showShortcutConflicts?() }
+                        .buttonStyle(.plain).foregroundColor(accent)
+                }
                 if !model.practicingPin && model.captureEnabled {
                     Button { model.practicingPin = true } label: {
                         Label("练习空格贴图", systemImage: "play.circle")
@@ -29,7 +33,7 @@ struct OverviewView: View {
             }
             HStack(spacing: 12) {
                 action("区域截图", "viewfinder", InterfaceStyle.violet, "quick.screenshot",
-                       "框选后按空格贴图，按 Tab 切换长截图") { model.takeScreenshot() }
+                       "空格贴图会保存并复制，点「仅贴图」保留剪贴板。Tab 切换长截图") { model.takeScreenshot() }
                 action(clipboard.enabled || !clipboard.entries.isEmpty ? "剪贴板" : "开启剪贴板记录",
                        "doc.on.clipboard", InterfaceStyle.pink, "quick.clipboard",
                        clipboard.enabled ? "查看历史，悬停图片按空格贴出" : "打开面板，确认开启后才记录新的复制内容") {
@@ -40,7 +44,7 @@ struct OverviewView: View {
                 action("区域录屏", "record.circle", InterfaceStyle.amber, "record.region",
                        "选择录制范围，确认后开始录制") { model.performCommand("record.region") }
             }
-            PinGroupControls(capture: model.capture, shortcut: shortcuts.hint("capture.togglePins"))
+            PinGroupControls(capture: model.capture, shortcut: shortcuts.badge("capture.togglePins"))
             HStack(spacing: 12) {
                 link(.files, title: "整理文件", subtitle: "访达右键与批量操作")
                 link(.utilities, title: "安排窗口", subtitle: "分屏、还原与专注")
@@ -50,7 +54,7 @@ struct OverviewView: View {
             HStack(spacing: 6) {
                 Image(systemName: "menubar.rectangle")
                 Text("关闭主窗口后，从菜单栏或快捷面板继续使用")
-                ShortcutBadge(keys: shortcuts.hint("app.toolbox"))
+                ShortcutBadge(keys: shortcuts.badge("app.toolbox"))
                 Spacer()
                 Button("打开面板") { model.showToolbox?() }.buttonStyle(.plain).foregroundColor(accent)
             }.font(.system(size: 12)).foregroundColor(InterfaceStyle.secondary)
@@ -64,7 +68,7 @@ struct OverviewView: View {
                 HStack {
                     InstrumentIcon(name: icon, color: color, size: 31)
                     Spacer()
-                    ShortcutBadge(keys: shortcuts.hint(id))
+                    ShortcutBadge(keys: shortcuts.badge(id))
                 }
                 Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.9)
             }.padding(15).frame(maxWidth: .infinity, alignment: .leading).instrumentSurface(tint: color)
@@ -116,6 +120,7 @@ private struct OverviewStatus: View {
 // The exercise uses the real pin, including selection, editing and edge docking.
 private struct PinLesson: View {
     @ObservedObject var capture: CaptureService
+    let temporaryKeys: String?
     let finish: () -> Void
     @State private var anchor = LessonImageAnchor()
     private var pinned: Bool { capture.lessonPin != nil }
@@ -133,9 +138,23 @@ private struct PinLesson: View {
                     .font(.system(size: 19, weight: .semibold))
                 Text(hidden ? "在下方的贴图栏恢复隐藏的贴图。也可以直接结束练习，其他贴图会保持隐藏。" :
                      pinned ? "拖动贴图标题栏到屏幕左边或右边，松手收起。悬停查看，单击恢复。" :
-                     "用这张示例图试试，无需录屏权限。练习不会保存截图，也不会替换剪贴板。")
+                     "练习无需录屏权限，不存图、不改剪贴板。实际截图时可选以下两种方式。")
                     .font(.system(size: 12)).lineSpacing(3).foregroundColor(InterfaceStyle.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("空格贴图").fontWeight(.semibold)
+                        Text("保存并复制").foregroundColor(InterfaceStyle.secondary)
+                    }
+                    Divider().frame(height: 30)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 4) {
+                            Text("仅贴图").fontWeight(.semibold)
+                            ShortcutBadge(keys: temporaryKeys)
+                        }
+                        Text("不保存，保留剪贴板").foregroundColor(InterfaceStyle.secondary)
+                    }
+                }.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 14) {
                     if pinned {
                         Button("关闭示例并完成") { capture.lessonPin?.close(); finish() }

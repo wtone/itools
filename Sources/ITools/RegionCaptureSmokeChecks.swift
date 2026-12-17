@@ -341,9 +341,13 @@ enum RegionCaptureSmokeChecks {
                                       windowNumber: window.windowNumber, context: nil, characters: "t", charactersIgnoringModifiers: "t",
                                       isARepeat: false, keyCode: 17)!
         var shouldPin = false
+        var temporary = false
         view.onComplete = { disposition in
-            if view.mode.scrolling { view.startScrolling(disposition: disposition) } else { shouldPin = disposition == .pin }
+            if view.mode.scrolling { view.startScrolling(disposition: disposition) }
+            else { shouldPin = disposition == .pin; temporary = disposition == .temporaryPin }
         }
+        view.pinSelection(as: .temporaryPin)
+        guard temporary, !shouldPin else { throw UserFacingError("Smoke: temporary pin shortcut requested a saved region") }
         guard view.handleCaptureShortcut(pinKey), shouldPin, !ocr.handleCaptureShortcut(pinKey) else {
             throw UserFacingError("Smoke: region pin shortcut lost its destination or intercepted OCR")
         }
@@ -370,7 +374,7 @@ enum RegionCaptureSmokeChecks {
             throw UserFacingError("Smoke: Space did not preserve the pin request for scrolling capture")
         }
         print("PASS: Space picks windows before selection, pans without pinning, and pins a region or pending long screenshot on release")
-        view.onComplete?(.temporaryPin)
+        view.pinSelection(as: .temporaryPin)
         guard longDisposition == .temporaryPin else { throw UserFacingError("Smoke: lost temporary pin choice before scrolling") }
         print("PASS: switching to long capture carries cropped native coordinates, text and the selected drawing tool")
         view.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
