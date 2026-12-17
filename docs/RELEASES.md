@@ -1,0 +1,78 @@
+# 发布 iTools 与维护官网
+
+从 `master` 已包含的提交推送版本标签后，GitHub Actions 会为两种芯片各打一个 DMG，生成更新说明和 SHA-256 校验文件，创建 **Release 草稿**。维护者确认后再发布，应用和官网才会看到新版本。
+
+## 首次配置与演练
+
+1. 把工作流、构建脚本、应用、测试和网站源码一起提交到 `master` 并推送。仓库需要允许 GitHub Actions 运行。打包任务只读，创建草稿的任务使用 GitHub 自带的 `GITHUB_TOKEN` 和 `contents: write` 权限。
+2. 在 [Actions → iTools · Tests and release](https://github.com/wtone/itools/actions/workflows/release.yml) 点 **Run workflow**，选择 `master`，填写测试版本号，例如 `v0.14.0`。
+3. 运行成功后在页面底部分别下载 `itools-dmg-arm64` 和 `itools-dmg-x86_64`，各自解压到独立目录。演练产物保留 7 天，不会创建标签或 Release。平时推送到 `master` 的应用和构建相关改动只跑两种芯片的测试。
+
+| 示例文件 | 用途 |
+| --- | --- |
+| `iTools-0.14.0-arm64.dmg` | Apple 芯片，含 M 系列 |
+| `iTools-0.14.0-x86_64.dmg` | Intel Mac |
+| `SHA256SUMS.txt` | 每份演练产物内附本架构的校验值，创建草稿时合成包含两行的清单 |
+| `notes.md` | 草稿正文，取自上一个版本标签之后的非合并提交标题，首次包含全部此类提交 |
+
+Apple 芯片使用 `macos-15`，Intel 使用 `macos-15-intel`。[GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)分别核对自身架构，运行测试并只构建对应的 DMG。任一任务失败都不会创建草稿。
+
+[GitHub 计划在 2027 年秋季停止提供 Intel macOS 运行器](https://github.blog/changelog/2025-09-19-github-actions-macos-13-runner-image-is-closing-down/)。届时如需继续原生验证 Intel 版，应提前把该任务迁到自托管 Intel Mac。
+
+两个 DMG 都应能打开。窗口左边是 iTools，右边是「应用程序」文件夹。正式发布前建议分别在两类 Mac 上试装，确认主窗口、截图和权限提示符合预期。安装前先退出旧版，保留上一版安装包以便回退。
+
+## 创建草稿与正式发布
+
+先确认准备发布的改动已经提交并推送。以下用 `v0.14.0` 举例，每次发版换成新的 `v主版本.次版本.修订号`，各段用十进制整数，不加前导零。
+
+```bash
+git switch master
+git pull --ff-only origin master
+git status --short
+git log -1 --oneline
+```
+
+确认工作区干净，当前提交就是要发布的版本，再推送标签。
+
+```bash
+git tag -a v0.14.0 -m "iTools v0.14.0"
+git push origin refs/tags/v0.14.0
+```
+
+1. 在 [Actions](https://github.com/wtone/itools/actions) 查看测试、打包及草稿创建结果。主程序、访达扩展和两个辅助程序的版本号来自标签，构建号取源码中的构建号加工作流运行序号。版本只写入打包目录，源码清单保持原样。
+2. 在 [Releases](https://github.com/wtone/itools/releases) 打开草稿，整理自动生成的提交摘要，确认安装说明和三个附件齐全。下载两个 DMG 与校验文件到同一目录，运行 `shasum -a 256 -c SHA256SUMS.txt`，两行均应显示 `OK`。
+3. 确认无误后点 **Publish release**，将其作为最新正式版。官网和应用都会读取 [GitHub 最新正式版](https://api.github.com/repos/wtone/itools/releases/latest)。不要更改附件名称。草稿和预发布版不会用于更新。
+
+**出现问题时**，临时网络故障可重跑失败任务。遇到同名草稿或正式版时，工作流会停止以保护现有内容，请先检查已有 Release 及附件。代码有误时修复后使用新版本号，不移动已发布的标签。
+
+## 本地复现
+
+在 Mac 安装 Xcode 和 Python 3.11 或更新版本。工作流使用 Xcode 16.4 和 Python 3.13。每种芯片的首次打包会在 `.build/dmg-release/<架构>` 创建独立 Python 环境，安装锁定版本和哈希的 DMG 构建依赖。
+
+不传 `ARCH` 时默认按本机芯片构建。下面的命令只生成一种架构的安装包。要复现另一份，切换到对应的 Mac，并把 `arm64` 改成 `x86_64`。M 系列 Mac 可以交叉编译 Intel 版，在本机执行 Intel 测试需要 Rosetta。
+
+```bash
+arch=arm64
+ARCH="$arch" ./scripts/test.sh
+ARCH="$arch" ./scripts/release/build.sh v0.14.0
+./scripts/release/notes.sh > "dist/release/v0.14.0/$arch/notes.md"
+(cd "dist/release/v0.14.0/$arch" && shasum -a 256 -c SHA256SUMS.txt)
+```
+
+构建脚本只读挂载对应 DMG，检查拖拽入口、临时签名、版本和二进制架构，包含内置的 7zz。本地打包不会安装应用、推送标签或发布文件。更新说明只包含已提交的记录。
+
+发布包使用临时签名，未接入 Apple Developer ID 和公证。macOS 可能阻止启动，旧授权可能需要重新授予。SHA-256 用于检查下载完整性，不能独立验证发布者身份。详见[权限与签名说明](PERMISSIONS.md)。
+
+## 官网与 GitHub Pages
+
+官网源文件在 [site/](../site/)，截图复用 [docs/screenshots/](screenshots/)。第一次启用时，进入[仓库的 Pages 设置](https://github.com/wtone/itools/settings/pages)，在 **Build and deployment → Source** 选择 **GitHub Actions**，然后在 [Actions → Website](https://github.com/wtone/itools/actions/workflows/pages.yml) 选择 `master` 并点 **Run workflow**。部署地址以任务输出为准，默认是 `https://wtone.github.io/itools/`。[GitHub Pages 工作流说明](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+
+之后推送官网、截图、网站构建脚本或 Pages 工作流到 `master` 会自动测试和部署。页面在访问时读取最新版本，发布新版本无需修改网站。没有正式版、请求失败或附件不完整时，页面保留 GitHub 和源码入口。
+
+本地预览需要 Node.js 和 Python 3。在仓库根目录运行以下命令，然后打开 [本地预览](http://127.0.0.1:8080/)。
+
+```bash
+node --test site/tests/downloads.test.cjs
+./scripts/build-site.sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory .build/website
+```

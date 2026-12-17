@@ -1,0 +1,170 @@
+import AppKit
+import SwiftUI
+import IToolsCore
+
+@MainActor
+final class AppUpdateWindow: NSObject, ObservableObject, NSWindowDelegate {
+    static let shared = AppUpdateWindow()
+
+    enum Phase {
+        case checking, noRelease, upToDate
+        case available(AppUpdate), downloading(AppUpdate), ready(URL)
+        case failed(String)
+    }
+
+    @Published private(set) var phase = Phase.checking
+    private let client: GitHubUpdateClient
+    private let version: String?
+    private var task: Task<Void, Never>?
+    private var window: NSWindow?
+
+    init(client: GitHubUpdateClient = GitHubUpdateClient(),
+         version: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) {
+        self.client = client
+        self.version = version
+    }
+
+    var currentBuild: String {
+        let chip = client.architecture.rawValue == "arm64" ? "Apple 芯片" : "Intel"
+        return (version.map { "v" + $0 } ?? "开发版") + "  ·  " + chip
+    }
+
+    func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let panel = NSWindow(contentViewController: NSHostingController(rootView: AppUpdateView(updater: self)))
+        panel.title = "软件更新"
+        panel.styleMask = [.titled, .closable]
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        window = panel
+        check()
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func check() {
+        task?.cancel()
+        guard let version else {
+            phase = .failed("开发版没有版本号。请在 GitHub 查看正式版本。")
+            return
+        }
+        phase = .checking
+        task = Task {
+            do {
+                let result = try await client.check(currentVersion: version)
+                guard !Task.isCancelled else { return }
+                switch result {
+                case .noRelease: phase = .noRelease
+                case .upToDate: phase = .upToDate
+                case .available(let update): phase = .available(update)
+                }
+            } catch {
+                if !Task.isCancelled { phase = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    func download(_ update: AppUpdate) {
+        guard case .available = phase else { return }
+        phase = .downloading(update)
+        task = Task {
+            do {
+                let downloads = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let dmg = try await client.download(update, into: downloads)
+                guard !Task.isCancelled else { return }
+                phase = .ready(dmg)
+            } catch {
+                if !Task.isCancelled { phase = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    func openInstaller(_ url: URL) {
+        if !NSWorkspace.shared.open(url) {
+            phase = .failed("无法打开安装包。请在「下载」中查看文件，或重新检查更新。")
+        }
+    }
+
+    func close() { window?.close() }
+
+    func windowWillClose(_ notification: Notification) {
+        task?.cancel()
+        task = nil
+        window = nil
+    }
+}
+
+private struct AppUpdateView: View {
+    @ObservedObject var updater: AppUpdateWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("iTools").font(.title2.bold())
+                    Text(updater.currentBuild).foregroundColor(.secondary)
+                }
+                Spacer()
+                Link("所有版本 ↗", destination: GitHubUpdateClient.releasesURL)
+            }
+            Divider()
+            switch updater.phase {
+            case .checking: progress("正在检查 GitHub 上的正式版本…")
+            case .noRelease: message("暂时没有正式版本", detail: "正式发布后就能在这里下载。")
+            case .upToDate: message("已是最新版本", detail: "目前没有比当前版本更新的正式版。")
+            case .failed(let reason): message("更新未完成", detail: reason)
+            case .available(let update):
+                Text("发现新版本 v" + update.version).font(.headline)
+                ScrollView {
+                    Text(verbatim: update.notes.isEmpty ? "可在 GitHub 查看此版本的更新说明。" : update.notes)
+                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
+                Text("下载后会校验 SHA‑256。此版本未经 Apple 公证。").font(.caption).foregroundColor(.secondary)
+            case .downloading(let update):
+                progress("正在下载并校验 " + update.fileName + "…")
+            case .ready(let url):
+                message("已下载并通过 SHA‑256 校验", detail: "打开安装包后，退出 iTools，将新版本拖入 Applications 并确认替换，然后重新打开 iTools。")
+                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.link)
+            }
+            Spacer(minLength: 0)
+            HStack {
+                Spacer()
+                switch updater.phase {
+                case .checking, .downloading:
+                    Button("取消", action: updater.close).keyboardShortcut(.cancelAction)
+                case .available(let update):
+                    Button("稍后", action: updater.close).keyboardShortcut(.cancelAction)
+                    Button("下载更新") { updater.download(update) }.keyboardShortcut(.defaultAction)
+                case .ready(let url):
+                    Button("关闭", action: updater.close).keyboardShortcut(.cancelAction)
+                    Button("打开安装包") { updater.openInstaller(url) }.keyboardShortcut(.defaultAction)
+                case .failed:
+                    Button("关闭", action: updater.close).keyboardShortcut(.cancelAction)
+                    Button("重新检查", action: updater.check).keyboardShortcut(.defaultAction)
+                case .noRelease, .upToDate:
+                    Button("完成", action: updater.close).keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(22).frame(width: 460, height: 332, alignment: .topLeading)
+    }
+
+    private func progress(_ text: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text(text).foregroundColor(.secondary)
+        }
+    }
+
+    private func message(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            Text(detail).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

@@ -4,7 +4,18 @@ import Darwin
 
 final class AdvancedFileTests: XCTestCase {
     var root: URL!
-    var engine: URL { URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Vendor/7zip/7zz") }
+    var engine: URL {
+        #if arch(arm64)
+        let architecture = "arm64"
+        #elseif arch(x86_64)
+        let architecture = "x86_64"
+        #else
+        #error("Unsupported 7-Zip architecture")
+        #endif
+        return URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Vendor/7zip/\(architecture)/7zz")
+    }
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("itools-advanced-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

@@ -2,7 +2,7 @@
 
 一款使用 SwiftUI 和 AppKit 开发的 macOS 菜单栏工具箱，将截图、录屏、剪贴板、访达工具、系统监控和窗口管理集中在一个应用中。界面为中文，功能按需启用，常用操作主要在本机完成。
 
-**[使用速览](docs/QUICK_START.md)** · [主要功能](docs/QUICK_START.md#主要功能) · [设置](docs/QUICK_START.md#设置) · [剪贴板](docs/QUICK_START.md#剪贴板) · [截图](docs/QUICK_START.md#截图)
+**[使用速览](docs/QUICK_START.md)** · [下载与更新](#下载与更新) · [设置](docs/QUICK_START.md#设置) · [剪贴板](docs/QUICK_START.md#剪贴板) · [截图](docs/QUICK_START.md#截图) · [发布指南](docs/RELEASES.md)
 
 ![iTools 主窗口](docs/screenshots/overview-current.png)
 
@@ -93,6 +93,14 @@
 - 从源码构建需要 Xcode 15 / Swift 5.9 或更新版本、macOS SDK 和 Python 3。
 - 部分能力需要在系统设置中授权，详见下方[权限与隐私](#权限与隐私)。Intel 和 macOS 12 的完整实机验收仍需进一步完成。
 
+## 下载与更新
+
+从 [GitHub Releases](https://github.com/wtone/itools/releases) 选择正式版。打开苹果菜单的「关于本机」查看芯片，M 系列下载 `arm64.dmg`，Intel 下载 `x86_64.dmg`。如果还没有正式版，可以[从源码构建](#从源码构建)。
+
+打开 DMG，退出已运行的 iTools，将新版本拖入「应用程序」并确认替换。发布包仅使用临时签名，未经 Apple Developer ID 签名和公证，系统可能阻止启动，更新后可能需要[重新授权](docs/PERMISSIONS.md)。安装前请确认下载来源并核对 SHA-256。
+
+在「设置 → 启动与外观」或菜单栏图标的右键菜单中选择「检查更新…」。iTools 会查询 GitHub 最新正式版，匹配这台 Mac 的芯片。点「下载更新」后，校验通过的 DMG 会保存到「下载」文件夹，点「打开安装包」按上面的步骤安装。
+
 ## 从源码构建
 
 下载或克隆本仓库后，在仓库根目录运行：
@@ -101,16 +109,20 @@
 # 首次在本机创建固定的开发签名身份
 python3 scripts/setup-local-signing.py
 
-# 构建 Intel + Apple Silicon 通用应用
-ARCH=universal ./scripts/build.sh
-
-# 启动构建产物
-open dist/iTools.app
+# 按本机芯片构建并启动
+./scripts/build.sh --open
 ```
 
-构建产物位于 `dist/iTools.app`；`dist/` 不纳入 Git，因此克隆仓库后需要先构建。也可用 `ARCH=arm64 ./scripts/build.sh` 或 `ARCH=x86_64 ./scripts/build.sh` 构建单架构版本。构建脚本编译并签名主程序、Finder 扩展、登录辅助程序及文件操作组件，缓存位于 `.build/`。
+两种芯片共用一套源码，分别编译、测试和打包。默认选择本机芯片，也可显式指定目标。
 
-开发签名身份保存在当前用户的专用钥匙串中，后续构建复用同一身份；它不是 Apple Developer ID 签名或公证。对外分发需自行完成正式签名、公证和目标系统验收；设置正式签名身份的方法见[开发文档](docs/DEVELOPMENT.md)和[签名与权限](docs/PERMISSIONS.md)。建议将应用放在固定位置后再授权，避免多个副本同时运行。
+| 芯片 | 构建命令 | 产物 |
+| --- | --- | --- |
+| Apple 芯片（M 系列） | `ARCH=arm64 ./scripts/build.sh` | `dist/arm64/iTools.app` |
+| Intel | `ARCH=x86_64 ./scripts/build.sh` | `dist/x86_64/iTools.app` |
+
+构建脚本只接受这两种架构。主程序、Finder 扩展、登录辅助程序、文件操作组件和 7-Zip 必须与目标架构一致。两套产物独立存放，连续构建不会互相覆盖。
+
+开发签名身份保存在当前用户的专用钥匙串中，后续本机构建复用同一身份。[GitHub 发布流程](docs/RELEASES.md)单独使用临时签名。需要自行配置 Apple Developer ID 签名和公证时，请参阅[开发文档](docs/DEVELOPMENT.md)和[签名与权限](docs/PERMISSIONS.md)。建议将应用放在固定位置后再授权，避免多个副本同时运行。
 
 ## 首次使用
 
@@ -157,7 +169,7 @@ iTools 跳过已知保密标记及排除列表中的剪贴板内容，但不能�
 ./scripts/test.sh
 
 # 原生界面与截图合成检查；不读取真实桌面或系统剪贴板内容
-ITOOLS_SMOKE_OUTPUT="$PWD/.build/smoke" dist/iTools.app/Contents/MacOS/ITools --smoke-test --capture-editor-check
+ITOOLS_SMOKE_OUTPUT="$PWD/.build/smoke" "dist/$(./scripts/target-arch.sh)/iTools.app/Contents/MacOS/ITools" --smoke-test --capture-editor-check
 
 # 检查静止等待、手动滚动拼接和截图窗口隐藏，仅操作专用测试窗口
 ./scripts/test-scroll-capture-fixture.sh
@@ -176,6 +188,8 @@ Helpers/                登录辅助程序
 Resources/              应用清单、权限与图标资源
 Tests/                  核心测试
 scripts/                构建、签名与验证脚本
+site/                   官网、使用指南及版本下载页面
+.github/workflows/      分芯片测试与打包、Release 草稿及 GitHub Pages
 Vendor/7zip/            7-Zip 组件、许可及对应源码
 ```
 

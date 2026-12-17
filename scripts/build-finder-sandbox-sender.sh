@@ -2,7 +2,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-APP="$ROOT/.build/FinderSandboxSender.app"
+ARCH="$("$ROOT/scripts/target-arch.sh")"
+APP="$ROOT/.build/$ARCH/FinderSandboxSender.app"
 mkdir -p "$APP/Contents/MacOS"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -16,7 +17,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 </dict></plist>
 PLIST
-xcrun swiftc -module-cache-path "$ROOT/.build/module-cache" -target x86_64-apple-macosx12.0 \
+xcrun swiftc -module-cache-path "$ROOT/.build/$ARCH/module-cache" -target "$ARCH-apple-macosx12.0" \
   scripts/finder-sandbox-sender.swift Sources/IToolsCore/FinderLaunchEvent.swift \
   Sources/IToolsCore/FinderBridge.swift Sources/IToolsCore/FinderActions.swift \
   -o "$APP/Contents/MacOS/FinderSandboxSender"

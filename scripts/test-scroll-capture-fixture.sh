@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="${1:-$ROOT/dist/iTools.app}"
+ARCH="$("$ROOT/scripts/target-arch.sh")"
+APP="${1:-$ROOT/dist/$ARCH/iTools.app}"
 FIXTURE="$ROOT/.build/ScrollCaptureFixture.app"
 OUTPUT="$ROOT/.build/scroll-capture-fixture-check"
 mkdir -p "$FIXTURE/Contents/MacOS" "$ROOT/.build/module-cache" "$OUTPUT"

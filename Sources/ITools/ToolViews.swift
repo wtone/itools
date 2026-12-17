@@ -408,6 +408,12 @@ struct SettingsPage: View {
                         NSApp.appearance = value == "system" ? nil : NSAppearance(named: value == "dark" ? .darkAqua : .aqua)
                     }
                 }
+                Divider()
+                HStack {
+                    SettingLabel(title: "软件更新", detail: AppUpdateWindow.shared.currentBuild)
+                    Spacer()
+                    Button("检查更新…") { AppUpdateWindow.shared.show() }
+                }
             case .shortcuts: shortcutOptions
             case .modules: moduleOptions
             case .clipboard:

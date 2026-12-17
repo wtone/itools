@@ -25,7 +25,7 @@ macOS 13 及以上可点「管理系统登录项…」前往系统登录项设�
 
 ## 实现与维护
 
-- 主应用和登录组件均为 Intel `x86_64`，部署目标为 macOS 12.0；构建脚本亦保留 arm64 / universal 选项。
+- 主应用与登录组件使用相同的单一架构，Apple 芯片版为 `arm64`，Intel 版为 `x86_64`，部署目标均为 macOS 12.0。
 - 内置组件位于 `iTools.app/Contents/Library/LoginItems/iTools Login.app`，标识符为 `app.itools.mac.login`。先签组件、再签完整应用。
 - macOS 13+ 使用 `SMAppService.loginItem(identifier:)` 注册、注销及查询；macOS 12 使用 `SMLoginItemSetEnabled` 和 `SMCopyAllJobDictionaries`，只接受对应标识符且 `OnDemand` 为真的作业。
 - 没有安装额外 LaunchAgent 文件，也不使用 shell 或 System Events 自动化修改登录项。

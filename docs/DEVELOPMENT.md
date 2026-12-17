@@ -18,7 +18,7 @@
 
 所有模拟粘贴通过 `AppFocus.paste`：保留目标应用，等待实际激活与修饰键释放，超时或剪贴板变化则取消。准备内容的闭包只在发送前执行，队列成功提交后才移除。可确定的就绪判断放在 `IToolsCore/PasteReadiness.swift`；原生权限自检使用注入状态，不申请系统权限或向其他应用发送按键。焦点断言异步执行，以便主队列处理激活通知。
 
-默认构建复用固定签名；首次开发时运行 `python3 scripts/setup-local-signing.py`，正式发行使用 `SIGN_IDENTITY`。不能再将每次改变身份的 ad-hoc 构建当作常规更新。证书存储、迁移与授权说明见 [PERMISSIONS.md](PERMISSIONS.md)。
+本地开发构建复用固定签名，首次开发时运行 `python3 scripts/setup-local-signing.py`。证书存储、迁移与授权说明见 [PERMISSIONS.md](PERMISSIONS.md)。[GitHub Release 构建](RELEASES.md)显式使用临时签名，独立于本机开发证书，更新后可能需要重新授权。
 
 ## 推荐后续实现顺序
 
@@ -95,7 +95,7 @@ AVCaptureScreenInput 在 macOS 12 上仍可用，新版本推荐 ScreenCaptureKi
 
 直接操作集成测试：`xcrun swift -module-cache-path "$PWD/.build/module-cache" scripts/test-finder-direct.swift /path/iTools.app /path/new-output`。输出目录必须不存在，操作组件需未运行。测试通过真实 Launch Services 投递并实际新建、隐藏、移动、哈希、扫描和压缩临时文件，检查冷 / 热 / 排队请求、重名保留与未打开主程序。仅 Finder reveal 和 Terminal 调用用观察钩子替代，检查传入的准确目录，不读取或改写用户剪贴板。测试与正常数据目录隔离。后台组件闲置 30 分钟退出，剪切及密码仅存在该会话中。
 
-沙盒回归：先执行 `bash scripts/build-finder-sandbox-sender.sh`，再在上述命令末尾增加 `"$PWD/.build/FinderSandboxSender.app/Contents/MacOS/FinderSandboxSender"`。发送器使用 Finder 扩展的同一份沙盒 entitlement，并实际验证自己不能写测试目录；数据变更由后台组件完成。先从沙盒启动真实组件，验证第一次新建 TXT 及第二次重名操作，不启用钩子，Finder 会实际显示这两个合成文件。组件正常退出后，普通测试控制器启动隔离测试会话，再由沙盒发送器投递全部 29 项回归，保护用户剪贴板和废纸篓。NSWorkspace 会忽略沙盒调用方的 launch arguments，实测环境变量也未传入，不能通过它们启用首次启动测试钩子。新输出目录、后台组件完全退出后再跑一次，可验证不同进程的首次请求。普通进程通过不再代替沙盒验证。
+沙盒回归：先执行 `bash scripts/build-finder-sandbox-sender.sh`，再在上述命令末尾增加 `"$PWD/.build/$(./scripts/target-arch.sh)/FinderSandboxSender.app/Contents/MacOS/FinderSandboxSender"`。发送器使用 Finder 扩展的同一份沙盒 entitlement，并实际验证自己不能写测试目录；数据变更由后台组件完成。先从沙盒启动真实组件，验证第一次新建 TXT 及第二次重名操作，不启用钩子，Finder 会实际显示这两个合成文件。组件正常退出后，普通测试控制器启动隔离测试会话，再由沙盒发送器投递全部 29 项回归，保护用户剪贴板和废纸篓。NSWorkspace 会忽略沙盒调用方的 launch arguments，实测环境变量也未传入，不能通过它们启用首次启动测试钩子。新输出目录、后台组件完全退出后再跑一次，可验证不同进程的首次请求。普通进程通过不再代替沙盒验证。
 
 接口依据：Xcode SDK `NSWorkspace.h` 的 OpenConfiguration.appleEvent、arguments、promptsUserIfNeeded、allowsRunningApplicationSubstitution；[Apple 的 URL 接收声明要求](https://developer.apple.com/documentation/appkit/nsapplicationdelegate/application(_:open:))。
 
@@ -112,10 +112,11 @@ Intel AppleSMC user-client 的传感器协议不是稳定公开 API；SystemBrid
 设置 SIGN_IDENTITY 为开发者自己的 Developer ID Application 证书名称后运行构建脚本。脚本会先签扩展再签主应用，并启用 hardened runtime 与 timestamp。
 
 ~~~sh
-SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/build.sh
-ditto -c -k --keepParent dist/iTools.app dist/iTools.zip
-xcrun notarytool submit dist/iTools.zip --keychain-profile YOUR_PROFILE --wait
-xcrun stapler staple dist/iTools.app
+arch="$(./scripts/target-arch.sh)"
+ARCH="$arch" SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/build.sh
+ditto -c -k --keepParent "dist/$arch/iTools.app" "dist/$arch/iTools.zip"
+xcrun notarytool submit "dist/$arch/iTools.zip" --keychain-profile YOUR_PROFILE --wait
+xcrun stapler staple "dist/$arch/iTools.app"
 ~~~
 
 这些命令只作为发布说明，项目并未持有证书、提交公证或上传产物。不要为让未签名应用运行而要求用户关闭 Gatekeeper/SIP。

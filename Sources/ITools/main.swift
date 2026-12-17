@@ -220,6 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupMainMenu() {
         let main = NSMenu(); let appItem = NSMenuItem(); let appMenu = NSMenu()
         appMenu.addItem(withTitle: "关于 iTools", action: #selector(about), keyEquivalent: "")
+        appMenu.addItem(withTitle: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "设置…", action: #selector(settings), keyEquivalent: ",")
         appMenu.addItem(withTitle: "隐藏 iTools", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -326,6 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         metricsItem.submenu = metricsMenu; menu.addItem(metricsItem)
         add("设置…", menu: menu) { self.model.navigate(.settings) }
+        add("检查更新…", menu: menu) { self.checkForUpdates() }
         add("退出 iTools", menu: menu) { NSApp.terminate(nil) }
     }
     private func add(_ title: String, menu: NSMenu, action: @escaping () -> Void) {
@@ -334,8 +336,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func runMenu(_ sender: NSMenuItem) { menuActions[sender.tag]?() }
     @objc private func settings() { model.navigate(.settings) }
+    @objc private func checkForUpdates() { Task { @MainActor in AppUpdateWindow.shared.show() } }
     @objc private func about() {
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "iTools", .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版", .credits: NSAttributedString(string: "Intel Mac 工具箱\nmacOS 12 Monterey 及以上\n独立实现 · 本机处理")])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "iTools", .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版", .credits: NSAttributedString(string: "Intel 与 Apple 芯片 Mac 工具箱\nmacOS 12 Monterey 及以上\n独立实现 · 本机处理")])
     }
     private func registerShortcuts() { model.shortcuts.start() }
     func application(_ application: NSApplication, open urls: [URL]) {

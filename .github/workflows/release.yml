@@ -1,0 +1,113 @@
+name: iTools · Tests and release
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+    paths:
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'Extensions/**'
+      - 'Helpers/**'
+      - 'Resources/**'
+      - 'Vendor/**'
+      - 'Package.swift'
+      - 'scripts/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '测试版本号，如 v0.14.0。仅打包，不创建标签或 Release'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: itools-release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    if: github.event.deleted != true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      ARCH: ${{ matrix.arch }}
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release source
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          git merge-base --is-ancestor HEAD origin/master
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
+      - name: Check native architecture and run tests
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          shasum -a 256 -c Vendor/7zip/SHA256SUMS.txt
+          ./scripts/test.sh
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        with:
+          python-version: '3.13'
+      - name: Build and verify ${{ matrix.arch }} disk image
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        run: |
+          ./scripts/release/build.sh "$TAG"
+          ./scripts/release/notes.sh > "dist/release/$TAG/$ARCH/notes.md"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        with:
+          name: itools-dmg-${{ matrix.arch }}
+          path: dist/release/${{ env.TAG }}/${{ matrix.arch }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  draft:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: itools-dmg-*
+          path: assets
+      - name: Verify artifacts and create draft
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          arm="iTools-${TAG#v}-arm64.dmg"
+          intel="iTools-${TAG#v}-x86_64.dmg"
+          mv "itools-dmg-arm64/$arm" "itools-dmg-x86_64/$intel" .
+          cat itools-dmg-{arm64,x86_64}/SHA256SUMS.txt > SHA256SUMS.txt
+          sha256sum "$arm" "$intel" | diff - SHA256SUMS.txt
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<< "$existing"; then
+            echo "::error::A draft or release for $TAG already exists. Review it before retrying."
+            exit 1
+          fi
+          gh release create "$TAG" --verify-tag --draft --title "iTools $TAG" \
+            --notes-file itools-dmg-arm64/notes.md "$arm" "$intel" SHA256SUMS.txt

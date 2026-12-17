@@ -1,6 +1,6 @@
 # iTools 设计与架构
 
-面向继续使用 Intel Mac 的用户：一处管理、按需运行、本机处理、低负担。最低部署 macOS 12，避免 SwiftUI NavigationSplitView、MenuBarExtra 等新版系统依赖。2026-10-07 验证环境为 Apple Silicon / macOS 15.8.1 / Xcode 16.4；通用版同时编译 x86_64 和 arm64，最低部署目标仍为 macOS 12。
+面向 Intel 和 Apple 芯片 Mac，统一管理、按需运行，常用操作在本机完成。最低部署 macOS 12，避免 SwiftUI NavigationSplitView、MenuBarExtra 等新版系统依赖。两类芯片共用源码，分别构建和测试 `x86_64` 与 `arm64`，每个安装包只包含一种架构。
 
 ## 界面
 
