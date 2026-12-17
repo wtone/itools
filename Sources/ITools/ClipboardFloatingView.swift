@@ -6,7 +6,6 @@ struct ClipboardFilterTabs: View {
     let kind: String
     let group: String
     let select: (String, String) -> Void
-    @State private var hovered: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let tabs = [("全部", "square.grid.2x2.fill"), ("文字", "text.alignleft"), ("图片", "photo"),
                         ("文件", "folder.fill"), ("收藏", "heart.fill")]
@@ -23,7 +22,6 @@ struct ClipboardFilterTabs: View {
         HStack(spacing: 5) {
             ForEach(tabs, id: \.0) { title, icon in
                 let active = current == title
-                let over = hovered == title
                 let color = ClipboardPanelPalette.filter(title)
                 Button { choose(title) } label: {
                     HStack(spacing: 4) {
@@ -32,21 +30,17 @@ struct ClipboardFilterTabs: View {
                     }
                     .foregroundColor(ClipboardPanelPalette.headerInk)
                     .frame(width: 56, height: 27)
-                    .background(color.opacity(over ? 0.27 : active ? 0.19 : 0.07), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(color.opacity(over || active ? 0.92 : 0.18),
-                                                                             lineWidth: over || active ? 1.5 : 0.75))
+                    .background(color.opacity(active ? 0.19 : 0.07), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(color.opacity(active ? 0.92 : 0.18),
+                                                                             lineWidth: active ? 1.5 : 0.75))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel(title).accessibilityAddTraits(active ? .isSelected : [])
-                .onHover { inside in
-                    if inside { hovered = title } else if hovered == title { hovered = nil }
-                }
                 .modifier(HoverNavigation { choose(title) })
                 .help("悬停或点击筛选" + title)
             }
         }
         .fixedSize()
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: current)
         .onChange(of: group) { value in
             if value == "收藏" { choose("收藏") }

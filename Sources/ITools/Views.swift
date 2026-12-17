@@ -146,7 +146,7 @@ private struct MainSidebar: View {
                         }
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                    .modifier(HoverNavigation(delay: 35, sidebarItem: true) {
+                    .modifier(HoverNavigation(delay: 35) {
                         guard model.page != .capture || model.capture.document.editingTextID == nil else { return }
                         select(page)
                     })

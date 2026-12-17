@@ -214,7 +214,6 @@ footer .brand { font-size: 20px; }
 @media (hover:hover) {
   nav a:hover, footer a:hover, summary:hover, .zoom:hover, dialog button:hover, .copy-tool:hover { color: var(--blue); }
   .button:hover { transform: translateY(-2px); background: #1749ca; }
-  #tools button:not([aria-selected="true"]):hover { background: #e7edf7; }
   .text-link:hover, details a:hover, #assets a:not(.button):hover { text-decoration: underline; text-underline-offset: 4px; }
   .art:hover img { transform: translateY(-5px) rotate(1.5deg); }
 }

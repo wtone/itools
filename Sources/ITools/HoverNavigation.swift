@@ -3,7 +3,6 @@ import AppKit
 
 struct HoverNavigation: ViewModifier {
     var delay: UInt64 = 75
-    var sidebarItem = false
     var allowed = true
     let select: () -> Void
     @Environment(\.isEnabled) private var enabled
@@ -19,11 +18,6 @@ struct HoverNavigation: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background {
-                if sidebarItem && enteredWindow != nil {
-                    RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.09))
-                }
-            }
             .onHover { enteredWindow = $0 ? activeWindow : nil }
             .onChange(of: activeState) { _ in enteredWindow = nil }
             .onChange(of: allowed && enabled) { if !$0 { enteredWindow = nil } }
