@@ -2,6 +2,63 @@ import AppKit
 import IToolsCore
 
 enum CaptureTextSmokeChecks {
+    static func checkEditorRecognition(image: NSImage) throws {
+        let service = CaptureService()
+        let document = AnnotationDocument(image: image)
+        service.document = document
+        defer { service.recognitionPanel?.close() }
+        func wait() throws {
+            let deadline = Date().addingTimeInterval(60)
+            while service.busy && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            guard !service.busy else { throw UserFacingError("Smoke: editor OCR timed out") }
+        }
+        let mask = Annotation(tool: .redact, points: [.init(x: 15, y: 220), .init(x: 600, y: 315)], color: .black, width: 4)
+        service.recognize(presentResult: true)
+        try wait()
+        let revision = service.editorRevision
+        document.tool = .redact
+        guard service.recognizedText.localizedCaseInsensitiveContains("Intel"),
+              let panel = service.recognitionPanel, panel.isVisible else {
+            throw UserFacingError("Smoke: editor OCR or its panel lost the original line")
+        }
+        document.add(mask)
+        service.editRecognizedText("stale editor callback", revision: revision)
+        service.showRecognitionResult(translate: true)
+        guard service.recognitionOutdated, service.recognizedText.isEmpty, service.previousTextDraft == nil,
+              !panel.isVisible, service.recognitionPanel == nil else {
+            throw UserFacingError("Smoke: redaction retained stale OCR or reopened an old translation")
+        }
+        service.recognize()
+        try wait()
+        guard !service.recognitionOutdated, !service.recognizedText.localizedCaseInsensitiveContains("Intel"),
+              service.recognizedText.localizedCaseInsensitiveContains("Monterey") else {
+            throw UserFacingError("Smoke: OCR did not read the redacted pixels")
+        }
+        document.undo()
+        guard service.recognizedText.isEmpty else { throw UserFacingError("Smoke: undo retained OCR") }
+        service.recognize(presentResult: true)
+        document.redo() // Change the pixels before the main queue receives the result.
+        try wait()
+        guard service.recognitionOutdated, service.recognizedText.isEmpty, service.recognitionPanel == nil else {
+            throw UserFacingError("Smoke: late OCR overwrote a redaction")
+        }
+        service.recognize()
+        try wait()
+        service.editRecognizedText("manual correction", revision: service.editorRevision)
+        document.crop(to: CGRect(x: 0, y: 0, width: 300, height: 130))
+        guard service.recognizedText.isEmpty, service.previousTextDraft == "manual correction" else {
+            throw UserFacingError("Smoke: crop retained active OCR or lost an edited draft")
+        }
+        service.recognize(presentResult: true, source: AnnotationDocument(image: image))
+        document.undo()
+        try wait()
+        guard service.recognitionPanel?.isVisible == true, service.recognizedText.isEmpty,
+              service.previousTextDraft == "manual correction" else {
+            throw UserFacingError("Smoke: separate screen OCR replaced an unsaved editor draft")
+        }
+        print("PASS: editor OCR invalidates on redaction, crop, undo/redo and late callbacks; revised pixels, drafts and independent screen OCR verified")
+    }
+
     private static func checkPinPlacement() throws {
         let screen = CGRect(x: -1400, y: -90, width: 1400, height: 900)
         let initial = CGRect(x: -900, y: 240, width: 400, height: 220)
@@ -43,6 +100,7 @@ enum CaptureTextSmokeChecks {
     }
 
     static func run(image: NSImage) throws {
+        try checkEditorRecognition(image: image)
         try checkPinPlacement()
         guard CaptureTextResult.source(for: "文字")?.hasPrefix("zh") == true, CaptureTextResult.source(for: "Copy") == "en" else {
             throw UserFacingError("Smoke: short Chinese or English selection has no explicit translation source")

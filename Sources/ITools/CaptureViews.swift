@@ -56,14 +56,31 @@ struct CapturePage: View {
                 }.font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary)
                 if capture.document.image != nil { EditorView(capture: capture, document: capture.document).padding(16).instrumentSurface() }
                 else { EmptyState(icon: "viewfinder", title: "从一张截图开始", detail: "框选后可直接标注，按 Esc 取消。长截图时点「标注」可编辑长图。") }
-                if !capture.recognizedText.isEmpty {
+                if capture.recognitionOutdated {
+                    HStack {
+                        Label("图片已修改，原识别结果已失效", systemImage: "text.viewfinder")
+                        Spacer()
+                        Button("重新识别") { capture.recognize() }.disabled(capture.busy)
+                    }.padding(14).instrumentSurface()
+                } else if !capture.recognizedText.isEmpty {
+                    let revision = capture.editorRevision
                     SectionBlock(title: "识别结果", detail: "文字与二维码内容") {
-                        TextEditor(text: $capture.recognizedText).font(.system(size: 13)).frame(height: 120).border(Color.secondary.opacity(0.2))
+                        TextEditor(text: Binding(get: { capture.recognizedText }, set: { capture.editRecognizedText($0, revision: revision) }))
+                            .id(revision).font(.system(size: 13)).frame(height: 120).border(Color.secondary.opacity(0.2))
                         HStack {
-                            Button("复制文字") { copyText(capture.recognizedText) }
+                            Button("复制文字") {
+                                guard revision == capture.editorRevision, !capture.recognizedText.isEmpty else { return }
+                                copyText(capture.recognizedText)
+                            }
                             Button("翻译") { capture.showRecognitionResult(translate: true) }
                         }
                     }
+                }
+                if let draft = capture.previousTextDraft {
+                    DisclosureGroup("查看修改前的手动草稿（可能包含已遮盖内容）") {
+                        Text(draft).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        Button("丢弃旧草稿") { capture.previousTextDraft = nil }
+                    }.padding(14).instrumentSurface()
                 }
                 if !capture.pickedColor.isEmpty { Text("最近取色：" + capture.pickedColor).font(.system(size: 12)).textSelection(.enabled) }
                 if !capture.recent.isEmpty {

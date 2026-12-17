@@ -38,6 +38,10 @@ final class ClipboardService: ObservableObject {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
         }
+        func excludes(_ source: String?) -> Bool {
+            guard let source else { return !identifiers.isEmpty }
+            return identifiers.contains { $0.caseInsensitiveCompare(source) == .orderedSame }
+        }
     }
     private let defaults: UserDefaults
     @Published private(set) var rules: Rules
@@ -55,7 +59,10 @@ final class ClipboardService: ObservableObject {
     }
     @Published private(set) var lastSkip: SkipReason?
     private var timer: Timer?
-    private var changeCount = NSPasteboard.general.changeCount
+    private let pasteboard: NSPasteboard
+    private var changeCount = 0
+    private var activeSource: String?
+    private var activation: AnyCancellable?
     private let saveQueue = DispatchQueue(label: "itools.clipboard.storage", qos: .utility)
     @Published private(set) var stack: [QueuedClip] = []
     @Published private(set) var lastSent: QueuedClip?
@@ -69,8 +76,9 @@ final class ClipboardService: ObservableObject {
         let type: ClipKind? = kind == "文字" ? .text : kind == "图片" ? .image : kind == "文件" ? .files : nil
         return entries.filter { ClipboardPanelRules.matches($0, query: query, kind: type, group: group) }
     }
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, pasteboard: NSPasteboard = .general) {
         self.defaults = defaults
+        self.pasteboard = pasteboard
         let saved = Rules(maxCount: defaults.object(forKey: "clipboard.maxCount") as? Int ?? 300,
                           retentionDays: defaults.object(forKey: "clipboard.retention") as? Int ?? 30,
                           excludedApps: defaults.string(forKey: "clipboard.exclusions") ?? "com.agilebits.onepassword7,com.1password.1password,com.bitwarden.desktop,com.apple.keychainaccess")
@@ -82,21 +90,47 @@ final class ClipboardService: ObservableObject {
     }
     func start() { configure() }
     private func configure() {
-        timer?.invalidate(); timer = nil
-        changeCount = NSPasteboard.general.changeCount
+        stopMonitoring()
         guard enabled else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in self?.poll() }
+        activeSource = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        changeCount = pasteboard.changeCount
+        activation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .sink { [weak self] notification in
+                let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                self?.applicationActivated(app?.bundleIdentifier)
+            }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
+            guard let self, self.changeCount != self.pasteboard.changeCount else { return }
+            self.poll(source: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        }
         timer?.tolerance = 0.2
     }
-    func stop() { timer?.invalidate(); timer = nil; hideQueueProgress() }
-    private func poll() {
-        let pb = NSPasteboard.general
-        guard changeCount != pb.changeCount else { return }
-        changeCount = pb.changeCount
-        record(pb, source: NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "未知应用")
+    private func stopMonitoring() {
+        activation = nil
+        timer?.invalidate(); timer = nil
     }
-    func record(_ pb: NSPasteboard, source: String) {
-        guard !rules.identifiers.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }) else { return }
+    func stop() { stopMonitoring(); hideQueueProgress() }
+
+    func applicationActivated(_ source: String?) {
+        // A copy can precede the next timer tick by several app switches. Discard
+        // unclaimed changes on either side of an exclusion without reading the payload.
+        if rules.excludes(activeSource) || rules.excludes(source) {
+            changeCount = pasteboard.changeCount
+        }
+        activeSource = source
+    }
+    func poll(source: String?) {
+        // The timer can run before the workspace notification for the same switch.
+        if source != activeSource { applicationActivated(source) }
+        let count = pasteboard.changeCount
+        guard count != changeCount else { return }
+        changeCount = count
+        record(pasteboard, source: source, change: count)
+    }
+    func record(_ pb: NSPasteboard, source: String?, change: Int? = nil) {
+        guard !rules.excludes(source) else { return }
+        let source = source ?? "未知应用"
+        let version = change ?? pb.changeCount
         let sensitive: Set<String> = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType", "com.agilebits.onepassword"]
         guard !(pb.types ?? []).contains(where: { sensitive.contains($0.rawValue) }) else { return }
         guard !(pb.pasteboardItems ?? []).contains(where: { item in item.types.contains { sensitive.contains($0.rawValue) } }) else { return }
@@ -115,6 +149,7 @@ final class ClipboardService: ObservableObject {
             }
             entry = ClipEntry(kind: .text, text: text, source: source, payload: parts)
         } else { return }
+        guard pb.changeCount == version else { return }
         guard entry.byteCount <= 10 * 1024 * 1024 else { lastSkip = .oversized; return }
         let result = policy.recording(entry, in: entries)
         guard result.retained else {
@@ -230,6 +265,7 @@ final class ClipboardService: ObservableObject {
         defaults.set(next.maxCount, forKey: "clipboard.maxCount")
         defaults.set(next.retentionDays, forKey: "clipboard.retention")
         defaults.set(next.excludedApps, forKey: "clipboard.exclusions")
+        if next.excludedApps != rules.excludedApps { changeCount = pasteboard.changeCount }
         rules = next
         ruleDraft = next
         NoticeCenter.shared.success(count == 0 ? "剪贴板规则已保存" : "规则已保存，已清理 \(count) 条记录")

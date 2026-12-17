@@ -6,7 +6,7 @@ enum ClipboardSafetySmokeChecks {
         let domain = "iTools.clipboard.tests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: domain)!
         let pb = NSPasteboard.withUniqueName()
-        let service = ClipboardService(defaults: defaults)
+        let service = ClipboardService(defaults: defaults, pasteboard: pb)
         let original = service.entries
         defer {
             service.entries = original
@@ -47,6 +47,31 @@ enum ClipboardSafetySmokeChecks {
         try require(restarted.entries.map(\.id) == ids && restarted.rules.identifiers.count == 1, "application exclusion")
         restarted.flush()
         print("PASS: isolated clipboard draft, changing removal count, cancel, stale confirmation, saved exclusions, restart and pins")
+
+        let allowed = "app.allowed", excluded = "APP.EXCLUDED"
+        func write(_ value: String) {
+            pb.clearContents()
+            pb.setString(value, forType: .string)
+        }
+        service.applicationActivated(allowed)
+        service.applicationActivated(excluded)
+        write("excluded between two polls")
+        service.applicationActivated(allowed)
+        service.poll(source: allowed)
+        service.applicationActivated(excluded)
+        write("timer before activation notification")
+        service.poll(source: allowed)
+        write("uncertain source")
+        service.applicationActivated(nil)
+        service.poll(source: allowed)
+        service.flush()
+        try require(service.entries.map(\.id) == ids && Storage.load([ClipEntry].self, "clipboard.json", fallback: []).map(\.id) == ids,
+                    "an excluded or ambiguous change crossed an app switch")
+        write("ordinary follow-up")
+        service.poll(source: allowed)
+        try require(service.entries.first?.text == "ordinary follow-up" && service.entries.first?.source == allowed,
+                    "activation guard blocked the next ordinary copy")
+        print("PASS: excluded app switches, timer before notification, unknown source, disk contents and next permitted copy")
 
         service.entries = service.entries.map { var pin = $0; pin.pinned = true; return pin }
         record("cannot fit")

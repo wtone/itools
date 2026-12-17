@@ -14,11 +14,11 @@ enum ScrollingCaptureSmokeChecks {
             return image
         }
     }
-    private static func image(offset: Int, blank: Bool = false) -> CGImage {
+    private static func image(offset: Int, blank: Bool = false, footer: Int = 0) -> CGImage {
         let width = 320, height = 240
         var bytes = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height { for x in 0..<width {
-            let source = y < 30 ? y : x < 90 ? y + 20_000 : offset + y - 30
+            let source = y >= height - footer ? y + 50_000 : y < 30 ? y : x < 90 ? y + 20_000 : offset + y - 30
             let p = (y * width + x) * 4
             for channel in 0..<3 { bytes[p+channel] = blank ? 20 : UInt8((source * (channel * 6 + 7) + x * (channel * 4 + 3)) % 220 + 16) }
         } }
@@ -33,6 +33,7 @@ enum ScrollingCaptureSmokeChecks {
     static func run(destination: URL) throws {
         try checkNativeLayout(destination: destination)
         try checkLiveAnnotations()
+        try checkFooterRedactions()
         try checkTemporaryPins()
         let directFeed = Feed(offset: 65)
         let firstViewport = AnnotationDocument(image: NSImage(cgImage: image(offset: 0), size: .zero))
@@ -156,6 +157,58 @@ enum ScrollingCaptureSmokeChecks {
         print("PASS: temporary long pins from live capture and editor Space preserve privacy after annotation and resume")
     }
 
+    private static func checkFooterRedactions() throws {
+        let feed = Feed()
+        feed.set(image(offset: 0, footer: 12))
+        let document = AnnotationDocument(image: NSImage(cgImage: feed.read(), size: .zero))
+        let controller = ScrollingCaptureController(document: document, frameProvider: { _, _ in feed.read() })
+        var output: ScrollingCaptureController.Output?
+        controller.prepareSyntheticCheck(autoStart: true) { output = $0 }
+        defer { controller.cancel() }
+        try wait { controller.started && !controller.processing }
+        controller.togglePause(); controller.annotate()
+        for (i, top) in [11, 12, 13, 16].enumerated() {
+            let x = CGFloat(100 + i * 50)
+            let points = [CGPoint(x: x, y: 2), CGPoint(x: x + 40, y: CGFloat(top))]
+            document.add(.init(tool: .redact, points: i == 2 ? points.reversed() : points, color: .black, width: 2))
+        }
+        document.undo()
+        controller.resumeCapture()
+        feed.set(image(offset: 65, footer: 12))
+        try wait { controller.count == 2 && !controller.processing }
+        controller.togglePause(); controller.annotate()
+        document.redo()
+        let split = document.marks
+        document.undo()
+        guard split.count == 6, Set(split.map(\.id)).count == 6, document.marks == Array(split.prefix(4)) else {
+            throw UserFacingError("Smoke: undo did not remove both parts of one crossing mask")
+        }
+        document.redo()
+        controller.resumeCapture()
+        feed.set(image(offset: 130, footer: 12))
+        controller.finish(as: .pin)
+        try wait { output != nil }
+        let board = NSPasteboard.withUniqueName(), service = CaptureService()
+        defer { board.releaseGlobally(); service.pins.first?.close() }
+        guard let result = output, result.frames == 3 else { throw UserFacingError("Smoke: missing final footer frame") }
+        try service.acceptRegionCapture(result.document, scrollingFrames: result.frames, disposition: result.disposition, pasteboard: board)
+        guard let png = board.data(forType: .png), let rep = NSBitmapImageRep(data: png),
+              let saved = service.recent.first(where: { $0.lastPathComponent.hasPrefix("Long-") }),
+              try Data(contentsOf: saved) == png, service.pins.first?.image.png == png else {
+            throw UserFacingError("Smoke: footer export, clipboard and pin differ")
+        }
+        func black(_ x: Int, _ y: Int) -> Bool {
+            guard let c = rep.colorAt(x: x, y: rep.pixelsHigh - 1 - y)?.usingColorSpace(.deviceRGB) else { return false }
+            return c.alphaComponent == 1 && c.redComponent == 0 && c.greenComponent == 0 && c.blueComponent == 0
+        }
+        for x in [120, 170, 220, 270] {
+            guard black(x, 6), !black(x, 40), black(x, 142) == (x >= 220) else {
+                throw UserFacingError("Smoke: footer or body redaction moved off its original pixels")
+            }
+        }
+        print("PASS: 12 px footer, masks ending at 11/12/13/16 px survive repeated scrolling, undo/redo, PNG, pin and clipboard")
+    }
+
     private static func checkLiveAnnotations() throws {
         let feed = Feed()
         let document = AnnotationDocument(image: NSImage(cgImage: feed.read(), size: .zero))
@@ -229,7 +282,7 @@ enum ScrollingCaptureSmokeChecks {
         let footer = Annotation(tool: .redact, points: [.init(x: 10, y: 2), .init(x: 50, y: 11)], color: .black, width: 2)
         let anchored = AnnotationDocument(image: NSImage(cgImage: image(offset: 0), size: .zero))
         anchored.marks = [first, footer]
-        anchored.updateScrollingImage(document.image!, footerHeight: 12)
+        anchored.updateScrollingImage(document.image!, insertions: [(130, 12)])
         guard anchored.marks[0].bounds.minY == 310, anchored.marks[1] == footer else {
             throw UserFacingError("Smoke: growing the image displaced a fixed footer annotation")
         }

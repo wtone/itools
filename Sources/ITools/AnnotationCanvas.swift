@@ -61,16 +61,32 @@ final class AnnotationDocument: ObservableObject {
             self.image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         } else { self.image = image }
     }
-    func updateScrollingImage(_ image: NSImage, footerHeight: Int) {
-        let growth = image.size.height - (self.image?.size.height ?? image.size.height)
-        // AppKit measures from the bottom. New rows go above the fixed footer.
+    func updateScrollingImage(_ image: NSImage, insertions: [(pixels: Int, footerHeight: Int)]) {
+        // Keep the same fragment IDs in the live canvas and its undo/redo snapshots.
+        var fragments = Array(repeating: [UUID: UUID](), count: insertions.count)
         func shifted(_ marks: [Annotation]) -> [Annotation] {
-            guard growth != 0 else { return marks }
-            return marks.map { mark in
-                if footerHeight > 0, mark.bounds.maxY <= CGFloat(footerHeight) { return mark }
-                var moved = mark
-                moved.points = mark.points.map { CGPoint(x: $0.x, y: $0.y + growth) }
-                return moved
+            guard !marks.isEmpty else { return [] }
+            return insertions.enumerated().reduce(marks) { current, step in
+                let boundary = CGFloat(step.element.footerHeight), growth = CGFloat(step.element.pixels)
+                return current.flatMap { mark -> [Annotation] in
+                    // Redaction fragments can be thinner than the one-pixel hit-test bounds.
+                    if boundary > 0, mark.tool == .redact ? mark.points.allSatisfy({ $0.y <= boundary }) : mark.bounds.maxY <= boundary {
+                        return [mark]
+                    }
+                    var moved = mark
+                    // New rows go between the fixed footer and the original body. Cover both
+                    // pieces of a crossing redaction without obscuring the inserted rows.
+                    guard boundary > 0, mark.tool == .redact, mark.bounds.minY < boundary else {
+                        moved.points = mark.points.map { CGPoint(x: $0.x, y: $0.y + growth) }
+                        return [moved]
+                    }
+                    var fixed = mark
+                    fixed.id = fragments[step.offset][mark.id] ?? UUID()
+                    fragments[step.offset][mark.id] = fixed.id
+                    fixed.points = mark.points.map { CGPoint(x: $0.x, y: min($0.y, boundary)) }
+                    moved.points = mark.points.map { CGPoint(x: $0.x, y: max($0.y, boundary) + growth) }
+                    return [fixed, moved]
+                }
             }
         }
         // Undo and redo edit annotations on the latest capture, never the capture itself.

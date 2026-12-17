@@ -39,6 +39,7 @@ final class ScrollingCaptureController: ObservableObject {
     private var selectionSession: UUID?
     private var captureRect = CGRect.zero
     private var stitcher = ScrollingStitcher()
+    private var pendingInsertions: [(pixels: Int, footerHeight: Int)] = []
     private var generation = 0
     private var finalSample = false
     private var startAfterFirstSample = false
@@ -260,6 +261,14 @@ final class ScrollingCaptureController: ObservableObject {
                 case .added(let pixels):
                     self.count = stitcher.count; self.height = stitcher.height
                     self.lastGrowth = stitcher.count > 1 ? pixels : 0
+                    if stitcher.count > 1 {
+                        // A changing footer moves the insertion point between editor visits.
+                        if self.pendingInsertions.last?.footerHeight == stitcher.footerHeight {
+                            self.pendingInsertions[self.pendingInsertions.count - 1].pixels += pixels
+                        } else {
+                            self.pendingInsertions.append((pixels, stitcher.footerHeight))
+                        }
+                    }
                     self.needsRealignment = false
                     self.preview = thumbnail
                     if !self.paused && !self.finishing {
@@ -322,7 +331,8 @@ final class ScrollingCaptureController: ObservableObject {
     }
     private func updateDocument() -> Bool {
         guard let frame = stitcher.output, let image = Self.image(frame) else { return false }
-        document.updateScrollingImage(image, footerHeight: stitcher.footerHeight)
+        document.updateScrollingImage(image, insertions: pendingInsertions)
+        pendingInsertions.removeAll()
         return true
     }
     private func showEditor() {

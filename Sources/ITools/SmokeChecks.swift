@@ -126,7 +126,7 @@ enum SmokeChecks {
               RegionCaptureController.windowsToRestore(hidden, cancelled: true) == hidden else {
             throw UserFacingError("Smoke: completing a screenshot restores the main window or cancellation loses it")
         }
-        captureService.recognizedText = "旧识别结果"
+        captureService.editRecognizedText("旧识别结果", revision: captureService.editorRevision)
         let imported = destination.appendingPathComponent("stitch-import.png")
         try image.png!.write(to: imported)
         try captureService.exportImage(to: destination.appendingPathComponent("editor-saved.png"))

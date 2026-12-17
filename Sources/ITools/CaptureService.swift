@@ -6,7 +6,9 @@ import UniformTypeIdentifiers
 import IToolsCore
 
 final class CaptureService: ObservableObject {
-    @Published var document = AnnotationDocument()
+    @Published var document = AnnotationDocument() {
+        didSet { if document !== oldValue { observeEditor() } }
+    }
     private weak var savedImage: NSImage?
     private var savedMarks: [Annotation] = []
     var hasUnsavedChanges: Bool {
@@ -17,14 +19,18 @@ final class CaptureService: ObservableObject {
         document = next
         savedImage = saved ? next.image : nil
         savedMarks = saved ? next.marks : []
-        recognizedText = ""
     }
 
     // A global screenshot can finish while the main editor still has a draft.
     private func receiveCapture(_ result: AnnotationDocument, saved: Bool) {
         if !hasUnsavedChanges { setDocument(result, saved: saved) }
     }
-    @Published var recognizedText = ""
+    private var editorChanges: AnyCancellable?
+    private(set) var editorRevision = 0
+    private var textWasEdited = false
+    @Published private(set) var recognizedText = ""
+    @Published private(set) var recognitionOutdated = false
+    @Published var previousTextDraft: String?
     @Published var busy = false
     @Published var recent: [URL] = []
     @Published var pickedColor = ""
@@ -36,10 +42,40 @@ final class CaptureService: ObservableObject {
     private(set) weak var lessonPin: PinnedImagePanel?
     private(set) var resultPanel: QuickResultPanel?
     private(set) var resultEditors: [PinnedImagePanel] = []
-    private var recognitionPanel: FloatingToolPanel?
+    private(set) var recognitionPanel: FloatingToolPanel?
+    private var panelFollowsEditor = false
     var onShow: (() -> Void)?
     var folder: URL { Storage.url("Captures") }
-    init() { refreshRecent() }
+    init() { observeEditor(); refreshRecent() }
+
+    private func observeEditor() {
+        invalidateRecognition()
+        recognitionOutdated = false
+        previousTextDraft = nil
+        editorChanges = document.$image.dropFirst().map { _ in () }
+            .merge(with: document.$marks.dropFirst().map { _ in () })
+            .sink { [weak self] in self?.invalidateRecognition() }
+    }
+
+    private func invalidateRecognition() {
+        editorRevision &+= 1
+        if panelFollowsEditor {
+            recognitionPanel?.close()
+            recognitionPanel = nil
+            panelFollowsEditor = false
+        }
+        guard !recognizedText.isEmpty else { return }
+        if textWasEdited { previousTextDraft = recognizedText }
+        textWasEdited = false
+        recognizedText = ""
+        recognitionOutdated = true
+    }
+
+    func editRecognizedText(_ text: String, revision: Int) {
+        guard revision == editorRevision, text != recognizedText else { return }
+        recognizedText = text
+        textWasEdited = true
+    }
     func refreshRecent() {
         recent = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])) ?? [])
             .filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
@@ -333,22 +369,39 @@ final class CaptureService: ObservableObject {
     func recognize(presentResult: Bool = false, source: AnnotationDocument? = nil) {
         let target = source ?? document
         guard !busy, let image = target.render()?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        // Screen OCR can run separately when the main editor has an unsaved draft.
+        let followsEditor = target === document, revision = editorRevision
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let text = try CaptureTextRecognition.recognize(image, includeCodes: true).text
-                DispatchQueue.main.async {
-                    self.busy = false
-                    if target === self.document { self.recognizedText = text }
-                    if presentResult { self.showRecognitionResult(text: text) }
-                    NoticeCenter.shared.success(text.isEmpty ? "未识别到文字或二维码，试试更清晰的图片" : "文字识别完成，内容仅在本机处理")
+            let result = Result { try CaptureTextRecognition.recognize(image, includeCodes: true).text }
+            DispatchQueue.main.async {
+                self.busy = false
+                if followsEditor {
+                    guard target === self.document else { return }
+                    guard revision == self.editorRevision else { self.recognitionOutdated = true; return }
                 }
-            } catch { DispatchQueue.main.async { self.busy = false }; NoticeCenter.shared.report(error) }
+                switch result {
+                case .success(let text):
+                    if followsEditor {
+                        self.recognitionOutdated = false
+                        self.textWasEdited = false
+                        self.recognizedText = text
+                    }
+                    if presentResult { self.presentRecognition(text, translate: false, followsEditor: followsEditor) }
+                    NoticeCenter.shared.success(text.isEmpty ? "未识别到文字或二维码，试试更清晰的图片" : "文字识别完成，内容仅在本机处理")
+                case .failure(let error): NoticeCenter.shared.report(error)
+                }
+            }
         }
     }
-    func showRecognitionResult(translate: Bool = false, text: String? = nil) {
+    func showRecognitionResult(translate: Bool = false) {
+        guard !recognizedText.isEmpty, !recognitionOutdated else { return }
+        presentRecognition(recognizedText, translate: translate, followsEditor: true)
+    }
+    private func presentRecognition(_ text: String, translate: Bool, followsEditor: Bool) {
         recognitionPanel?.close()
-        recognitionPanel = CaptureRecognitionPanel.makePanel(text: text ?? recognizedText, translate: translate)
+        panelFollowsEditor = followsEditor
+        recognitionPanel = CaptureRecognitionPanel.makePanel(text: text, translate: translate)
         recognitionPanel?.makeKeyAndOrderFront(nil)
     }
     func pickColor() {

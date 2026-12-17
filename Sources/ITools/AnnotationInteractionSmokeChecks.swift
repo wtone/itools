@@ -118,7 +118,7 @@ enum AnnotationInteractionSmokeChecks {
             canvas.cacheDisplay(in: canvas.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])!.write(to: destination.appendingPathComponent(name + ".png"))
         }
-        capture.recognizedText = "OCR draft"
+        capture.editRecognizedText("OCR draft", revision: capture.editorRevision)
         let cancelled = try capture.replaceEditor(with: image, saved: true) { .cancel }
         guard !cancelled, capture.document === document, document.marks.first?.text == preview.string,
               capture.recognizedText == "OCR draft", capture.hasUnsavedChanges else {
@@ -138,7 +138,8 @@ enum AnnotationInteractionSmokeChecks {
         let region = AnnotationDocument(image: image)
         region.add(.init(tool: .rectangle, points: [.init(x: 20, y: 30), .init(x: 80, y: 90)], color: .red, width: 4))
         try capture.acceptRegionCapture(region, scrollingFrames: 2, pasteboard: board, showResult: false)
-        guard capture.document === document, capture.recognizedText == "OCR draft",
+        guard capture.document === document, capture.recognizedText.isEmpty, capture.recognitionOutdated,
+              capture.previousTextDraft == "OCR draft",
               let png = region.render()?.png, board.data(forType: .png) == png else {
             throw UserFacingError("Smoke: long capture replaced the editor draft or copied the wrong canvas")
         }
@@ -153,6 +154,7 @@ enum AnnotationInteractionSmokeChecks {
         let exported = destination.appendingPathComponent("switch-export.png")
         guard try capture.replaceEditor(with: image, saved: true, decide: { .export(exported) }),
               capture.document !== document, !capture.hasUnsavedChanges, capture.recognizedText.isEmpty,
+              capture.previousTextDraft == nil, !capture.recognitionOutdated,
               try Data(contentsOf: exported) != Data(contentsOf: saved) else {
             throw UserFacingError("Smoke: switching after export lost edits or retained draft state")
         }
