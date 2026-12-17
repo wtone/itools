@@ -2,6 +2,8 @@ import AppKit
 
 final class PinnedImagePanel: NSPanel {
     private(set) var image: NSImage
+    var listNumber = 0
+    var listNote = ""
     let temporary: Bool
     var onClose: (() -> Void)?
     private let baseImage: NSImage
@@ -404,6 +406,7 @@ final class PinnedImagePanel: NSPanel {
     }
 
     override func close() {
+        listNote = ""
         edge.cancelInteraction()
         finishEntrance()
         super.close()

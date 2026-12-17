@@ -65,6 +65,61 @@ enum PinEdgeSmokeChecks {
         print("PASS: practice and temporary pins survive group hide, mixed restore, shortcut toggle and selective close")
         service.pins.forEach { $0.close() }
         try checkHiddenPlacement(service, board: board)
+        service.pins.forEach { $0.close() }
+        try checkList(service, board: board)
+    }
+
+    private static func checkList(_ service: CaptureService, board: NSPasteboard) throws {
+        func files() -> Set<String> {
+            Set(FileManager.default.enumerator(atPath: Storage.root.path)?.allObjects as? [String] ?? [])
+        }
+        let before = files(), version = board.changeCount
+        let labels = ["商品 A", "商品 B", "商品 C", "商品 D", "合同甲", "合同乙", "图例 1", "图例 2", "图例 3"]
+        for label in labels {
+            let sample = NSImage(size: NSSize(width: 160, height: 80))
+            sample.lockFocus()
+            NSColor.white.setFill(); NSRect(origin: .zero, size: sample.size).fill()
+            (label as NSString).draw(at: NSPoint(x: 16, y: 24), withAttributes: [.foregroundColor: NSColor.black])
+            sample.unlockFocus()
+            try service.acceptRegionCapture(AnnotationDocument(image: sample), disposition: .temporaryPin, pasteboard: board)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let pins = service.pins
+        let area = NSScreen.screens.min(by: { $0.frame.minX < $1.frame.minX })!.visibleFrame
+        let point = CGPoint(x: area.minX + 4, y: area.midY)
+        pins[2].edge.track(startX: area.midX, point: point, pressed: false)
+        pins[5].listNote = "仅在内存中的备注"
+        service.showPinList()
+        guard let list = service.pinList, list.isVisible, list.items.map(\.id) == Array(1...9),
+              list.items.allSatisfy({ $0.preview != nil && $0.location.contains("显示器") }),
+              list.items[2].location.contains("已收纳"), list.items[5].note == pins[5].listNote,
+              list.items[0].note.isEmpty else { throw UserFacingError("Smoke: missing pin list display, shelf, preview or manual note") }
+        service.togglePins()
+        guard service.pinList == nil, !list.isVisible else { throw UserFacingError("Smoke: hide-all left the pin list visible") }
+        for target in [2, 5, 8] {
+            service.showPinList()
+            guard let hidden = service.pinList, hidden.items.allSatisfy({ $0.preview == nil && $0.note.isEmpty }),
+                  !pins.contains(where: \.isVisible) else { throw UserFacingError("Smoke: hidden list exposed content") }
+            func press(_ key: UInt16) throws {
+                guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                   windowNumber: hidden.windowNumber, context: nil, characters: "",
+                                                   charactersIgnoringModifiers: "", isARepeat: false, keyCode: key) else {
+                    throw UserFacingError("Smoke: cannot create pin-list key event")
+                }
+                hidden.sendEvent(event)
+            }
+            if target == 8 { try press(126) } else { for _ in 0..<target { try press(125) } }
+            guard hidden.selected.pin === pins[target] else { throw UserFacingError("Smoke: pin list selected the wrong row") }
+            try press(36)
+            guard service.pinList == nil, service.hiddenPins.count == 8, pins.filter(\.isVisible) == [pins[target]],
+                  !pins[target].isShelved else { throw UserFacingError("Smoke: Return did not restore only the chosen pin") }
+            service.togglePins()
+        }
+        pins.forEach { $0.close() }
+        guard service.pins.isEmpty, pins[5].listNote.isEmpty, files() == before, board.changeCount == version else {
+            throw UserFacingError("Smoke: temporary pin list persisted a file, note or pasteboard change")
+        }
+        print("PASS: nine temporary pins, shelf status, hidden previews and notes, arrows and Return selectively restore product, contract and figure")
     }
 
     private static func checkHiddenPlacement(_ service: CaptureService, board: NSPasteboard) throws {

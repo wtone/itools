@@ -353,10 +353,28 @@ final class RegionCaptureWorkspace: NSView {
             scrollPrompt = nil
             return
         }
-        let prompt = scrollPrompt ?? NSHostingView(rootView: ScrollStartPrompt())
+        let frame = Self.scrollPromptFrame(selection: rect, bounds: bounds)
+        let compact = frame.width < 186
+        let prompt = scrollPrompt ?? NSHostingView(rootView: ScrollStartPrompt(compact: compact))
         if scrollPrompt == nil { chrome.addSubview(prompt); scrollPrompt = prompt }
+        if prompt.rootView.compact != compact { prompt.rootView = ScrollStartPrompt(compact: compact) }
+        prompt.frame = frame
+    }
+
+    static func scrollPromptFrame(selection rect: CGRect, bounds: CGRect) -> CGRect {
         let width = min(rect.width - 12, 204)
-        prompt.frame = CGRect(x: rect.midX - width / 2, y: rect.midY - 23, width: width, height: 46)
+        if width >= 186 {
+            return CGRect(x: rect.midX - width / 2, y: rect.midY - 23, width: width, height: 46)
+        }
+        let right = CGRect(x: rect.maxX + 12, y: rect.midY - 23, width: 160, height: 46)
+        let left = CGRect(x: rect.minX - right.width - 12, y: right.minY, width: right.width, height: right.height)
+        let x = min(bounds.maxX - right.width - 8, max(bounds.minX + 8, rect.midX - right.width / 2))
+        let above = CGRect(x: x, y: rect.maxY + 36, width: right.width, height: right.height)
+        let below = CGRect(x: x, y: rect.minY - 36 - right.height, width: right.width, height: right.height)
+        let bar = toolbarFrame(selection: rect, bounds: bounds)
+        return [right, left, above, below].first {
+            bounds.insetBy(dx: 8, dy: 8).contains($0) && !$0.intersects(bar)
+        } ?? CGRect(x: x, y: right.minY, width: right.width, height: right.height)
     }
 
     static func toolbarFrame(selection rect: CGRect, bounds: CGRect) -> CGRect {
@@ -597,29 +615,30 @@ final class RegionCaptureWorkspace: NSView {
 }
 
 private struct ScrollStartPrompt: View {
+    let compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dimmed = false
 
     var body: some View {
-        GeometryReader { geometry in
+        GeometryReader { _ in
             HStack(spacing: 7) {
                 HStack(spacing: 2) {
                     Image(systemName: "computermouse").font(.system(size: 20, weight: .medium))
                     Image(systemName: "chevron.down.2").font(.system(size: 12, weight: .bold))
                 }
                 .foregroundColor(CaptureStyle.active)
-                .opacity(dimmed && !reduceMotion ? 0.28 : 1)
+                .opacity(dimmed && !compact && !reduceMotion ? 0.28 : 1)
                 .onAppear {
-                    if !reduceMotion {
+                    if !compact && !reduceMotion {
                         withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) { dimmed = true }
                     }
                 }
-                if geometry.size.width >= 186 {
-                    Text("向下滚动，开始捕获").font(.system(size: 13, weight: .medium)).fixedSize()
-                }
+                Text(compact ? "向下滚动开始" : "向下滚动，开始捕获")
+                    .font(.system(size: 13, weight: .medium)).fixedSize()
             }
             .padding(.horizontal, 12).frame(height: 38)
             .capturePanel(radius: 19)
+            .id(compact)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .ignore).accessibilityLabel("在选区内向下滚动，开始长截图")
         }
@@ -721,7 +740,7 @@ private struct RegionCaptureToolbar: View {
 
     private func modeButton(_ title: String, scrolling: Bool) -> some View {
         Button { mode.scrolling = scrolling } label: { Text(title).frame(width: 54) }
-            .buttonStyle(CaptureButtonStyle(selected: mode.scrolling == scrolling))
+            .buttonStyle(CaptureButtonStyle(selected: mode.scrolling == scrolling, showsHover: false))
             .modifier(HoverNavigation(delay: 125) {
                 guard document.editingTextID == nil, mode.scrolling != scrolling else { return }
                 mode.scrolling = scrolling

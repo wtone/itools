@@ -42,7 +42,7 @@ struct ClipboardQueueBar: View {
                 Label("队列 \(service.stackCount)", systemImage: "text.badge.checkmark")
                     .foregroundColor(accent).font(.system(size: 11, weight: .semibold)).fixedSize()
                 if service.stack.isEmpty {
-                    Text("已发送最后一项").foregroundColor(.secondary)
+                    Text("已发送粘贴按键").foregroundColor(.secondary)
                     Spacer(minLength: 0)
                 } else { chips }
                 if service.lastSent != nil {
@@ -131,7 +131,7 @@ final class ClipboardQueueProgress: NSPanel {
         timeout?.cancel()
         let content = HStack(spacing: 9) {
             Image(systemName: "text.badge.checkmark").foregroundColor(accent)
-            Text(next.map { "剩 \(count) 项 · 下一项  " + $0.queuePreview } ?? "已发送最后一项").lineLimit(1)
+            Text(next.map { "剩 \(count) 项 · 下一项  " + $0.queuePreview } ?? "已发送粘贴按键").lineLimit(1)
             Spacer(minLength: 0)
             if canRestore {
                 Button("放回上一项", action: restore)

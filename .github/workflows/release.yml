@@ -1,5 +1,7 @@
 name: iTools · Tests and release
 on:
+  pull_request:
+    branches: [master]
   push:
     branches: [master]
     tags: ['v*']
@@ -60,6 +62,11 @@ jobs:
           test "$(uname -m)" = "$ARCH"
           shasum -a 256 -c Vendor/7zip/SHA256SUMS.txt
           ./scripts/test.sh
+      - name: Test website on pull requests
+        if: github.event_name == 'pull_request' && matrix.arch == 'arm64'
+        run: |
+          node --test site/tests/*.test.cjs
+          ./scripts/build-site.sh
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:

@@ -47,7 +47,16 @@ final class ScrollFixtureDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(toggleSecondary(_:)), name: .init("app.itools.scrollfixturedebug.layout"),
             object: String(ProcessInfo.processInfo.processIdentifier), suspensionBehavior: .deliverImmediately)
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(focusText(_:)), name: .init("app.itools.scrollfixturedebug.focusText"),
+            object: String(ProcessInfo.processInfo.processIdentifier), suspensionBehavior: .deliverImmediately)
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    }
+    @objc private func focusText(_ notification: Notification) {
+        guard let text = scroll.documentView as? NSTextView, let editable = notification.userInfo?["editable"] as? Bool else { return }
+        text.isEditable = editable
+        text.isSelectable = true
+        window.makeFirstResponder(text)
     }
     @objc private func toggleSecondary(_ notification: Notification) {
         if let secondary {

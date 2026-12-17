@@ -124,8 +124,8 @@ private struct MainSidebar: View {
                 InstrumentIcon(name: "square.stack.3d.up.fill", color: InterfaceStyle.cyan, size: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("iTools").font(.system(size: 20, weight: .semibold))
-                    Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"))
-                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.65))
+                    Text(AppBuild.title)
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.65)).lineLimit(2).help(AppBuild.title)
                 }
                 Spacer()
             }.foregroundColor(.white).padding(.horizontal, 22).padding(.top, 42).padding(.bottom, 16)

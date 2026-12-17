@@ -412,8 +412,14 @@ struct PinGroupControls: View {
     var body: some View {
         if !capture.pins.isEmpty {
             HStack(spacing: 8) {
-                Label("\(capture.pins.count) 张贴图", systemImage: "pin.fill")
+                Button { capture.showPinList() } label: {
+                    HStack(spacing: 4) {
+                        Label("\(capture.pins.count) 张贴图", systemImage: "pin.fill")
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
                     .foregroundColor(accent).font(.system(size: 12, weight: .medium))
+                    .frame(minHeight: 24).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("打开贴图清单，查找单张贴图或添加临时备注").accessibilityIdentifier("pins.list")
                 Spacer()
                 if !capture.hiddenPins.isEmpty && capture.hiddenPins.count < capture.pins.count {
                     Button("恢复隐藏的 \(capture.hiddenPins.count) 张") { capture.restoreHiddenPins() }

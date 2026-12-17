@@ -15,6 +15,14 @@ enum PermissionKind: String, Identifiable {
         switch self { case .accessibility: return "Privacy_Accessibility"; case .screen: return "Privacy_ScreenCapture"
         case .microphone: return "Privacy_Microphone"; case .automation: return "Privacy_Automation" }
     }
+    var englishTitle: String {
+        switch self {
+        case .accessibility: return "Accessibility"
+        case .screen: return "Screen Recording"
+        case .microphone: return "Microphone"
+        case .automation: return "Automation"
+        }
+    }
 }
 private final class PermissionPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -32,6 +40,12 @@ enum PermissionReturn: String {
         default: return .accessibility
         }
     }
+    var needsEventPosting: Bool {
+        switch self {
+        case .clipboard, .files, .lock: return true
+        default: return false
+        }
+    }
     var operation: String {
         switch self {
         case .select: return "区域截图"
@@ -43,10 +57,22 @@ enum PermissionReturn: String {
         case .layout: return "窗口布局"
         case .files: return "显示/不显示隐藏文件"
         case .lock: return "锁屏"
-        case .tools: return "快捷操作"
+        case .tools: return "清洁屏幕 / 键盘"
         }
     }
-    var button: String {
+    func button(english: Bool) -> String {
+        if english {
+            switch self {
+            case .select: return "Continue selection"
+            case .text: return "Select text on screen"
+            case .capture: return "Back to screenshots"
+            case .recording, .audio: return "Back to recording settings"
+            case .clipboard: return "Open clipboard"
+            case .layout: return "Back to window layouts"
+            case .files: return "Back to Finder tools"
+            case .tools, .lock: return "Open quick actions"
+            }
+        }
         switch self {
         case .select: return "继续框选截图"
         case .text: return "继续框选文字"
@@ -94,7 +120,7 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
         accessibility = status.0; eventPosting = status.1; screen = status.2; microphone = status.3
     }
     var allowed: Bool {
-        switch kind { case .accessibility: return accessibility && (!["直接粘贴", "锁屏", "显示/不显示隐藏文件"].contains(operation) || eventPosting)
+        switch kind { case .accessibility: return accessibility && (nextStep?.needsEventPosting != true || eventPosting)
         case .screen: return screen; case .microphone: return microphone == .authorized; case .automation: return false }
     }
     func didReturnToApp() {
@@ -174,46 +200,72 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     var windowForChecks: NSWindow? { panel }
     deinit { timer?.invalidate(); if let observer = observer { NotificationCenter.default.removeObserver(observer) } }
 }
-private struct PermissionHelpView: View {
+struct PermissionHelpView: View {
     @ObservedObject var center: PermissionCenter
+    var english = Locale.preferredLanguages.first?.hasPrefix("en") == true
+    private var heading: String {
+        if english {
+            return center.kind.englishTitle + (center.kind == .automation ? " settings" : center.allowed ? " enabled" : " required")
+        }
+        return center.kind.title + (center.kind == .automation ? "授权说明" : center.allowed ? "已生效" : "需要授权")
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label(center.kind.title + (center.kind == .automation ? "授权说明" : center.allowed ? "已生效" : "需要授权"), systemImage: center.allowed ? "checkmark.shield.fill" : "hand.raised.fill")
+        VStack(alignment: .leading, spacing: 13) {
+            Label(heading, systemImage: center.allowed ? "checkmark.shield.fill" : "hand.raised.fill")
                 .font(.system(size: 23, weight: .semibold)).foregroundColor(center.allowed ? .green : accent)
-            Text(center.operation.isEmpty ? "管理当前运行的 iTools 所需权限。" : "「\(center.operation)」需要这项权限。")
-            Text(center.allowed ? (center.nextStep == nil ? "当前运行的 iTools 已通过系统检测。" : "权限已生效。点下方按钮继续，或关闭此窗口。") : instructions)
+            if !english {
+                Text(center.operation.isEmpty ? "管理当前运行的 iTools 所需权限。" : "「\(center.operation)」需要这项权限。")
+            }
+            Text(english ? englishInstructions : center.allowed ? (center.nextStep == nil ? "当前运行的 iTools 已通过系统检测。" : "权限已生效。点下方按钮继续，或关闭此窗口。") : instructions)
                 .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
             if center.kind == .accessibility {
-                Text("窗口控制：\(center.accessibility ? "已授权" : "未生效") · 模拟键盘输入：\(center.eventPosting ? "已授权" : "未生效")")
+                Text(english ? "Window control \(center.accessibility ? "on" : "off") · Keyboard events \(center.eventPosting ? "on" : "off")"
+                     : "窗口控制：\(center.accessibility ? "已授权" : "未生效") · 模拟键盘输入：\(center.eventPosting ? "已授权" : "未生效")")
                     .font(.system(size: 12)).foregroundColor(.secondary)
             }
             VStack(alignment: .leading, spacing: 5) {
-                Text("当前应用 · v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"))
+                Text((english ? "Running app · " : "当前应用 · ") + AppBuild.title)
                 Text(Bundle.main.bundleURL.path).textSelection(.enabled).font(.system(size: 11, design: .monospaced)).lineLimit(2)
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.04)).cornerRadius(10)
             if !center.feedback.isEmpty { Text(center.feedback).font(.system(size: 12)).foregroundColor(.red) }
             HStack {
-                Button("在访达中显示此应用") { center.revealApplication() }
-                Button("重新检测") { center.refresh() }
-                if center.relaunch != nil && !center.allowed { Button("重新打开 iTools") { center.relaunch?() } }
+                Button(english ? "Show in Finder" : "在访达中显示此应用") { center.revealApplication() }
+                Button(english ? "Check again" : "重新检测") { center.refresh() }
+                if center.relaunch != nil && !center.allowed { Button(english ? "Restart iTools" : "重新打开 iTools") { center.relaunch?() } }
             }
             Spacer(minLength: 0)
+            Text(english ? "Only you can grant access in macOS. Pasting and recording will not restart automatically."
+                 : "权限只由你在 macOS 中授予。不会自动重试粘贴或录制。")
+                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Text("权限只由你在 macOS 中授予。不会自动重试粘贴或录制。")
-                    .font(.system(size: 11)).foregroundColor(.secondary)
                 Spacer()
-                Button("关闭") { center.close() }
+                Button(english ? "Close" : "关闭") { center.close() }.keyboardShortcut(.cancelAction)
                 if center.allowed {
                     if let next = center.nextStep {
-                        Button(next.button) { center.continueTask() }.buttonStyle(.borderedProminent)
+                        Button(next.button(english: english)) { center.continueTask() }.buttonStyle(.borderedProminent)
+                            .fixedSize().keyboardShortcut(.defaultAction)
                             .accessibilityIdentifier("permission.continue")
                     }
                 } else {
-                    Button("打开系统设置") { center.openSettings(center.kind) }.keyboardShortcut(.defaultAction)
+                    Button(english ? "Open System Settings" : "打开系统设置") { center.openSettings(center.kind) }
+                        .fixedSize().keyboardShortcut(.defaultAction)
                 }
             }
         }.padding(24).frame(width: 560, height: 460)
             .background(FrostedBackground()).buttonStyle(ToolButtonStyle())
+    }
+    private var englishInstructions: String {
+        if center.allowed { return "Access is enabled for this copy of iTools. You can continue or close this window." }
+        switch center.kind {
+        case .accessibility:
+            return "Enable iTools in Privacy & Security → Accessibility to control windows or send keystrokes. If access is still off, check the app path below and restart iTools. You can also click a clipboard item to copy, then press ⌘V yourself."
+        case .screen:
+            return "Allow iTools to capture your screen in Privacy & Security. Check the app path below. If macOS asks you to restart iTools, reopen the capture tool with ⌥⇧4 and drag to select an area."
+        case .microphone:
+            return "Allow iTools to use the microphone or turn off audio input to record video only."
+        case .automation:
+            return "In Privacy & Security → Automation, allow iTools to control Finder or System Events for the selected action."
+        }
     }
     private var instructions: String {
         switch center.kind {
@@ -237,16 +289,15 @@ enum Permissions {
         PermissionCenter.shared.show(.screen, operation: task.operation, next: task)
         return false
     }
-    static func requireAccessibility(operation: String = "窗口控制") -> Bool {
+    static func requireAccessibility(for task: PermissionReturn = .layout) -> Bool {
         if accessibility { return true }
-        PermissionCenter.shared.show(.accessibility, operation: operation, next: operation == "窗口控制" ? .layout : .tools)
+        PermissionCenter.shared.show(.accessibility, operation: task.operation, next: task)
         return false
     }
-    static func requireEventPosting(operation: String = "直接粘贴") -> Bool {
+    static func requireEventPosting(for task: PermissionReturn = .clipboard) -> Bool {
         let center = PermissionCenter.shared; center.refresh()
         if center.accessibility && center.eventPosting { return true }
-        let step: PermissionReturn = operation == "直接粘贴" ? .clipboard : operation == "锁屏" ? .lock : .files
-        center.show(.accessibility, operation: operation, next: step); return false
+        center.show(.accessibility, operation: task.operation, next: task); return false
     }
     static func open(_ pane: String) {
         guard let kind = [PermissionKind.accessibility, .screen, .microphone, .automation].first(where: { $0.pane == pane }) else { return }

@@ -84,7 +84,7 @@ final class QuickSystemService: ObservableObject {
         open(.settings)
     }
     func lockScreen() {
-        guard Permissions.requireEventPosting(operation: "锁屏") else { return }
+        guard Permissions.requireEventPosting(for: .lock) else { return }
         let source = CGEventSource(stateID: .hidSystemState)
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_Q), keyDown: down)
@@ -138,7 +138,7 @@ final class CleaningService: ObservableObject {
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.stop() }
     }
     func start(keyboardOnly: Bool) {
-        guard !active, Permissions.requireAccessibility(operation: "清洁屏幕 / 键盘") else { return }
+        guard !active, Permissions.requireAccessibility(for: .tools) else { return }
         let mask = [CGEventType.keyDown, .keyUp, .flagsChanged].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         let pointer = Unmanaged.passUnretained(self).toOpaque()
         guard let eventTap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in

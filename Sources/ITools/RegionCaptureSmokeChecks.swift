@@ -161,6 +161,18 @@ enum RegionCaptureSmokeChecks {
             }
         }
         print("PASS: scrolling controls retain the selected toolbar position across multiple displays")
+        for width: CGFloat in [120, 185, 186, 240] {
+            for x in [0, (view.bounds.width-width)/2, view.bounds.width-width] {
+                let rect = CGRect(x: x, y: 200, width: width, height: 150)
+                let hint = RegionCaptureWorkspace.scrollPromptFrame(selection: rect, bounds: view.bounds)
+                let bar = RegionCaptureWorkspace.toolbarFrame(selection: rect, bounds: view.bounds)
+                guard view.bounds.contains(hint), !bar.intersects(hint),
+                      width == 240 ? rect.contains(hint) : !rect.intersects(hint) else {
+                    throw UserFacingError("Smoke: scroll guidance covers the narrow selection or the toolbar")
+                }
+            }
+        }
+        print("PASS: scrolling guidance stays visible at 120, 185, 186 and 240 pt including screen edges")
         view.scrollWheel(with: wheel(in: window, at: .zero))
         view.canvas.scrollWheel(with: wheel(in: window, at: center, y: 0, x: -120))
         view.canvas.scrollWheel(with: wheel(in: window, at: center, y: -10, x: 120))

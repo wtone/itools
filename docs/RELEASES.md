@@ -4,6 +4,8 @@
 
 ## 首次配置与演练
 
+向 `master` 提交的 PR 只运行双芯片测试与官网检查。代码检出不保留凭据，不打包、不创建草稿，也不部署网站。
+
 1. 把工作流、构建脚本、应用、测试和网站源码一起提交到 `master` 并推送。仓库需要允许 GitHub Actions 运行。打包任务只读，创建草稿的任务使用 GitHub 自带的 `GITHUB_TOKEN` 和 `contents: write` 权限。
 2. 在 [Actions → iTools · Tests and release](https://github.com/wtone/itools/actions/workflows/release.yml) 点 **Run workflow**，选择 `master`，填写测试版本号，例如 `v0.14.0`。
 3. 运行成功后在页面底部分别下载 `itools-dmg-arm64` 和 `itools-dmg-x86_64`，各自解压到独立目录。演练产物保留 7 天，不会创建标签或 Release。平时推送到 `master` 的应用和构建相关改动只跑两种芯片的测试。
@@ -46,6 +48,8 @@ git push origin refs/tags/v0.14.0
 **出现问题时**，临时网络故障可重跑失败任务。遇到同名草稿或正式版时，工作流会停止以保护现有内容，请先检查已有 Release 及附件。代码有误时修复后使用新版本号，不移动已发布的标签。
 
 ## 本地复现
+
+直接运行 `scripts/build.sh` 得到开发版。四个组件使用同一份源码标识。工作区干净且 HEAD 对应正式格式标签时显示标签和提交号，可按标签版本检查更新。其他提交显示短提交号，本地修改会额外标记。没有 Git 元数据时显示「源码包」。后两种情况使用内部版本 `0.0.0` 并跳过版本比较。下方的发布打包脚本会单独注入正式版本与构建号。
 
 在 Mac 安装 Xcode 和 Python 3.11 或更新版本。工作流使用 Xcode 16.4 和 Python 3.13。每种芯片的首次打包会在 `.build/dmg-release/<架构>` 创建独立 Python 环境，安装锁定版本和哈希的 DMG 构建依赖。
 

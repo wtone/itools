@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             NSApp.setActivationPolicy(.accessory)
             let status = PermissionCenter.shared; status.refresh()
             let report: [String: Any] = ["application": Bundle.main.bundleURL.path,
-                "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+                "version": AppBuild.source == nil ? (AppBuild.version ?? "") : AppBuild.title,
                 "accessibility": status.accessibility, "eventPosting": status.eventPosting,
                 "screen": status.screen, "microphone": status.microphone.rawValue]
             if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]),
@@ -193,7 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if ProcessInfo.processInfo.arguments.contains("--finder-launch-test") { return }
         model.start(); registerShortcuts()
         if ProcessInfo.processInfo.arguments.contains("--permission-help") {
-            PermissionCenter.shared.show(.accessibility, operation: "直接粘贴")
+            PermissionCenter.shared.show(.accessibility, operation: PermissionReturn.clipboard.operation, next: .clipboard)
         } else if let option = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--permission-return=") }),
                   let step = PermissionReturn(rawValue: String(option.dropFirst("--permission-return=".count))) {
             PermissionCenter.shared.show(step.kind, operation: step.operation, next: step, afterRestart: true)
@@ -423,7 +423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func settings() { model.navigate(.settings) }
     @objc private func checkForUpdates() { Task { @MainActor in AppUpdateWindow.shared.show() } }
     @objc private func about() {
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "iTools", .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版", .credits: NSAttributedString(string: "Intel 与 Apple 芯片 Mac 工具箱\nmacOS 12 Monterey 及以上\n独立实现 · 本机处理")])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "iTools", .applicationVersion: AppBuild.title, .credits: NSAttributedString(string: "Intel 与 Apple 芯片 Mac 工具箱\nmacOS 12 Monterey 及以上\n独立实现 · 本机处理")])
     }
     private func registerShortcuts() { model.shortcuts.start() }
     func application(_ application: NSApplication, open urls: [URL]) {

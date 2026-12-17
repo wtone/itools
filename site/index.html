@@ -54,7 +54,12 @@
             <a href="https://github.com/wtone/itools/releases" class="button">GitHub Releases <svg aria-hidden="true"><use href="#out"/></svg></a>
             <a href="https://github.com/wtone/itools#从源码构建" class="text-link">从源码构建 <svg aria-hidden="true"><use href="#arrow"/></svg></a>
           </div>
-          <p class="notice">安装包未经 Apple 公证，系统可能拦截启动。<a class="text-link" href="#install">首次安装与打开 <svg aria-hidden="true"><use href="#arrow"/></svg></a></p>
+          <p class="notice">安装包未经 Apple 公证，系统可能拦截启动。</p>
+          <div class="release-links start-links">
+            <a class="text-link" href="#privacy">安装前须知</a>
+            <a class="text-link" href="#install">首次安装与贴图</a>
+            <a class="text-link" href="#english" lang="en">English guide</a>
+          </div>
         </div>
       </div>
       <div class="art" aria-hidden="true"><img src="./toolbox.svg" alt="" width="600" height="486" fetchpriority="high"></div>
@@ -279,14 +284,29 @@
       </div>
       <div class="chapters">
         <details id="install" open>
-          <summary>怎样安装并打开 iTools？</summary>
-          <p>在苹果菜单的「关于本机」里查看芯片。选择对应的 <a href="#releases">DMG 安装包</a>，打开后把 iTools 拖入「应用程序」，再从那里启动。默认隐藏 Dock 图标，可从菜单栏打开主窗口。</p>
-          <p>当前分发包未经 Apple 开发者签名和公证，macOS 可能拦截启动。请核对下载来源和校验值。<a href="https://github.com/wtone/itools/blob/master/docs/PERMISSIONS.md">签名与权限说明</a></p>
+          <summary>首次安装与贴图</summary>
+          <p><b>1　选对芯片。</b>苹果菜单 → 关于本机。M 系列下载 <a href="#releases">Apple 芯片版</a>，Intel 选 Intel 版。核对 SHA‑256 后，打开 DMG，把 iTools 拖入「应用程序」再启动。</p>
+          <p><b>2　先试一张。</b>从菜单栏打开「总览」，按空格贴出示例行程单。练习无需权限，不更改剪贴板。</p>
+          <p><b>3　截取自己的画面。</b>按 <kbd>⌥⇧4</kbd>，拖动框选后轻按空格，保存、复制并贴图。想保留原剪贴板，点「仅贴图」，也不会自动存图。</p>
+          <p><b>4　按需授权。</b>首次截图请在系统设置中允许 iTools 录制屏幕。返回后点「继续框选截图」。如果 macOS 要求重启应用，重启后再按 <kbd>⌥⇧4</kbd>。暂不授权也能打开已有图片。</p>
         </details>
-        <details>
-          <summary>哪些功能需要系统权限？</summary>
-          <p>截图和录屏需要屏幕录制权限，录音按需授权麦克风。窗口分屏、自动识别控件和直接粘贴需要辅助功能权限。可在「设置 → 系统权限」查看状态。</p>
-          <p>剪贴板历史默认关闭。打开「记录剪贴板」后，新的复制内容才会保存在本机。在「历史与隐私」中可排除应用并调整保留天数。</p>
+        <details id="privacy">
+          <summary>安装前须知 · 权限、数据和退出</summary>
+          <p><b>先核对来源。</b>从项目的 <a href="https://github.com/wtone/itools/releases">GitHub Releases</a> 下载对应芯片的安装包和 SHA‑256 校验文件。当前仅有临时签名，未经 Apple Developer ID 签名和公证。macOS 可能拦截启动，更新后可能需重新授权。</p>
+          <p><b>屏幕录制和麦克风。</b>截图、屏幕取字和录屏需要屏幕录制权限。拒绝后仍可打开本地图片标注或贴图。麦克风用于录音，关闭音频输入仍可录制无声画面。</p>
+          <p><b>辅助功能。</b>控制窗口、自动识别控件需要此权限，直接粘贴还需要允许发送按键。未授权可拖动框选，或单击剪贴板卡片复制，到目标应用按 <kbd>⌘V</kbd>。</p>
+          <p><b>自动化与访达。</b>部分系统操作需要控制 Finder 或 System Events，拒绝后可在系统设置或访达手动操作。不启用访达扩展也能在主窗口使用文件工具。</p>
+          <p><b>图片和录制。</b>普通截图保存在 <code>~/Library/Application Support/ITools/Captures/</code>，不会自动清理。可在访达中按 <kbd>⇧⌘G</kbd> 前往删除。录屏和导出的文件请在自己选择的位置管理。</p>
+          <p><b>剪贴板。</b>历史默认关闭。开启后在本机保存，历史和导出备份均未额外加密。关闭记录会停止新增。要删除历史，在「剪贴板历史 → … → 清空所有记录」确认，收藏和待发队列也会清空。已导出的备份和快捷短语需单独删除。</p>
+          <p><b>联网操作。</b>截图与文字识别在本机处理。选择 Google 翻译并确认后，浏览器会将所选文字发送给 Google。检查更新会访问 GitHub。</p>
+          <p><b>退出与撤销。</b>关闭主窗口后应用仍在运行。右键点菜单栏图标，选择「退出 iTools」。可在「启动与外观」关闭开机自启动，在系统设置的「隐私与安全性」撤销授权。<a href="https://github.com/wtone/itools/blob/master/docs/PERMISSIONS.md">签名与权限说明</a></p>
+        </details>
+        <details id="english" lang="en">
+          <summary>English guide · Your first pin</summary>
+          <p><b>1　Install.</b> Check Apple menu → About This Mac. <a href="#releases">Download</a> arm64 for Apple silicon or x86_64 for Intel. Verify the SHA‑256 checksum. The app has an ad hoc signature and no Apple notarization. macOS may block it. Drag iTools from the DMG to Applications and open it there.</p>
+          <p><b>2　Practice.</b> Open the main window from the menu bar. On 总览 (Overview), press <kbd>Space</kbd> to pin the sample. This needs no permissions and leaves your clipboard alone.</p>
+          <p><b>3　Pin your own image.</b> Press <kbd>⌥⇧4</kbd> (Option + Shift + 4), drag to select, then tap <kbd>Space</kbd> to save, copy and pin. Choose 仅贴图 (Pin only) to skip saving and keep your clipboard.</p>
+          <p><b>4　Grant screen access when ready.</b> Allow iTools in System Settings → Privacy &amp; Security → Screen Recording. Return and choose Continue selection. If asked to restart iTools, press <kbd>⌥⇧4</kbd> again after reopening it. Without access you can still open an existing image. To quit, right-click the menu bar icon and choose 退出 iTools.</p>
         </details>
         <details>
           <summary>最常用的快捷键有哪些？</summary>

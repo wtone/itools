@@ -431,6 +431,7 @@ struct SettingsPage: View {
                 HStack {
                     SettingLabel(title: "软件更新", detail: AppUpdateWindow.shared.currentBuild)
                     Spacer()
+                    Button("复制版本信息") { AppUpdateWindow.shared.copyBuildInfo() }
                     Button("检查更新…") { AppUpdateWindow.shared.show() }
                 }
             case .shortcuts: shortcutOptions
@@ -541,7 +542,7 @@ struct SettingsPage: View {
         VStack(spacing: 13) {
             PermissionRow(title: "屏幕录制", detail: "截图、屏幕文字识别与录屏，授权后可能需要重启应用。", allowed: permissions.screen) { permissions.show(.screen) }
             PermissionRow(title: "辅助功能", detail: "移动窗口、调整大小与分屏。", allowed: permissions.accessibility) { permissions.show(.accessibility) }
-            PermissionRow(title: "粘贴与模拟按键", detail: "从剪贴板面板直接粘贴到之前的应用。", allowed: permissions.accessibility && permissions.eventPosting) { permissions.show(.accessibility, operation: "直接粘贴") }
+            PermissionRow(title: "粘贴与模拟按键", detail: "从剪贴板面板直接粘贴到之前的应用。", allowed: permissions.accessibility && permissions.eventPosting) { permissions.show(.accessibility, operation: PermissionReturn.clipboard.operation, next: .clipboard) }
             PermissionRow(title: "麦克风", detail: "选择录音时申请。", allowed: permissions.microphone == .authorized) { permissions.show(.microphone) }
             PermissionRow(title: "自动化", detail: "切换外观、Dock 或操作访达时分别申请。", allowed: nil) { permissions.show(.automation) }
             PermissionRow(title: "访达扩展", detail: "将 iTools 操作加入访达右键菜单。", allowed: finderEnabled) { FIFinderSyncController.showExtensionManagementInterface() }

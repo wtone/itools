@@ -2,12 +2,23 @@ import AppKit
 import SwiftUI
 import IToolsCore
 
+enum AppBuild {
+    static let source = Bundle.main.object(forInfoDictionaryKey: "IToolsDevelopmentSource") as? String
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    static var title: String { title(for: version) }
+    static func title(for version: String?) -> String {
+        if let source { return "开发版 · " + source }
+        return version.map { "v" + $0 } ?? "开发版"
+    }
+    static var updateVersion: String? { version == "0.0.0" ? nil : version }
+}
+
 @MainActor
 final class AppUpdateWindow: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = AppUpdateWindow()
 
     enum Phase {
-        case checking, noRelease, upToDate
+        case checking, noRelease, upToDate, development
         case available(AppUpdate), downloading(AppUpdate), ready(URL)
         case failed(String)
     }
@@ -19,14 +30,22 @@ final class AppUpdateWindow: NSObject, ObservableObject, NSWindowDelegate {
     private var window: NSWindow?
 
     init(client: GitHubUpdateClient = GitHubUpdateClient(),
-         version: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) {
+         version: String? = AppBuild.updateVersion) {
         self.client = client
         self.version = version
     }
 
     var currentBuild: String {
         let chip = client.architecture.rawValue == "arm64" ? "Apple 芯片" : "Intel"
-        return (version.map { "v" + $0 } ?? "开发版") + "  ·  " + chip
+        return AppBuild.title(for: version) + "  ·  " + chip
+    }
+
+    func copyBuildInfo() {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        let system = ProcessInfo.processInfo.operatingSystemVersionString
+        if copyText("iTools \(currentBuild) (\(build)) · macOS \(system)") {
+            NoticeCenter.shared.success("已复制版本信息")
+        }
     }
 
     func show() {
@@ -49,7 +68,7 @@ final class AppUpdateWindow: NSObject, ObservableObject, NSWindowDelegate {
     func check() {
         task?.cancel()
         guard let version else {
-            phase = .failed("开发版没有版本号。请在 GitHub 查看正式版本。")
+            phase = .development
             return
         }
         phase = .checking
@@ -115,6 +134,7 @@ private struct AppUpdateView: View {
             Divider()
             switch updater.phase {
             case .checking: progress("正在检查 GitHub 上的正式版本…")
+            case .development: message("开发版", detail: "当前源码没有对应的正式版本号，无法比较更新。可点「所有版本」查看正式版。")
             case .noRelease: message("暂时没有正式版本", detail: "正式发布后就能在这里下载。")
             case .upToDate: message("已是最新版本", detail: "目前没有比当前版本更新的正式版。")
             case .failed(let reason): message("更新未完成", detail: reason)
@@ -146,7 +166,7 @@ private struct AppUpdateView: View {
                 case .failed:
                     Button("关闭", action: updater.close).keyboardShortcut(.cancelAction)
                     Button("重新检查", action: updater.check).keyboardShortcut(.defaultAction)
-                case .noRelease, .upToDate:
+                case .noRelease, .upToDate, .development:
                     Button("完成", action: updater.close).keyboardShortcut(.defaultAction)
                 }
             }

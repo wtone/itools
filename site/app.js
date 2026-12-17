@@ -89,11 +89,14 @@ function setupPreview() {
   });
   controls.hidden = false;
 
-  const install = document.querySelector('#install');
-  document.querySelector('a[href="#install"]').addEventListener('click', () => { install.open = true; });
+  const chapters = [...document.querySelectorAll('#guide details[id]')];
+  for (const chapter of chapters) {
+    document.querySelector('a[href="#' + chapter.id + '"]').addEventListener('click', () => { chapter.open = true; });
+  }
   function followLink() {
     cancelHover();
-    if (location.hash === '#install') install.open = true;
+    const chapter = chapters.find(item => location.hash === '#' + item.id);
+    if (chapter) chapter.open = true;
     if (location.hash === '#features') activate(tabs[0]);
     const target = tabs.find(tab => location.hash === '#tool-' + tab.id);
     if (!target) return;

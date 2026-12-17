@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import IToolsCore
+import SwiftUI
 
 enum PermissionSmokeChecks {
     static func run(mainWindow: NSWindow, destination: URL, completion: @escaping (Error?) -> Void) {
@@ -67,6 +68,37 @@ enum PermissionSmokeChecks {
                         center.readStatus = { (true, false, true, .authorized) }
                         center.show(.accessibility, operation: PermissionReturn.lock.operation, next: .lock, afterRestart: true)
                         try require(!center.allowed, "lock screen lost event posting check after relaunch")
+                        for (step, title) in [(PermissionReturn.clipboard, "Paste directly"), (.lock, "Lock screen"),
+                                              (.files, "Show hidden files"), (.layout, "Window layout"), (.tools, "Clean screen"),
+                                              (.select, "Select an area"), (.recording, "Record screen")] {
+                            for operation in [step.operation, title] {
+                                let count = continued.count
+                                center.readStatus = { (true, false, false, .denied) }
+                                center.show(step.kind, operation: operation, next: step)
+                                let canContinue = step == .layout || step == .tools
+                                try require(center.allowed == canContinue, "wrong permission for " + operation)
+                                if !canContinue {
+                                    center.continueTask()
+                                    try require(continued.count == count, "granted with missing access for " + operation)
+                                }
+                                center.readStatus = { (true, true, true, .authorized) }
+                                center.continueTask()
+                                try require(continued.count == count + 1 && continued.last == step, "wrong return for " + operation)
+                            }
+                        }
+                        for granted in [false, true] {
+                            center.readStatus = { (true, true, granted, .authorized) }
+                            center.show(.screen, operation: "Record screen", next: .recording)
+                            let guide = NSHostingView(rootView: PermissionHelpView(center: center, english: true))
+                            guide.frame = view.bounds
+                            guide.layoutSubtreeIfNeeded()
+                            if let bitmap = guide.bitmapImageRepForCachingDisplay(in: guide.bounds) {
+                                guide.cacheDisplay(in: guide.bounds, to: bitmap)
+                                let name = granted ? "permission-continue-en.png" : "permission-guide-en.png"
+                                try bitmap.representation(using: .png, properties: [:])?.write(to: destination.appendingPathComponent(name))
+                            }
+                        }
+                        print("PASS: translated permission labels preserve the required access and original destination")
                         print("PASS: permission return requires explicit confirmation, replaces earlier requests and cancels safely")
                         try require(NSPasteboard.general.changeCount == clipboardCount, "refresh posted/changed clipboard")
                         print("PASS: single frontmost permission guide; separate AX/event-posting checks; live refresh without replay; denied paste preserves clipboard and queue; no actual permission requests or keystrokes")

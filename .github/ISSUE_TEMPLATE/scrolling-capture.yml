@@ -1,0 +1,38 @@
+name: 长截图问题
+description: 用带行号的测试列表说明漏行、重复或无法开始的情况
+title: "[长截图] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请勿上传私人截图、剪贴板内容或完整日志。打开空白表格，在 A1 输入 1、A2 输入 2，选中两格向下填充到 200。保持等行高、无冻结行，把行号和数字一起框进选区。
+  - type: input
+    id: environment
+    attributes:
+      label: iTools 版本、macOS 版本与芯片
+      description: 可在「设置 → 启动与外观」复制版本信息。请去掉任何个人信息。
+      placeholder: "iTools vX.Y.Z (构建号) / macOS 15 / M2 或 Intel"
+    validations:
+      required: true
+  - type: input
+    id: input
+    attributes:
+      label: 测试应用与滚动方式
+      placeholder: "Numbers，触控板双指，自然滚动开启"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: "选第 1–18 行，Tab 后慢滚三次，每次约 6 行，停止两秒后完成。三次中出现两次。"
+    validations:
+      required: true
+  - type: textarea
+    id: rows
+    attributes:
+      label: 预期与实际首尾行号、缺失或重复的范围
+      description: 若列表无法复现，请写明差异和当时的提示。无需提供原始页面。
+      placeholder: "预期第 1–36 行，实际第 1–30 行，19–21 重复。"
+    validations:
+      required: true

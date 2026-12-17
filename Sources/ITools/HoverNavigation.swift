@@ -1,6 +1,24 @@
 import SwiftUI
 import AppKit
 
+struct HoverTraversal {
+    let window: Int
+    let delay: UInt64
+    let exited: TimeInterval
+
+    func crossesNeighbor(window: Int, delay: UInt64, now: TimeInterval) -> Bool {
+        self.window == window && self.delay == delay && delay >= 16 && now - exited <= 0.045
+    }
+
+    static func movingQuickly(from start: CGPoint, to end: CGPoint) -> Bool {
+        hypot(end.x - start.x, end.y - start.y) >= 6
+    }
+
+    static func canSwitch(firstResponder: NSResponder?, pressedButtons: Int) -> Bool {
+        pressedButtons == 0 && (firstResponder as? NSTextView)?.hasMarkedText() != true
+    }
+}
+
 struct HoverNavigation: ViewModifier {
     var delay: UInt64 = 75
     var allowed = true
@@ -8,23 +26,40 @@ struct HoverNavigation: ViewModifier {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.controlActiveState) private var activeState
     @State private var enteredWindow: Int?
+    @MainActor private static var lastExit: HoverTraversal?
 
     private var activeWindow: Int? {
-        guard allowed, enabled, activeState == .key, NSEvent.pressedMouseButtons == 0,
+        guard allowed, enabled, activeState == .key,
               let window = NSApp.keyWindow, window.isVisible, window.attachedSheet == nil,
-              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return nil }
+              HoverTraversal.canSwitch(firstResponder: window.firstResponder, pressedButtons: NSEvent.pressedMouseButtons) else { return nil }
         return window.windowNumber
     }
 
     func body(content: Content) -> some View {
         content
-            .onHover { enteredWindow = $0 ? activeWindow : nil }
+            .onHover { inside in
+                if !inside, let window = enteredWindow {
+                    Self.lastExit = HoverTraversal(window: window, delay: delay, exited: ProcessInfo.processInfo.systemUptime)
+                }
+                enteredWindow = inside ? activeWindow : nil
+            }
             .onChange(of: activeState) { _ in enteredWindow = nil }
             .onChange(of: allowed && enabled) { if !$0 { enteredWindow = nil } }
             .onDisappear { enteredWindow = nil }
             .task(id: enteredWindow) {
                 guard let window = enteredWindow else { return }
-                try? await Task.sleep(nanoseconds: delay * 1_000_000)
+                if Self.lastExit?.crossesNeighbor(window: window, delay: delay, now: ProcessInfo.processInfo.systemUptime) == true {
+                    // Sample the last 16 ms of the regular dwell, then wait only while crossing at speed.
+                    try? await Task.sleep(nanoseconds: (delay - 16) * 1_000_000)
+                    for _ in 0..<16 {
+                        guard !Task.isCancelled, enteredWindow == window, activeWindow == window else { return }
+                        let start = NSEvent.mouseLocation
+                        try? await Task.sleep(nanoseconds: 16_000_000)
+                        if !HoverTraversal.movingQuickly(from: start, to: NSEvent.mouseLocation) { break }
+                    }
+                } else {
+                    try? await Task.sleep(nanoseconds: delay * 1_000_000)
+                }
                 guard !Task.isCancelled, enteredWindow == window, activeWindow == window else { return }
                 select()
             }

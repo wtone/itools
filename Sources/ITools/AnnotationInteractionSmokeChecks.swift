@@ -1,7 +1,30 @@
 import AppKit
 
 enum AnnotationInteractionSmokeChecks {
+    static func checkHoverTraversal() throws {
+        let previous = HoverTraversal(window: 7, delay: 35, exited: 1)
+        let text = NSTextView()
+        text.setMarkedText("拼", selectedRange: NSRange(location: 1, length: 0),
+                           replacementRange: NSRange(location: NSNotFound, length: 0))
+        guard previous.crossesNeighbor(window: 7, delay: 35, now: 1.01),
+              !previous.crossesNeighbor(window: 8, delay: 35, now: 1.01),
+              !previous.crossesNeighbor(window: 7, delay: 75, now: 1.01),
+              !previous.crossesNeighbor(window: 7, delay: 35, now: 1.08),
+              HoverTraversal.movingQuickly(from: .zero, to: CGPoint(x: 5, y: 5)),
+              !HoverTraversal.movingQuickly(from: .zero, to: CGPoint(x: 2, y: 1)),
+              !HoverTraversal.canSwitch(firstResponder: text, pressedButtons: 0) else {
+            throw UserFacingError("Smoke: hover travel or marked-text guard failed")
+        }
+        text.unmarkText()
+        guard HoverTraversal.canSwitch(firstResponder: text, pressedButtons: 0),
+              !HoverTraversal.canSwitch(firstResponder: text, pressedButtons: 1) else {
+            throw UserFacingError("Smoke: hover did not resume after composition or interrupted dragging")
+        }
+        print("PASS: fast neighboring hover is isolated by window and delay, preserving Chinese composition and drag")
+    }
+
     static func run(destination: URL) throws {
+        try checkHoverTraversal()
         let image = NSImage(size: NSSize(width: 640, height: 400))
         image.lockFocus(); NSColor.white.setFill(); CGRect(x: 0, y: 0, width: 640, height: 400).fill(); image.unlockFocus()
         let document = AnnotationDocument(image: image), canvas = CanvasView(document: AnnotationDocument())

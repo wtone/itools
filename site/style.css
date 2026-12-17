@@ -162,7 +162,7 @@ h1 strong { color: var(--blue); font-weight: inherit; }
   padding-block: 7px;
 }
 .manual-link { width: 100%; margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
-#tools, #install { scroll-margin-top: 16px; }
+#tools, #guide details { scroll-margin-top: 16px; }
 @media (prefers-reduced-motion: no-preference) {
   .preview, details[open] > :not(summary) { animation: reveal .14s ease-out; }
   @keyframes reveal { from { opacity: .75; transform: translateY(3px); } }
@@ -188,6 +188,8 @@ summary::-webkit-details-marker { display: none; }
 summary::after { content: "+"; font-weight: 400; color: var(--blue); font-size: 24px; line-height: 1.2; }
 details[open] summary::after { content: "−"; }
 details p { margin-bottom: 15px; }
+details code { overflow-wrap: anywhere; }
+details b { color: var(--ink); }
 details p:last-child { margin-bottom: 24px; }
 details a { color: var(--blue); }
 dl { margin-bottom: 21px; color: var(--muted); }
@@ -208,7 +210,8 @@ kbd { font: 500 .9em -apple-system,BlinkMacSystemFont,sans-serif; white-space: n
 #chip-hint { margin-top: 4px; }
 #assets .release-links { color: var(--blue); font-size: 14px; }
 .notice { font-size: 13px; margin-top: 9px; }
-.notice .text-link { white-space: nowrap; }
+.start-links { margin-top: 6px; }
+.start-links .text-link { font-size: 14px; white-space: nowrap; }
 footer { border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; padding-block: 36px; }
 footer .brand { font-size: 20px; }
 @media (hover:hover) {

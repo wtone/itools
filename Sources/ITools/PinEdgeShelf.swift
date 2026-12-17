@@ -41,7 +41,7 @@ final class PinEdgeShelf: NSObject {
     private weak var pin: PinnedImagePanel?
     private var move: Timer?
     private var candidate: PinEdgeSlot?
-    private var slot: PinEdgeSlot?
+    private(set) var slot: PinEdgeSlot?
     private var hint: NSPanel?
     private var peek: NSPanel?
     private var retract: Timer?
@@ -234,7 +234,7 @@ final class PinEdgeShelf: NSObject {
         panel.close()
     }
 
-    @objc private func restore() {
+    @objc func restore() {
         guard let pin, let slot, let visible = (pin.screen ?? NSScreen.main)?.visibleFrame else { return }
         cancelInteraction()
         self.slot = nil

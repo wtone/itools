@@ -25,11 +25,28 @@ if [[ -n "${ITOOLS_RELEASE_STAGE:-}" ]]; then
 elif [[ -e "$APP" ]]; then
   rm -rf "$APP"
 fi
+if [[ -z "${ITOOLS_RELEASE_STAGE:-}" ]]; then
+  DEV_SOURCE="源码包"
+  DEV_VERSION=0.0.0
+  if [[ "$(git rev-parse --show-toplevel 2>/dev/null || true)" == "$ROOT" ]] && revision="$(git rev-parse --short HEAD 2>/dev/null)"; then
+    DEV_SOURCE="$revision"
+    tag="$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || true)"
+    if [[ -n "$(git status --porcelain)" ]]; then
+      DEV_SOURCE="$revision · 有改动"
+    elif [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+      DEV_SOURCE="$tag · $revision"
+      DEV_VERSION="${tag#v}"
+    fi
+  fi
+fi
 copy_info() {
   cp "$1" "$2"
   if [[ -n "${ITOOLS_RELEASE_STAGE:-}" ]]; then
     plutil -replace CFBundleShortVersionString -string "${ITOOLS_RELEASE_VERSION:?}" "$2"
     plutil -replace CFBundleVersion -string "${ITOOLS_RELEASE_BUILD:?}" "$2"
+  else
+    plutil -replace CFBundleShortVersionString -string "$DEV_VERSION" "$2"
+    plutil -insert IToolsDevelopmentSource -string "$DEV_SOURCE" "$2"
   fi
 }
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/PlugIns/IToolsFinder.appex/Contents/MacOS"

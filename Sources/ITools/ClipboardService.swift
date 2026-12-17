@@ -227,9 +227,43 @@ final class ClipboardService: ObservableObject {
         guard !["全部", "收藏"].contains(name) else { NoticeCenter.shared.report(UserFacingError("这个分组名称已被系统使用。")); return }
         entries[i].group = name; persist()
     }
-    func delete(_ entry: ClipEntry) { entries.removeAll { $0.id == entry.id }; persist() }
+    enum QueueDeletion { case historyOnly, includingQueue, cancel }
+    private static func confirmQueuedDeletion(_ count: Int) -> QueueDeletion {
+        let alert = NSAlert()
+        alert.messageText = "删除这条剪贴板历史？"
+        alert.informativeText = "只删历史后，粘贴队列仍有 \(count) 份这条记录。选择「一并移除」会删除这 \(count) 份待发内容。"
+        alert.addButton(withTitle: "只删历史")
+        alert.addButton(withTitle: "一并移除").hasDestructiveAction = true
+        alert.addButton(withTitle: "取消")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .historyOnly
+        case .alertSecondButtonReturn: return .includingQueue
+        default: return .cancel
+        }
+    }
+    func delete(_ entry: ClipEntry, resolve: (Int) -> QueueDeletion = ClipboardService.confirmQueuedDeletion) {
+        guard entries.contains(where: { $0.id == entry.id }) else { return }
+        let queued = stack.filter { $0.entry.id == entry.id }.map(\.id)
+        if !queued.isEmpty {
+            let choice = resolve(queued.count)
+            guard choice != .cancel else { return }
+            guard stack.filter({ $0.entry.id == entry.id }).map(\.id) == queued else {
+                NoticeCenter.shared.success("队列已变化，请重新确认删除。")
+                return
+            }
+            if choice == .includingQueue {
+                hideQueueProgress()
+                stack.removeAll { $0.entry.id == entry.id }
+            }
+        }
+        entries.removeAll { $0.id == entry.id }
+        persist()
+    }
     func clear() {
-        guard Panels.confirm("清空所有剪贴板历史？", detail: "收藏也会删除。此操作无法撤销；不会删除原始文件。", action: "清空") else { return }
+        guard Panels.confirm("清空所有剪贴板历史？", detail: "同时清空收藏、待发队列和可放回的上一项。此操作无法撤销，不会删除原始文件。", action: "清空") else { return }
+        clearIncludingQueue()
+    }
+    func clearIncludingQueue() {
         entries = []; stack = []; lastSent = nil; hideQueueProgress(); persist()
     }
     func enqueue(_ entry: ClipEntry) {
@@ -255,7 +289,7 @@ final class ClipboardService: ObservableObject {
     func dismissLastSent() { lastSent = nil; hideQueueProgress() }
     func pasteNext(to target: NSRunningApplication? = nil) {
         submitNext { item, finish in
-            AppFocus.shared.paste(to: target, prepare: {
+            AppFocus.shared.paste(to: target, protectQueue: true, prepare: {
                 self.stack.first?.id == item.id && self.copy(item.entry)
             }, completion: finish)
         }

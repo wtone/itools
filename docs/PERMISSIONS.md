@@ -37,6 +37,8 @@ Apple 将 designated requirement 用于识别同一程序的不同版本，详�
 
 `AXIsProcessTrusted` 检查当前进程的窗口控制，`CGPreflightPostEventAccess` 检查事件发送，`CGPreflightScreenCaptureAccess` 检查屏幕，`AVCaptureDevice.authorizationStatus` 检查录音。首次系统请求只在用户操作时发生。独立授权窗口使用 modalPanel 层级、复用一个实例；打开系统设置时隐藏，不反向激活主窗口。
 
-粘贴事务检查目标存活、前台 PID、修饰键释放和剪贴板 changeCount。两秒内等待目标就绪；只有成功构造并提交按键后才移除队列首项。按键提交不等于目标应用已插入内容，目标输入框仍需支持粘贴。窗口控制使用前台/先前目标，focused window 缺失时尝试 main window，系统全屏或不支持标准 AX 尺寸的窗口会单独说明。
+粘贴前会检查目标是否仍在运行、前台应用、修饰键和剪贴板是否改变。两秒内等待目标就绪。队列还会查询目标控件是否可写，不读取输入框文字。明确只读时保留队列和剪贴板，无法判断时继续尝试。只有成功发出按键才移除队首，实际填入结果需在目标应用核对。
+
+窗口控制使用前台或先前的目标，找不到焦点窗口时尝试主窗口。系统全屏或不支持标准尺寸调整的窗口会单独说明。
 
 `--permission-check` 从实际启动的应用只读输出授权 JSON 并退出，不申请权限，不读取系统剪贴板或控制其他应用；需先正常退出已运行实例，再经 LaunchServices 打开以核对正确安装路径。

@@ -27,15 +27,17 @@ extension View {
 struct CaptureButtonStyle: ButtonStyle {
     var selected = false
     var prominent = false
+    var showsHover = true
 
     func makeBody(configuration: Configuration) -> some View {
-        Content(configuration: configuration, selected: selected, prominent: prominent)
+        Content(configuration: configuration, selected: selected, prominent: prominent, showsHover: showsHover)
     }
 
     private struct Content: View {
         let configuration: ButtonStyleConfiguration
         let selected: Bool
         let prominent: Bool
+        let showsHover: Bool
         @Environment(\.isEnabled) private var enabled
         @Environment(\.colorSchemeContrast) private var contrast
         @State private var hovering = false
@@ -57,7 +59,7 @@ struct CaptureButtonStyle: ButtonStyle {
                                             lineWidth: strong ? 2 : 1).allowsHitTesting(false))
                 .contentShape(Rectangle())
                 .opacity(enabled ? 1 : strong ? 0.55 : 0.36)
-                .onHover { hovering = $0 }
+                .onHover { if showsHover { hovering = $0 } }
         }
     }
 }
@@ -143,7 +145,7 @@ struct CaptureAnnotationTools<Heading: View, Action: View>: View {
                                 else { Image(systemName: tool == .pen ? "pencil" : tool.icon).font(.system(size: 15, weight: .medium)) }
                             }.frame(width: 18, height: 18)
                         }
-                        .buttonStyle(CaptureButtonStyle(selected: document.interactionTool == tool))
+                        .buttonStyle(CaptureButtonStyle(selected: document.interactionTool == tool, showsHover: false))
                         .modifier(HoverNavigation(delay: 125) { document.hoverTool(tool) })
                         .help(tool == .select ? "移动标注，拖选图片文字可复制或翻译" : tool.rawValue)
                         .accessibilityLabel(tool.rawValue)

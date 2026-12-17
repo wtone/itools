@@ -22,6 +22,8 @@ enum ClipboardQueueSmokeChecks {
             service.stack.map(\.id).forEach(service.removeQueued)
             service.dismissLastSent()
             service.entries = originalEntries
+            service.persist()
+            service.flush()
             model.clipboardPanel.layout = originalLayout
             board.releaseGlobally()
         }
@@ -96,7 +98,58 @@ enum ClipboardQueueSmokeChecks {
         }
         if live { print("PASS: three native text inputs in the separate fixture received reordered entries from the private board") }
         try require(service.stack.isEmpty && service.lastSent?.entry.text == expected.last, "last item not recoverable")
+        service.dismissLastSent()
+        let a = service.entries[0], b = service.entries[1], c = service.entries[2]
+        service.enqueue(a); service.enqueue(b); service.enqueue(a)
+        var prompts: [Int] = []
+        service.delete(c) { prompts.append($0); return .cancel }
+        try require(prompts.isEmpty && service.entries == [a, b], "unrelated history deletion prompted")
+        service.delete(a) { prompts.append($0); return .cancel }
+        try require(prompts == [2] && service.entries == [a, b] && service.stackCount == 3, "cancel or duplicate count")
+        service.delete(b) { prompts.append($0); return .historyOnly }
+        try require(prompts == [2, 1] && service.entries == [a] && service.stack.map(\.entry) == [a, b, a],
+                    "history-only deletion consumed a queued item")
+        let pending = service.stack.first?.id, before = board.changeCount
+        if let target, AXIsProcessTrusted() {
+            for editable in [false, true] {
+                DistributedNotificationCenter.default().postNotificationName(
+                    .init("app.itools.scrollfixturedebug.focusText"), object: String(target.processIdentifier),
+                    userInfo: ["editable": editable], deliverImmediately: true)
+                let deadline = Date().addingTimeInterval(2)
+                repeat {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                } while Date() < deadline && QueuePasteTarget.isReadOnly(pid: target.processIdentifier) == editable
+                try require(QueuePasteTarget.isReadOnly(pid: target.processIdentifier) != editable,
+                            "fixture focused NSTextView editable=\(editable) was misclassified")
+            }
+            print("PASS: native AX check distinguishes read-only and writable fields in the private fixture")
+        }
+        let readOnly = QueuePasteTarget.isReadOnly(role: kAXTextAreaRole, enabled: true, editable: nil,
+                                                  valueSettable: false, selectionSettable: false)
+        service.submitNext { item, finish in finish(!readOnly && service.copy(item.entry, to: board)) }
+        try require(service.stack.first?.id == pending && service.lastSent == nil && board.changeCount == before,
+                    "read-only input changed queue or clipboard")
+        try require(QueuePasteTarget.isReadOnly(role: kAXTextFieldRole, enabled: true, editable: false,
+                                                valueSettable: nil, selectionSettable: nil) &&
+                    !QueuePasteTarget.isReadOnly(role: kAXTextAreaRole, enabled: true, editable: nil,
+                                                 valueSettable: false, selectionSettable: true) &&
+                    !QueuePasteTarget.isReadOnly(role: nil, enabled: nil, editable: nil,
+                                                 valueSettable: nil, selectionSettable: nil),
+                    "read-only, editable or unknown target misclassified")
+        service.delete(a) { prompts.append($0); return .includingQueue }
+        try require(prompts == [2, 1, 2] && service.entries.isEmpty && service.stack.map(\.entry) == [b],
+                    "including queue did not remove exactly the matching copies")
+        sendToPrivateBoard()
+        service.putBack()
+        try require(service.stack.map(\.entry) == [b] && service.lastSent == nil, "cannot put back after deleting history")
+        service.enqueue(a)
+        sendToPrivateBoard()
+        service.entries = [c]
+        service.clearIncludingQueue()
+        try require(service.entries.isEmpty && service.stack.isEmpty && service.lastSent == nil && !progress.isVisible,
+                    "clear left stale entries or progress")
         try require(NSPasteboard.general.changeCount == count, "system pasteboard changed")
+        print("PASS: independent queue histories, duplicate counts, cancel, selective removal, read-only/unknown inputs, put back and clear")
         print("PASS: animated clipboard panel, queue selection/reorder/removal, independent duplicates, private pasteboard ordering, failed submission, non-key progress and put back")
     }
 }

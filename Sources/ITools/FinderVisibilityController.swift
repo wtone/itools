@@ -9,7 +9,7 @@ enum FinderVisibilityController {
     /// shortcut must enter the normal foreground keyboard event stream.
     static func toggle(completion: @escaping (Error?) -> Void) {
         guard !busy else { completion(UserFacingError("正在切换隐藏文件显示，请稍候。")); return }
-        guard Permissions.requireEventPosting(operation: "显示/不显示隐藏文件") else {
+        guard Permissions.requireEventPosting(for: .files) else {
             completion(UserFacingError("需要允许 iTools 使用辅助功能后，才能切换访达的隐藏文件显示。")); return
         }
         guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first,
@@ -38,7 +38,7 @@ enum FinderVisibilityController {
                 }
                 return
             }
-            guard Permissions.requireEventPosting(operation: "显示/不显示隐藏文件"),
+            guard Permissions.requireEventPosting(for: .files),
                   let source = CGEventSource(stateID: .privateState),
                   let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_Period), keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_Period), keyDown: false) else {

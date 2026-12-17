@@ -568,9 +568,14 @@ struct ScrollingCaptureHUD: View {
                     Circle().fill(controller.paused || controller.needsRealignment ? Color.orange : CaptureStyle.green).frame(width: 7, height: 7)
                     Text("长截图 · " + status).font(.system(size: 13, weight: .semibold))
                     if controller.count > 0 {
+                        if !controller.reviewingPartial && controller.lastGrowth > 0 {
+                            Text("+\(controller.lastGrowth) px")
+                                .fontWeight(.semibold).monospacedDigit().foregroundColor(CaptureStyle.active)
+                                .fixedSize().accessibilityLabel("上次新增 \(controller.lastGrowth) 像素")
+                        }
                         Text(controller.reviewingPartial ? "已确认 \(controller.count) 段 · \(controller.height) px" :
                                 controller.count == 1 ? "第 1 段 · \(controller.height) px" :
-                                "已拼接 \(controller.count) 段 · \(controller.height) px · 上次 +\(controller.lastGrowth) px")
+                                "已拼接 \(controller.count) 段 · \(controller.height) px")
                             .monospacedDigit().minimumScaleFactor(0.8).foregroundColor(CaptureStyle.muted)
                     }
                     Spacer(minLength: 0)

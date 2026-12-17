@@ -117,7 +117,7 @@ final class AppFocus {
         if let front = NSWorkspace.shared.frontmostApplication, isTarget(front) { previous = front }
         return previous.flatMap { !$0.isTerminated ? $0 : nil }
     }
-    @discardableResult func paste(to target: NSRunningApplication? = nil, prepare: (() -> Bool)? = nil,
+    @discardableResult func paste(to target: NSRunningApplication? = nil, protectQueue: Bool = false, prepare: (() -> Bool)? = nil,
                                    completion: @escaping (Bool) -> Void = { _ in }) -> Bool {
         guard Permissions.requireEventPosting() else { completion(false); return false }
         guard !pastePending else { NoticeCenter.shared.success("正在切换到粘贴目标，请稍候。"); completion(false); return false }
@@ -147,6 +147,17 @@ final class AppFocus {
             case .timedOut: finish(false, "未能切换到目标应用，或快捷键尚未松开。请聚焦输入框并松开按键后重试。")
             case .ready:
                 guard Permissions.requireEventPosting() else { finish(false); return }
+                if protectQueue {
+                    if QueuePasteTarget.isReadOnly(pid: app.processIdentifier) {
+                        finish(false, "当前目标只读，未发送粘贴操作。队列已保留，请先点选可编辑的输入框。")
+                        return
+                    }
+                    guard !app.isTerminated, NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+                          NSPasteboard.general.changeCount == expectedClipboard else {
+                        finish(false, "目标应用或剪贴板已变化，队列已保留。请重新选择输入框。")
+                        return
+                    }
+                }
                 guard let source = CGEventSource(stateID: .privateState),
                       let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
                       let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else {

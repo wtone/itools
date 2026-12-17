@@ -40,6 +40,7 @@ final class CaptureService: ObservableObject {
     private var process: Process?
     @Published private(set) var pins: [PinnedImagePanel] = []
     @Published private(set) var hiddenPins: Set<ObjectIdentifier> = []
+    private(set) var pinList: PinListPanel?
     private(set) weak var lessonPin: PinnedImagePanel?
     private(set) var resultPanel: QuickResultPanel?
     private(set) var resultEditors: [PinnedImagePanel] = []
@@ -88,6 +89,7 @@ final class CaptureService: ObservableObject {
         guard !busy, Permissions.requireScreen(for: fullScreen || delay > 0 ? .capture : ocr ? .text : .select) else { return }
         guard !RegionSelector.shared.isSelecting else { NoticeCenter.shared.success("请先完成当前区域选择"); return }
         QuickResultPanel.dismissAll()
+        pinList?.close()
         recognitionPanel?.close()
         busy = true
         if !fullScreen {
@@ -342,7 +344,9 @@ final class CaptureService: ObservableObject {
     @discardableResult
     private func showPin(_ image: NSImage, source: AnnotationDocument, pasteboard: NSPasteboard = .general,
                          from frame: CGRect? = nil, temporary: Bool = false, overSource: Bool = false) -> PinnedImagePanel {
+        pinList?.close()
         let panel = PinnedImagePanel(image: image, source: source, pasteboard: pasteboard, sourceFrame: frame, temporary: temporary)
+        panel.listNumber = (pins.last?.listNumber ?? 0) + 1
         if overSource, let frame, let visible = panel.screen?.visibleFrame {
             let size = panel.frame.size
             panel.setFrameOrigin(CGPoint(x: min(visible.maxX - size.width, max(visible.minX, frame.midX - size.width / 2)),
@@ -351,6 +355,7 @@ final class CaptureService: ObservableObject {
         panel.place(among: pins)
         panel.onClose = { [weak self, weak panel] in
             guard let self, let panel else { return }
+            self.pinList?.close()
             if self.lessonPin === panel { self.lessonPin = nil }
             self.hiddenPins.remove(ObjectIdentifier(panel))
             self.pins.removeAll { $0 === panel }
@@ -365,9 +370,30 @@ final class CaptureService: ObservableObject {
         return "隐藏全部贴图"
     }
 
+    func showPinList() {
+        guard !pins.isEmpty, !busy, !RegionSelector.shared.isSelecting else { return }
+        pinList?.close()
+        let list = PinListPanel(pins: pins, hidden: hiddenPins)
+        list.onClose = { [weak self] in self?.pinList = nil }
+        list.reveal = { [weak self] panel in
+            guard let self, !self.busy, !RegionSelector.shared.isSelecting,
+                  self.pins.contains(where: { $0 === panel }) else { return }
+            if self.hiddenPins.remove(ObjectIdentifier(panel)) != nil {
+                for other in self.pins where other !== panel && other.isVisible {
+                    panel.resolveCover(by: other, among: self.pins)
+                }
+            }
+            if panel.isShelved { panel.edge.restore() }
+            panel.orderFrontRegardless()
+        }
+        pinList = list
+        list.makeKeyAndOrderFront(nil)
+    }
+
     func togglePins() {
         guard !pins.isEmpty else { NoticeCenter.shared.success("还没有贴图"); return }
         guard !busy, !RegionSelector.shared.isSelecting else { return }
+        pinList?.close()
         if hiddenPins.count == pins.count {
             restoreHiddenPins()
         } else {
@@ -378,6 +404,7 @@ final class CaptureService: ObservableObject {
 
     func restoreHiddenPins() {
         guard !busy, !RegionSelector.shared.isSelecting else { return }
+        pinList?.close()
         let visible = pins.filter { $0.isVisible && !hiddenPins.contains(ObjectIdentifier($0)) }
         for panel in pins where hiddenPins.contains(ObjectIdentifier(panel)) {
             for other in visible { panel.resolveCover(by: other, among: pins) }
