@@ -41,6 +41,7 @@ struct ClipboardFilterTabs: View {
                 .onHover { inside in
                     if inside { hovered = title } else if hovered == title { hovered = nil }
                 }
+                .modifier(HoverNavigation { choose(title) })
                 .help("悬停或点击筛选" + title)
             }
         }
@@ -50,10 +51,42 @@ struct ClipboardFilterTabs: View {
         .onChange(of: group) { value in
             if value == "收藏" { choose("收藏") }
         }
-        .task(id: hovered == current ? nil : hovered) {
-            guard let hovered, hovered != current else { return }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-            if !Task.isCancelled { choose(hovered) }
+    }
+}
+
+struct ClipboardGroupTabs: View {
+    let groups: [String]
+    @Binding var selection: String
+    var snippets = false
+
+    var body: some View {
+        let names = snippets ? groups : groups.filter { $0 != "收藏" }
+        if names.count > 1 || !groups.contains(selection) {
+            HStack(spacing: 4) {
+                Menu {
+                    Picker("分组", selection: $selection) {
+                        ForEach(groups, id: \.self) { Text($0).tag($0) }
+                    }
+                } label: { Image(systemName: "folder").frame(width: 18, height: 24) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 18)
+                .accessibilityLabel("分组").help("查看所有分组")
+                GlassScrollView(.horizontal, showsIndicators: false, horizontalWheel: true) {
+                    HStack(spacing: 4) {
+                        ForEach(names, id: \.self) { name in
+                            let active = selection == name
+                            Button { selection = name } label: {
+                                Text(name).lineLimit(1).frame(maxWidth: 98)
+                                    .padding(.horizontal, 7).frame(height: 24)
+                                    .background(accent.opacity(active ? 0.16 : 0.05), in: RoundedRectangle(cornerRadius: 6))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help("分组 · " + name)
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                            .modifier(HoverNavigation(allowed: !active) { selection = name })
+                        }
+                    }
+                }
+            }.font(.system(size: 11)).frame(height: 26)
         }
     }
 }
@@ -67,6 +100,7 @@ struct ClipboardFloatingView: View {
     let use: (ClipEntry, Bool, Bool) -> Void
     let clickRecord: (ClipEntry, Bool) -> Void
     let close: () -> Void, manage: () -> Void, guide: () -> Void
+    let showRules: () -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var horizontal: Bool { preferences.layout == .horizontal }
@@ -82,6 +116,12 @@ struct ClipboardFloatingView: View {
             .onChange(of: state.items.map(\.id)) { _ in state.reconcile() }
     }
     @ViewBuilder private var queueBar: some View {
+        if !state.snippets, let reason = service.lastSkip {
+            ClipboardSkipNotice(reason: reason, showRules: showRules) {
+                state.query = ""
+                state.selectFilter(kind: "全部类型", group: "收藏")
+            }.padding(.horizontal, 12).padding(.vertical, 3)
+        }
         if !state.snippets && hasQueue {
             ClipboardQueueBar(service: service, shortcut: shortcut, paste: pasteNext)
                 .padding(.horizontal, 12).padding(.vertical, 3)
@@ -96,7 +136,7 @@ struct ClipboardFloatingView: View {
                 ClipboardSearchField(text: $state.query, focused: $state.searchFocused, placeholder: "搜索内容、来源或短语  ⌘F", fontSize: 13)
                     .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20)
                 if !state.query.isEmpty { Button { state.query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
-                Picker("分组", selection: $state.group) { ForEach(state.groups, id: \.self) { Text($0) } }.labelsHidden().frame(width: 86)
+                groupBar
             }.padding(.horizontal, 18).padding(.vertical, 11)
             if !state.snippets { filterBar.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.bottom, 10) }
             Divider()
@@ -119,7 +159,7 @@ struct ClipboardFloatingView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: "doc.on.clipboard.fill").foregroundColor(accent)
-            Picker("面板", selection: $state.snippets) { Text("剪贴板").tag(false); Text("快捷短语").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 178)
+            HoverTabs(first: "剪贴板", second: "快捷短语", selection: $state.snippets).frame(width: 178)
             Spacer(minLength: 0)
             settingsMenu
             Button(action: close) { Image(systemName: "xmark").font(.system(size: 12)) }.buttonStyle(.plain).help("关闭 Esc")
@@ -148,8 +188,8 @@ struct ClipboardFloatingView: View {
                         .padding(.horizontal, 16).padding(.bottom, 5).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 HStack(spacing: 8) {
-                    Circle().fill(service.enabled ? Color.green : Color.secondary).frame(width: 5, height: 5)
-                    Text(state.snippets ? "\(state.items.count) 条短语" : "\(state.items.count) 条记录 · " + (service.enabled ? "记录中" : "已暂停"))
+                    Circle().fill(!service.enabled ? Color.secondary : service.lastSkip == nil ? .green : .orange).frame(width: 5, height: 5)
+                    Text(state.snippets ? "\(state.items.count) 条短语" : "\(state.items.count) 条记录 · " + (!service.enabled ? "已暂停" : service.lastSkip == nil ? "记录中" : "上次已跳过"))
                     Spacer(minLength: 0)
                     Text(state.copiedID == state.selected?.id && state.copiedID != nil ? "已复制 · 双击粘贴" : "单击复制 · 双击粘贴")
                     if !state.snippets && !state.searchFocused { Text("·  悬停图片按空格贴图  ·  点 ＋ 加入队列") }
@@ -164,8 +204,7 @@ struct ClipboardFloatingView: View {
     private func bottomToolbar(wide: Bool) -> some View {
         VStack(spacing: 6) {
             HStack(spacing: 10) {
-                Picker("面板", selection: $state.snippets) { Text("剪贴板").tag(false); Text("快捷短语").tag(true) }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                HoverTabs(first: "剪贴板", second: "快捷短语", selection: $state.snippets).frame(width: 150)
                 if wide { Spacer(minLength: 0) }
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundColor(.secondary)
@@ -179,29 +218,23 @@ struct ClipboardFloatingView: View {
                     .frame(maxWidth: wide ? 220 : .infinity)
                     .background(Color.white.opacity(scheme == .dark ? 0.12 : 0.5)).cornerRadius(8)
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(state.searchFocused ? accent.opacity(0.7) : Color.white.opacity(0.22), lineWidth: 1))
-                if wide { filterBar; Spacer(minLength: 0); groupMenu }
+                if wide { filterBar; Spacer(minLength: 0); groupBar }
                 settingsMenu
                 Button(action: close) {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .medium))
                         .frame(width: 26, height: 28).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("关闭 Esc").accessibilityLabel("关闭剪贴板")
             }
-            if !wide { HStack { filterBar; Spacer(minLength: 0); groupMenu } }
+            if !wide { HStack { filterBar; Spacer(minLength: 0); groupBar } }
         }.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 5)
     }
     @ViewBuilder private var filterBar: some View {
         if state.snippets { Text("常用回复，随手取用").font(.system(size: 11)).foregroundColor(.secondary) }
         else { ClipboardFilterTabs(kind: state.kind, group: state.group, select: state.selectFilter) }
     }
-    @ViewBuilder private var groupMenu: some View {
-        Group {
-            Menu {
-                Picker("分组", selection: $state.group) { ForEach(state.groups, id: \.self) { Text($0).tag($0) } }
-            } label: {
-                Label(state.group == "全部" || state.group == "收藏" ? "分组" : state.group, systemImage: "folder")
-                    .font(.system(size: 11)).lineLimit(1).frame(maxWidth: 90).padding(.horizontal, 4)
-            }.menuStyle(.borderlessButton).fixedSize().help("按分组筛选")
-        }
+    private var groupBar: some View {
+        ClipboardGroupTabs(groups: state.groups, selection: $state.group, snippets: state.snippets)
+            .frame(maxWidth: 182)
     }
     private var bottomEntries: some View {
         GeometryReader { geometry in

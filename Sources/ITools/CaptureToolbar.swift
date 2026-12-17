@@ -121,6 +121,7 @@ struct CaptureAnnotationTools<Heading: View, Action: View>: View {
                             }.frame(width: 18, height: 18)
                         }
                         .buttonStyle(CaptureButtonStyle(selected: document.interactionTool == tool))
+                        .modifier(HoverNavigation(delay: 125) { document.hoverTool(tool) })
                         .help(tool == .select ? "移动标注，拖选图片文字可复制或翻译" : tool.rawValue)
                         .accessibilityLabel(tool.rawValue)
                         .accessibilityAddTraits(document.interactionTool == tool ? .isSelected : [])
@@ -166,6 +167,10 @@ struct CaptureAnnotationTools<Heading: View, Action: View>: View {
                 }
                 .buttonStyle(.plain).help(title).accessibilityLabel(title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
+                .modifier(HoverNavigation(delay: 145) {
+                    guard document.selectedID == nil, document.editingTextID == nil, !selected else { return }
+                    document.color = Color(color)
+                })
             }
             if styleTool != .fill {
                 let sizeTitle = styleTool == .text ? "字号" : "粗细"

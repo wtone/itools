@@ -21,6 +21,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     private var preparation: UUID?
     private var resultSource: CGRect?
     private let queue = DispatchQueue(label: "itools.recording", qos: .userInitiated)
+    private(set) lazy var audioPreview = RecordingAudioPreview(queue: queue)
     private var session: AVCaptureSession?
     private var output: AVCaptureFileOutput?
     private var ticker: Timer?
@@ -46,14 +47,19 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         guard state == .idle else { return }
         let token = UUID()
         preparation = token; state = .preparing; elapsed = 0
+        var confirmedInput: String?
         let begin: (CGRect?) -> Void = { [weak self] area in
             guard let self, self.preparation == token else { return }
             self.preparation = nil; self.state = .starting
-            self.record(destination: destination, audioOnly: audioOnly, region: area, displayID: displayID)
+            self.record(destination: destination, audioOnly: audioOnly, region: area, displayID: displayID, audioInput: confirmedInput)
         }
         let confirm = { [weak self] in
             guard let self, self.preparation == token else { return }
             guard audioOnly || self.microphone else { self.controls.startCountdown(); return }
+            confirmedInput = audioOnly ? self.deviceID : self.audioPreview.source?.id
+            guard let selected = confirmedInput else {
+                self.stop(); NoticeCenter.shared.report(UserFacingError("音频设备已断开，请重新选择输入设备。")); return
+            }
             AVCaptureDevice.requestAccess(for: .audio) { allowed in
                 DispatchQueue.main.async {
                     guard self.preparation == token else { return }
@@ -62,6 +68,9 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
                     } else if audioOnly {
                         begin(nil)
                     } else {
+                        if self.audioPreview.level.state == .needsPermission {
+                            self.audioPreview.prepare(enabled: true, id: selected, devices: self.audioDevices)
+                        }
                         self.controls.startCountdown()
                     }
                 }
@@ -76,10 +85,10 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         controls.present(self, display: display, region: region, confirm: confirm, begin: begin)
     }
 
-    private func record(destination: URL, audioOnly: Bool, region: CGRect?, displayID: CGDirectDisplayID) {
+    private func record(destination: URL, audioOnly: Bool, region: CGRect?, displayID: CGDirectDisplayID, audioInput: String?) {
         // Keep any existing destination until the recording has finished successfully.
         let temporary = destination.deletingLastPathComponent().appendingPathComponent(".itools-recording-" + UUID().uuidString + (audioOnly ? ".m4a" : ".mov"))
-        let selected = deviceID, fps = fps, cursor = showCursor, useAudio = audioOnly || microphone
+        let fps = fps, cursor = showCursor
         currentURL = destination
         let geometry = NSScreen.screens.first { $0.captureGeometry?.id == displayID }?.captureGeometry
         resultSource = region.flatMap { geometry?.globalPoints(from: $0) }
@@ -101,12 +110,12 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
                     session.addInput(screen)
                     if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
                 }
-                if useAudio {
+                if let selected = audioInput {
                     let device: AVCaptureDevice?
                     if selected.isEmpty { device = AVCaptureDevice.default(for: .audio) }
                     else {
-                        device = self.audioDevices.first { $0.uniqueID == selected }
-                        guard device != nil else { throw UserFacingError("所选音频设备已断开，请重新选择麦克风或虚拟音频设备。") }
+                        device = AVCaptureDevice(uniqueID: selected)
+                        guard device?.isConnected == true, device?.hasMediaType(.audio) == true else { throw UserFacingError("所选音频设备已断开，请重新选择麦克风或虚拟音频设备。") }
                     }
                     guard let device = device else { throw UserFacingError("未找到音频输入设备。请连接麦克风或虚拟音频设备。") }
                     let input = try AVCaptureDeviceInput(device: device)

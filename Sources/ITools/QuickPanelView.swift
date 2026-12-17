@@ -36,67 +36,47 @@ struct QuickPanelView: View {
                 if !editing {
                     Button("打开主窗口") { navigate(.overview) }.font(.system(size: 11))
                 }
-                Button(editing ? "完成" : "编辑") { editing.toggle() }.font(.system(size: 11, weight: .medium))
+                HoverTabs(first: "面板", second: "编辑", selection: $editing, delay: 140).frame(width: 90)
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 11)) }.help("关闭")
             }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 12)
             Rectangle().fill(InterfaceStyle.border.opacity(0.6)).frame(height: 0.5)
-            GlassScrollView(softIndicators: true) {
-                VStack(spacing: 10) {
-                    if editing {
-                        QuickPanelSettingsView(preferences: preferences, shortcuts: shortcuts)
-                    } else {
-                        if preferences.showMetrics { QuickStatusCards(monitor: monitor, navigate: navigate) }
-                        HStack(spacing: 0) {
-                            ForEach(SystemShortcut.allCases) { shortcut in
-                                Button { openSystem(shortcut) } label: {
-                                    VStack(spacing: 5) {
-                                        if let url = shortcut.url {
-                                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 28, height: 28)
-                                        } else { Image(systemName: "app").frame(width: 28, height: 28) }
-                                        Text(shortcut.title).font(.system(size: 10))
-                                    }.frame(maxWidth: .infinity).padding(.vertical, 7).contentShape(Rectangle())
-                                }.buttonStyle(.plain).help(shortcut.title)
-                            }
-                        }.padding(.horizontal, 4).instrumentSurface(radius: 12)
-                        if recorder.isActive {
-                            HStack {
-                                Image(systemName: "record.circle.fill").foregroundColor(.red)
-                                Text(recorder.state.rawValue + "  " + recorder.elapsedLabel).font(.system(size: 12)).monospacedDigit()
-                                Spacer()
-                                if recorder.state == .recording || recorder.state == .paused {
-                                    Button(recorder.state == .paused ? "继续" : "暂停") { recorder.pauseResume() }
-                                }
-                                Button(recorder.state == .preparing ? "取消准备" : "停止并保存") { stopRecording() }
-                                    .disabled(recorder.state == .stopping)
-                            }.padding(10).background(Color.red.opacity(0.09)).cornerRadius(9)
-                        }
-                        if awake.active {
-                            HStack(spacing: 5) {
-                                Image(systemName: "cup.and.saucer.fill")
-                                Text(awake.keepsDisplay ? "正在保持亮屏" : "正在防止自动休眠")
-                                if let until = awake.until { Text("至 " + until.formatted(date: .omitted, time: .shortened)) }
-                                Spacer()
-                                Button("停止") { awake.stop() }
-                            }.font(.system(size: 11)).foregroundColor(.green)
-                        }
-                        if preferences.actions.isEmpty {
-                            Text("点击右上角「编辑」添加快捷操作").font(.system(size: 12)).foregroundColor(.secondary).padding(.vertical, 16)
+            if recorder.isActive {
+                recordingBar.padding(.horizontal, 12).padding(.top, 10)
+            }
+            GeometryReader { viewport in
+                GlassScrollView(softIndicators: true) {
+                    VStack(spacing: 10) {
+                        if editing {
+                            QuickPanelSettingsView(preferences: preferences, shortcuts: shortcuts)
                         } else {
-                            HStack {
-                                Text("快捷操作").font(.system(size: 12, weight: .semibold))
-                                Spacer()
-                                Text("\(preferences.actions.count) 项入口").font(.system(size: 10)).foregroundColor(InterfaceStyle.secondary)
-                            }.padding(.horizontal, 2)
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7, alignment: .top), count: 5), spacing: 7) {
-                                ForEach(preferences.actions) { action in
-                                    QuickActionButton(action: action, active: isActive(action), enabled: isEnabled(action),
-                                                      shortcut: shortcuts.hint("quick." + action.rawValue)) { run(action) }
-                                        .layoutPreview(action, service: model.windows)
+                            if awake.active {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "cup.and.saucer.fill")
+                                    Text(awake.keepsDisplay ? "防休眠 · 保持亮屏" : "正在防止自动休眠")
+                                    Text(awake.deadlineLabel)
+                                    Spacer()
+                                    Button("停止防休眠") { awake.stop() }
+                                }.font(.system(size: 11)).foregroundColor(.green)
+                            }
+                            if preferences.actions.isEmpty {
+                                Text("切到右上角「编辑」添加快捷操作").font(.system(size: 12)).foregroundColor(.secondary)
+                            } else {
+                                actions(Array(preferences.actions.prefix(5)), title: "常用操作")
+                            }
+                            if preferences.showMetrics {
+                                if viewport.size.height < 565 {
+                                    CompactMetrics(monitor: monitor, navigate: navigate)
+                                } else {
+                                    QuickStatusCards(monitor: monitor, navigate: navigate)
                                 }
                             }
+                            if preferences.actions.count > 5 {
+                                actions(Array(preferences.actions.dropFirst(5)), title: "更多操作")
+                            }
+                            systemShortcuts
                         }
-                    }
-                }.padding(12)
+                    }.padding(12)
+                }
             }
             Rectangle().fill(InterfaceStyle.border.opacity(0.6)).frame(height: 0.5)
             HStack {
@@ -128,6 +108,47 @@ struct QuickPanelView: View {
         }.background(Group { if includesBackground { FrostedBackground() } })
             .foregroundColor(InterfaceStyle.text).accentColor(accent).buttonStyle(ToolButtonStyle())
     }
+    private var recordingBar: some View {
+        HStack {
+            Image(systemName: "record.circle.fill").foregroundColor(.red)
+            Text(recorder.state.rawValue + "  " + recorder.elapsedLabel).font(.system(size: 12)).monospacedDigit()
+            Spacer()
+            if recorder.state == .recording || recorder.state == .paused {
+                Button(recorder.state == .paused ? "继续" : "暂停") { recorder.pauseResume() }
+            }
+            Button(recorder.state == .preparing ? "取消准备" : "停止并保存") { stopRecording() }
+                .disabled(recorder.state == .stopping)
+        }.padding(10).background(Color.red.opacity(0.09)).cornerRadius(9)
+    }
+
+    private func actions(_ items: [QuickAction], title: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.system(size: 12, weight: .semibold)).padding(.leading, 2)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7, alignment: .top), count: 5), spacing: 7) {
+                ForEach(items) { action in
+                    QuickActionButton(action: action, active: isActive(action), enabled: isEnabled(action),
+                                      shortcut: shortcuts.hint("quick." + action.rawValue)) { run(action) }
+                        .layoutPreview(action, service: model.windows)
+                }
+            }
+        }
+    }
+
+    private var systemShortcuts: some View {
+        HStack(spacing: 0) {
+            ForEach(SystemShortcut.allCases) { shortcut in
+                Button { openSystem(shortcut) } label: {
+                    VStack(spacing: 5) {
+                        if let url = shortcut.url {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 28, height: 28)
+                        } else { Image(systemName: "app").frame(width: 28, height: 28) }
+                        Text(shortcut.title).font(.system(size: 10))
+                    }.frame(maxWidth: .infinity).padding(.vertical, 7).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(shortcut.title)
+            }
+        }.padding(.horizontal, 4).instrumentSurface(radius: 12)
+    }
+
     private var uptime: String {
         let minutes = Int(ProcessInfo.processInfo.systemUptime / 60)
         return "\(minutes / 1440)天 \(minutes / 60 % 24)小时 \(minutes % 60)分钟"
@@ -211,6 +232,33 @@ private struct QuickActionButton: View {
             .accessibilityHint(enabled ? (shortcut ?? "") : "请先在设置中启用相关模块")
     }
 }
+private struct CompactMetrics: View {
+    @ObservedObject var monitor: MonitorService
+    let navigate: (ToolPage) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        let snapshot = monitor.snapshot
+        DisclosureGroup(isExpanded: $expanded) {
+            QuickStatusCards(monitor: monitor, navigate: navigate).padding(.top, 8)
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "waveform.path.ecg").foregroundColor(InterfaceStyle.cyan)
+                if monitor.enabled {
+                    Text("CPU " + MetricFormatting.percent(snapshot.cpu))
+                    Text("内存 " + MetricFormatting.percent(snapshot.memoryAvailable ? snapshot.memoryPercent : nil))
+                    Text("GPU " + MetricFormatting.percent(snapshot.gpu))
+                } else { Text("监控已暂停") }
+                Spacer()
+                Text(expanded ? "收起" : "查看曲线").foregroundColor(accent)
+            }.font(.system(size: 11, weight: .medium)).monospacedDigit().contentShape(Rectangle())
+                .onTapGesture { expanded.toggle() }
+        }
+        .padding(10).instrumentSurface(radius: 10)
+        .modifier(HoverNavigation(delay: 180, allowed: !expanded) { expanded = true })
+    }
+}
+
 private struct QuickStatusCards: View {
     @ObservedObject var monitor: MonitorService
     let navigate: (ToolPage) -> Void
@@ -298,7 +346,7 @@ struct QuickPanelSettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle("显示实时状态卡片", isOn: $preferences.showMetrics).toggleStyle(.switch).controlSize(.small)
             HStack { Text("快捷入口").font(.system(size: 14, weight: .semibold)); Spacer(); Button("恢复默认") { preferences.reset() }.font(.system(size: 11)) }
-            Text("勾选立即显示；用箭头调整顺序，修改自动保存。").font(.system(size: 11)).foregroundColor(.secondary)
+            Text("前五项显示在面板顶部。用箭头调整顺序，修改自动保存。").font(.system(size: 11)).foregroundColor(.secondary)
             ForEach(preferences.actions + QuickAction.allCases.filter { !preferences.actions.contains($0) }) { action in
                 HStack(spacing: 10) {
                     Toggle(isOn: Binding(get: { preferences.actions.contains(action) }, set: { preferences.set(action, enabled: $0) })) {

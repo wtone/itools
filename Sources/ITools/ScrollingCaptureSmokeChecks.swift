@@ -57,6 +57,10 @@ enum ScrollingCaptureSmokeChecks {
         guard !retry.started, retry.count == 0 else { throw UserFacingError("Smoke: failed first frame started capture") }
         retry.retryFirstSample()
         try wait { retry.started && retry.count == 1 && !retry.processing }
+        try wait { retry.message.contains("可滚动") }
+        guard retry.count == 1, retry.height == 240, retry.lastGrowth == 0, !retry.paused else {
+            throw UserFacingError("Smoke: stationary viewport counted as growth or paused the capture")
+        }
         print("PASS: an unreadable initial frame remains retryable and starts only after a successful sample")
 
         let feed = Feed()
@@ -67,6 +71,20 @@ enum ScrollingCaptureSmokeChecks {
         try wait { controller.count == 1 && !controller.processing }
         controller.begin(); feed.set(image(offset: 65))
         try wait { controller.count == 2 && !controller.processing }
+        guard controller.height == 305, controller.lastGrowth == 65 else {
+            throw UserFacingError("Smoke: progress should show only the newly stitched rows as growth")
+        }
+        feed.set(image(offset: 40))
+        try wait { controller.needsRealignment && !controller.processing }
+        guard controller.count == 2, controller.height == 305, controller.message.contains("向上") else {
+            throw UserFacingError("Smoke: reversed scrolling changed the image or lost its direction hint")
+        }
+        feed.set(image(offset: 65))
+        try wait { !controller.needsRealignment && !controller.processing }
+        guard controller.count == 2, controller.lastGrowth == 65 else {
+            throw UserFacingError("Smoke: realignment appended the last viewport twice")
+        }
+        print("PASS: stationary viewport shows scroll guidance, real growth reports +65 px, reverse and return preserve two segments")
         feed.set(image(offset: 130))
         controller.finish() // Finish before the next timer tick: the final image must still be sampled.
         try wait { output != nil }

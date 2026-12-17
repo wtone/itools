@@ -481,7 +481,8 @@ final class RegionCaptureWorkspace: NSView {
               NSEvent.pressedMouseButtons == 0,
               event.momentumPhase.isEmpty, event.phase.intersection([.ended, .cancelled]).isEmpty,
               event.modifierFlags.intersection([.control, .command, .option, .shift]).isEmpty,
-              abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
+              // AppKit already applies natural scrolling to the deltas used by the target view.
+              event.scrollingDeltaY < -abs(event.scrollingDeltaX),
               let selection, let window else { return }
         let location = event.window == nil ? window.convertPoint(fromScreen: event.locationInWindow) : event.locationInWindow
         let point = convert(location, from: nil)
@@ -705,6 +706,10 @@ private struct RegionCaptureToolbar: View {
     private func modeButton(_ title: String, scrolling: Bool) -> some View {
         Button { mode.scrolling = scrolling } label: { Text(title).frame(width: 54) }
             .buttonStyle(CaptureButtonStyle(selected: mode.scrolling == scrolling))
+            .modifier(HoverNavigation(delay: 125) {
+                guard document.editingTextID == nil, mode.scrolling != scrolling else { return }
+                mode.scrolling = scrolling
+            })
             .accessibilityAddTraits(mode.scrolling == scrolling ? .isSelected : [])
             .help(title + " · Tab 切换模式")
     }

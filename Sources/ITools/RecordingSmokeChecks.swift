@@ -12,6 +12,7 @@ enum RecordingSmokeChecks {
     }
 
     static func run(destination: URL) throws {
+        try verifyInputPreview(destination: destination)
         let visible = CGRect(x: -1300, y: 60, width: 1300, height: 740)
         let size = CGSize(width: 242, height: 48)
         for area in [CGRect(x: -1100, y: 120, width: 930, height: 515),
@@ -59,6 +60,42 @@ enum RecordingSmokeChecks {
         service.showTrim(url)
         try exerciseTrim(service, source: url, destination: destination)
         print("PASS: synthetic MOV opens in timeline, both handles seek, selected interval exports as playable MP4 and the original is unchanged")
+    }
+
+    private static func verifyInputPreview(destination: URL) throws {
+        let service = RecordingService(), audio = service.audioPreview
+        let mic = RecordingAudioPreview.Source(id: "local", name: "Mac 内置麦克风")
+        let loop = RecordingAudioPreview.Source(id: "loop", name: "虚拟音频输入 2ch")
+        let inputs = [mic, loop]
+        let auth = AVCaptureDevice.authorizationStatus(for: .audio)
+        audio.select(enabled: false, id: "", sources: inputs, defaultInput: mic, authorization: .authorized)
+        guard audio.level.state == .off else { throw UserFacingError("Smoke: muted preparation monitored audio") }
+        audio.select(enabled: true, id: "", sources: inputs, defaultInput: mic, authorization: .notDetermined)
+        guard audio.source?.name == mic.name, audio.level.state == .needsPermission else {
+            throw UserFacingError("Smoke: default audio input or permission not represented")
+        }
+        audio.select(enabled: true, id: loop.id, sources: inputs, defaultInput: mic, authorization: .authorized)
+        guard audio.source?.id == loop.id, audio.level.state == .listening else {
+            throw UserFacingError("Smoke: selected virtual input did not override default")
+        }
+        service.microphone = true
+        let panel = RecordingSetup(service: service, controls: service.controls, audio: audio)
+        let size = CGSize(width: 422, height: 126)
+        audio.read(-30, now: 1)
+        guard audio.level.value == 0.5 else { throw UserFacingError("Smoke: audio meter did not respond to power") }
+        try ShortcutSmokeChecks.export(panel, size: size, name: "recording-audio-setup", destination: destination)
+        audio.read(-.infinity, now: 3.1)
+        guard audio.level.state == .quiet, audio.level.value == 0 else { throw UserFacingError("Smoke: prolonged silence not shown") }
+        try ShortcutSmokeChecks.export(panel, size: size, name: "recording-audio-quiet", destination: destination)
+        audio.read(-8, now: 3.2)
+        guard audio.level.state == .listening, audio.level.value > 0.8 else { throw UserFacingError("Smoke: signal did not clear silence") }
+        audio.select(enabled: true, id: loop.id, sources: [mic], defaultInput: mic, authorization: .authorized)
+        guard audio.source == nil, audio.level.state == .disconnected,
+              AVCaptureDevice.authorizationStatus(for: .audio) == auth else {
+            throw UserFacingError("Smoke: unplugging virtual input switched microphones or changed authorization")
+        }
+        try ShortcutSmokeChecks.export(panel, size: size, name: "recording-audio-disconnected", destination: destination)
+        print("PASS: synthetic recording setup shows default and virtual input, handles silence, recovery and disconnect without opening the microphone")
     }
 
     private static func exerciseTrim(_ service: RecordingService, source: URL, destination: URL) throws {

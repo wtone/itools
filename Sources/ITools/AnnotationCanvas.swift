@@ -51,6 +51,11 @@ final class AnnotationDocument: ObservableObject {
     var canRedo: Bool { !redoStates.isEmpty }
     var selected: Annotation? { marks.first { $0.id == selectedID } }
     var interactionTool: MarkTool { hoveredID != nil && editingTextID == nil ? .select : tool }
+    func hoverTool(_ next: MarkTool) {
+        guard editingTextID == nil, tool != next else { return }
+        tool = next
+        if next != .select { select(nil) }
+    }
     init(image: NSImage? = nil) {
         if let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             self.image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))

@@ -93,6 +93,11 @@ struct ShortcutGuideView: View {
                                 .background(state.category == category && !state.isSearching ? accent.opacity(0.14) : .clear)
                                 .cornerRadius(10).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel(category.title)
+                            .accessibilityAddTraits(state.category == category && !state.isSearching ? .isSelected : [])
+                            .modifier(HoverNavigation {
+                                guard editor.action == nil, !state.isSearching, state.category != category else { return }
+                                state.category = category
+                            })
                     }
                 }.padding(.horizontal, 10)
             }
@@ -136,7 +141,8 @@ struct ShortcutGuideView: View {
                     Button { state.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundColor(.secondary) }.buttonStyle(.plain).help("清除搜索")
                 }
             }.padding(.horizontal, 12).padding(.vertical, 10).instrumentSurface(radius: 9)
-            Toggle("仅已设置", isOn: $state.assignedOnly).font(.system(size: 11)).fixedSize()
+            HoverTabs(first: "全部", second: "仅已设置", selection: $state.assignedOnly,
+                      allowsHover: { editor.action == nil }).frame(width: 140)
         }.padding(.horizontal, 26).padding(.bottom, 18)
     }
     private func categoryIcon(_ category: ShortcutCategory, size: CGFloat = 27) -> some View {

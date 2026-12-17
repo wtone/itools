@@ -2,16 +2,22 @@ import SwiftUI
 import AppKit
 import IToolsCore
 import AVFoundation
+import ImageIO
 
 struct CapturePage: View {
     @ObservedObject var capture: CaptureService
     @ObservedObject var recorder: RecordingService
     @ObservedObject var shortcuts: ShortcutManager
-    @State private var tab = 0
+    @Binding var recording: Bool
+    @State private var previewURL: URL?
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Picker("工具", selection: $tab) { Text("截图与标注").tag(0); Text("录屏与录音").tag(1) }.pickerStyle(.segmented).frame(width: 340)
-            if tab == 0 {
+            HStack {
+                Text("工具")
+                HoverTabs(first: "截图与标注", second: "录屏与录音", selection: $recording,
+                          allowsHover: { capture.document.editingTextID == nil })
+            }.frame(width: 340)
+            if !recording {
                 HStack {
                     Button { capture.capture() } label: {
                         HStack(spacing: 6) {
@@ -62,21 +68,58 @@ struct CapturePage: View {
                 if !capture.recent.isEmpty {
                     SectionBlock(title: "最近截图") {
                         GlassScrollView(.horizontal) {
-                            HStack(spacing: 12) {
+                            LazyHStack(spacing: 12) {
                                 ForEach(Array(capture.recent.prefix(12)), id: \.self) { url in
-                                    Button { capture.openImage(url) } label: {
+                                    Button { previewURL = nil; capture.openImage(url) } label: {
                                         VStack {
-                                            if let image = NSImage(contentsOf: url) { Image(nsImage: image).resizable().scaledToFit().frame(width: 116, height: 72) }
+                                            RecentCaptureImage(url: url, width: 116, height: 72)
                                             Text(url.lastPathComponent).font(.system(size: 9)).lineLimit(1).frame(width: 116)
                                         }
                                     }.buttonStyle(.plain)
+                                        .modifier(HoverNavigation(delay: 160) { previewURL = url })
+                                        .onHover { inside in if !inside && previewURL == url { previewURL = nil } }
+                                        .onDisappear { if previewURL == url { previewURL = nil } }
                                 }
                             }
+                        }
+                    }.overlay(alignment: .top) {
+                        if let url = previewURL {
+                            RecentCaptureImage(url: url, width: 320, height: 184)
+                                .id(url).padding(8)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                                .shadow(color: .black.opacity(0.2), radius: 10, y: 3)
+                                .offset(y: -204).allowsHitTesting(false)
                         }
                     }
                 }
             } else { RecordingPage(service: recorder) }
         }
+    }
+}
+
+private struct RecentCaptureImage: View {
+    let url: URL
+    let width: CGFloat
+    let height: CGFloat
+    @State private var thumbnail: CGImage?
+
+    var body: some View {
+        Group {
+            if let thumbnail {
+                Image(decorative: thumbnail, scale: 2).resizable().scaledToFit()
+            } else { Image(systemName: "photo").foregroundColor(.secondary) }
+        }.frame(width: width, height: height)
+            .task(id: url) {
+                let image = await Task.detached(priority: .utility) { [url, width] () -> CGImage? in
+                    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+                    return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: Int(width * 2)
+                    ] as CFDictionary)
+                }.value
+                if !Task.isCancelled { thumbnail = image }
+            }
     }
 }
 enum CaptureRecognitionPanel {
@@ -170,6 +213,8 @@ struct EditorView: View {
                                 .foregroundColor(document.interactionTool == tool ? CaptureStyle.green :
                                                     colorScheme == .dark ? .primary : CaptureStyle.tool)
                         }.help(tool.rawValue).accessibilityLabel(tool.rawValue)
+                            .modifier(HoverNavigation(delay: 125) { document.hoverTool(tool) })
+                            .accessibilityAddTraits(document.interactionTool == tool ? .isSelected : [])
                     }
                 }
             }

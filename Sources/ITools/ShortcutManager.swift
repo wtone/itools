@@ -126,7 +126,7 @@ extension AppModel {
             guard captureEnabled else { navigate(.settings); NoticeCenter.shared.success("请先启用截图与录制模块"); return }
             if id.hasPrefix("mark."), let tool = MarkTool(rawValue: String(id.dropFirst(5))) { navigate(.capture); capture.document.tool = tool; return }
             if id == "capture.pin" { capture.pin(); return }
-            if !["capture.full","capture.delay","record.pause","record.stop","record.region","record.full"].contains(id) { navigate(.capture) }
+            if !["capture.full","capture.delay","record.pause","record.stop","record.region","record.full"].contains(id) { navigate(.capture, recording: id.hasPrefix("record.")) }
             switch id {
             case "capture.full": capture.capture(fullScreen: true)
             case "capture.delay": capture.capture(delay: 5)

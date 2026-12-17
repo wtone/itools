@@ -26,6 +26,7 @@ enum ToolPage: String, CaseIterable, Identifiable {
     }
 }
 final class AppModel: ObservableObject {
+    @Published var recordingTab = false
     @Published var page: ToolPage = .overview
     @Published var captureEnabled = true { didSet { UserDefaults.standard.set(captureEnabled, forKey: "capture.enabled") } }
     @Published var filesEnabled = true { didSet { UserDefaults.standard.set(filesEnabled, forKey: "files.enabled") } }
@@ -33,6 +34,7 @@ final class AppModel: ObservableObject {
     let clipboardPanel = ClipboardPanelPreferences(persist: !ProcessInfo.processInfo.arguments.contains("--smoke-test"))
     lazy var shortcuts = ShortcutManager()
     @Published var utilityAnchor = ""
+    @Published var historyRulesRequested = false
     let capture = CaptureService()
     let recorder = RecordingService()
     let monitor = MonitorService()
@@ -58,7 +60,14 @@ final class AppModel: ObservableObject {
         filesEnabled = UserDefaults.standard.object(forKey: "files.enabled") as? Bool ?? true
         capture.onShow = { [weak self] in self?.navigate(.capture) }
     }
-    func navigate(_ page: ToolPage) { self.page = page; showWindow?() }
+    func navigate(_ page: ToolPage, recording: Bool = false) {
+        if page == .capture { recordingTab = recording }
+        self.page = page; showWindow?()
+    }
+    func showHistoryRules() {
+        historyRulesRequested = true
+        navigate(.settings)
+    }
     func start() { _ = AppFocus.shared; clipboard.start(); monitor.start() }
     func stop() { cleaning.stop(); quickSystem.removeDesktopCover(); clipboard.stop(); clipboard.flush(); monitor.stop(); awake.stop(); shortcuts.stop() }
     func takeScreenshot(ocr: Bool = false) {

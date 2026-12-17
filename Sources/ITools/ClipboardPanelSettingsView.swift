@@ -38,7 +38,7 @@ struct ClipboardPanelSettingsView: View {
                 Spacer()
                 ShortcutBadge(keys: "⌘P"); Text("收藏")
             }.font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary)
-            DisclosureGroup("更多操作说明") {
+            HoverDisclosure(title: "更多操作说明") {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("单击复制，双击粘贴。直接粘贴需要辅助功能权限，会返回之前使用的应用。")
                     Text("搜索时按 ↓ 或 Esc 返回列表。悬停类型可筛选，横向卡片支持滚轮左右浏览。")

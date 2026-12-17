@@ -104,16 +104,31 @@ final class AwakeService: ObservableObject {
         let type = kIOPMAssertionTypePreventUserIdleSystemSleep
         let code = IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "iTools 用户启动的防休眠会话" as CFString, &assertion)
         guard code == kIOReturnSuccess else { NoticeCenter.shared.report(UserFacingError("无法启动防休眠，系统返回 \(code)。")); return }
-        if keepDisplay {
-            let displayCode = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "iTools 保持亮屏" as CFString, &displayAssertion)
-            guard displayCode == kIOReturnSuccess else { stop(); NoticeCenter.shared.report(UserFacingError("无法保持亮屏，系统返回 \(displayCode)。")); return }
-        }
-        keepsDisplay = keepDisplay
         active = true; until = minutes > 0 ? Date().addingTimeInterval(Double(minutes)*60) : nil
+        if keepDisplay { setDisplayAwake(true) }
         if minutes > 0 {
             let expiry = Timer(timeInterval: Double(minutes)*60, repeats: false) { [weak self] _ in self?.stop() }
             timer = expiry; RunLoop.main.add(expiry, forMode: .common)
         }
+    }
+    var deadlineLabel: String {
+        until.map { "至 " + $0.formatted(date: .omitted, time: .shortened) } ?? "直到关闭"
+    }
+    func setDisplayAwake(_ enabled: Bool) {
+        guard active, enabled != keepsDisplay else { return }
+        let result: IOReturn
+        if enabled {
+            result = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn), "iTools 保持亮屏" as CFString, &displayAssertion)
+        } else {
+            result = IOPMAssertionRelease(displayAssertion)
+        }
+        guard result == kIOReturnSuccess else {
+            NoticeCenter.shared.report(UserFacingError("切换亮屏失败，防休眠仍在运行。系统返回 \(result)。"))
+            return
+        }
+        if !enabled { displayAssertion = 0 }
+        keepsDisplay = enabled
     }
     func stop() { timer?.invalidate(); timer = nil; if assertion != 0 { IOPMAssertionRelease(assertion); assertion = 0 }; if displayAssertion != 0 { IOPMAssertionRelease(displayAssertion); displayAssertion = 0 }; active = false; until = nil; keepsDisplay = false }
     deinit { if assertion != 0 { IOPMAssertionRelease(assertion) }; if displayAssertion != 0 { IOPMAssertionRelease(displayAssertion) } }

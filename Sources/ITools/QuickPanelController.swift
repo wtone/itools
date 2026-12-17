@@ -105,7 +105,9 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
             if model.awake.active { model.awake.stop() } else { model.awake.start(minutes: 30, keepDisplay: false) }; return
         }
         if action == .keepDisplay {
-            if model.awake.active && model.awake.keepsDisplay { model.awake.stop() } else { model.awake.start(minutes: 30, keepDisplay: true) }; return
+            if model.awake.active { model.awake.setDisplayAwake(!model.awake.keepsDisplay) }
+            else { model.awake.start(minutes: 30, keepDisplay: true) }
+            return
         }
         if action == .desktopCover { model.quickSystem.toggleDesktopCover(); return }
         if action == .screenshot && !isShown { close(); model.takeScreenshot(); return }
@@ -129,7 +131,7 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
             case .displaySettings: model.quickSystem.openPreferences("com.apple.preference.displays")
             case .leftWindow, .rightWindow, .maximize, .restoreWindow: break
             case .colorPicker: if model.captureEnabled { model.capture.pickColor() }
-            case .recording: model.navigate(.capture)
+            case .recording: model.navigate(.capture, recording: true)
             case .emptyTrash: model.quickSystem.emptyTrash()
             case .dockSettings: model.quickSystem.openPreferences("com.apple.preference.dock")
             case .awake, .keepDisplay, .desktopCover: break
@@ -217,17 +219,30 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
             var error: NSDictionary?
             guard NSAppleScript(source: source)?.compileAndReturnError(&error) == true else { throw UserFacingError("Smoke: system action script does not compile: \(error?.description ?? "")") }
         }
-        let assertion = AwakeService()
-        defer { assertion.stop() }
-        assertion.start(minutes: 1, keepDisplay: true)
-        guard assertion.active, assertion.keepsDisplay else { throw UserFacingError("Smoke: display awake assertion failed") }
-        assertion.stop()
-        guard !assertion.active, !assertion.keepsDisplay, assertion.until == nil else { throw UserFacingError("Smoke: awake assertion cleanup failed") }
+        try verifyAwakeSession()
         for shortcut in SystemShortcut.allCases {
             guard shortcut.url != nil else { throw UserFacingError("Smoke: system application unavailable: " + shortcut.title) }
         }
         print("PASS: awake/display assertion creation and release; system application targets resolve")
         print("PASS: quick panel open/close; light/dark/customization/cleaning views; system scripts compile without execution")
+    }
+    func verifyAwakeSession() throws {
+        let awake = model.awake
+        defer { awake.stop() }
+        for minutes in [120, 0] {
+            awake.start(minutes: minutes, keepDisplay: false)
+            let deadline = awake.until
+            guard (minutes == 0) == (deadline == nil) else { throw UserFacingError("Smoke: unexpected deadline") }
+            for enabled in [true, false] {
+                perform(.keepDisplay)
+                guard awake.active, awake.until == deadline, awake.keepsDisplay == enabled else {
+                    throw UserFacingError("Smoke: toggling the display changed the original sleep deadline")
+                }
+            }
+            perform(.awake)
+            guard !awake.active, !awake.keepsDisplay, awake.until == nil else { throw UserFacingError("Smoke: awake assertion cleanup failed") }
+        }
+        print("PASS: keep-display menu toggles preserve timed and indefinite system assertions")
     }
     private func export(_ view: NSView, size: NSSize, appearance: NSAppearance.Name, name: String, destination: URL) throws {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)

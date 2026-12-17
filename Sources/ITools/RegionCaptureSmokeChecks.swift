@@ -2,10 +2,11 @@ import AppKit
 import IToolsCore
 
 enum RegionCaptureSmokeChecks {
-    static func wheel(in window: NSWindow, at point: CGPoint, horizontal: Bool = false) -> NSEvent {
+    static func wheel(in window: NSWindow, at point: CGPoint, units: CGScrollEventUnit = .pixel,
+                      y: Int32 = -120, x: Int32 = 0) -> NSEvent {
         let screenPoint = window.convertPoint(toScreen: point)
-        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                            wheel1: horizontal ? 0 : -120, wheel2: horizontal ? -120 : 0, wheel3: 0)!
+        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
+                            wheel1: y, wheel2: x, wheel3: 0)!
         wheel.location = CGPoint(x: screenPoint.x, y: NSScreen.screens[0].frame.maxY - screenPoint.y)
         wheel.flags = []
         return NSEvent(cgEvent: wheel)!
@@ -95,9 +96,9 @@ enum RegionCaptureSmokeChecks {
                                    windowNumber: window.windowNumber, context: nil, characters: "\t",
                                    charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!
         let center = CGPoint(x: 350, y: 325)
-        var handoff: (CGDirectDisplayID, CGRect)?
+        var handoff: (CGDirectDisplayID, CGRect, CGFloat)?
         view.onScroll = { id, pixels, _, pin, event in
-            if event != nil && !pin { handoff = (id, pixels) }
+            if let event, let wheel = NSEvent(cgEvent: event), !pin { handoff = (id, pixels, wheel.scrollingDeltaY) }
         }
         view.canvas.scrollWheel(with: wheel(in: window, at: center))
         guard handoff == nil else { throw UserFacingError("Smoke: wheel started long capture in region mode") }
@@ -114,17 +115,27 @@ enum RegionCaptureSmokeChecks {
         }
         print("PASS: scrolling controls retain the selected toolbar position across multiple displays")
         view.scrollWheel(with: wheel(in: window, at: .zero))
-        view.canvas.scrollWheel(with: wheel(in: window, at: center, horizontal: true))
+        view.canvas.scrollWheel(with: wheel(in: window, at: center, y: 0, x: -120))
+        view.canvas.scrollWheel(with: wheel(in: window, at: center, y: -10, x: 120))
         guard handoff == nil else { throw UserFacingError("Smoke: outside or horizontal scroll started capture") }
-        view.canvas.scrollWheel(with: wheel(in: window, at: center))
-        guard let handoff = handoff, handoff.0 == displays[0].id, handoff.1 == initial,
-              view.handleCaptureShortcut(tab), !view.mode.scrolling, view.document.captureRegion == initial else {
+        for units in [CGScrollEventUnit.line, .pixel] {
+            let step: Int32 = units == .line ? 3 : 120
+            view.canvas.scrollWheel(with: wheel(in: window, at: center, units: units, y: step))
+            guard handoff == nil else { throw UserFacingError("Smoke: upward scroll started capture") }
+            let down = wheel(in: window, at: center, units: units, y: -step)
+            view.canvas.scrollWheel(with: down)
+            guard handoff?.0 == displays[0].id, handoff?.1 == initial, handoff?.2 == down.scrollingDeltaY else {
+                throw UserFacingError("Smoke: scrolling down changed the first wheel event or selection")
+            }
+            handoff = nil
+        }
+        guard view.handleCaptureShortcut(tab), !view.mode.scrolling, view.document.captureRegion == initial else {
             throw UserFacingError("Smoke: switching modes lost selection")
         }
         let ocr = RegionCaptureWorkspace(display: displays[0], snapshot: images[0], allowScrolling: false)
         ocr.document.captureRegion = initial
         guard !ocr.handleCaptureShortcut(tab), !ocr.mode.scrolling else { throw UserFacingError("Smoke: OCR switched into scrolling mode") }
-        print("PASS: Tab switches modes; only a vertical wheel inside the long selection starts capture and preserves native pixels; OCR stays isolated")
+        print("PASS: only downward line and pixel events inside a long selection start capture and preserve the original delta; region and OCR stay isolated")
 
         func arrow(_ key: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,

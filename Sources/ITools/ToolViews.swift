@@ -200,15 +200,19 @@ struct HistoryChart: View {
         }.accessibilityLabel("最近两分钟使用率曲线")
     }
 }
+struct UtilitiesDraft {
+    var link = ""
+    var qrText = ""
+    var qrImage: NSImage?
+}
+
 struct UtilitiesPage: View {
     @ObservedObject var model: AppModel
     @ObservedObject var awake: AwakeService
     @State private var minutes = 30
     @State private var displayAwake = false
     @AppStorage("scratchpad") private var note = ""
-    @State private var link = ""
-    @State private var qrText = ""
-    @State private var qrImage: NSImage?
+    @Binding var draft: UtilitiesDraft
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             SectionBlock(title: "窗口布局", detail: "悬停预览，单击调整上一个应用窗口，Esc 取消预览") {
@@ -222,12 +226,16 @@ struct UtilitiesPage: View {
             }
             SectionBlock(title: "保持唤醒", detail: awake.active ? "运行中" : "未开启") {
                 HStack {
-                    Picker("时长", selection: $minutes) { Text("30 分钟").tag(30); Text("1 小时").tag(60); Text("2 小时").tag(120); Text("直到关闭").tag(0) }.frame(width: 180)
-                    Toggle("同时保持屏幕亮起", isOn: $displayAwake)
+                    if awake.active {
+                        Text(awake.deadlineLabel).monospacedDigit()
+                        Toggle("同时保持屏幕亮起", isOn: Binding(get: { awake.keepsDisplay }, set: awake.setDisplayAwake))
+                    } else {
+                        Picker("时长", selection: $minutes) { Text("30 分钟").tag(30); Text("1 小时").tag(60); Text("2 小时").tag(120); Text("直到关闭").tag(0) }.frame(width: 180)
+                        Toggle("同时保持屏幕亮起", isOn: $displayAwake)
+                    }
                     Spacer()
                     Button(awake.active ? "停止防休眠" : "开始防休眠") { if awake.active { awake.stop() } else { awake.start(minutes: minutes, keepDisplay: displayAwake) } }
                 }
-                if let until = awake.until { Text("结束时间：\(until.formatted(date: .omitted, time: .shortened))").font(.system(size: 11)).foregroundColor(.secondary) }
                 Text("保持系统处于唤醒状态；合盖、关机或主动睡眠仍由 macOS 决定。").font(.system(size: 11)).foregroundColor(.secondary)
             }
             SectionBlock(title: "临时便笺", detail: "自动保存到本机") {
@@ -241,21 +249,21 @@ struct UtilitiesPage: View {
             }.id("utility.note")
             SectionBlock(title: "清理链接") {
                 HStack {
-                    TextField("粘贴包含跟踪参数的网页链接", text: $link).textFieldStyle(.roundedBorder)
-                    Button("清理并复制") { link = LinkTools.clean(link); copyText(link) }.disabled(link.isEmpty)
+                    TextField("粘贴包含跟踪参数的网页链接", text: $draft.link).textFieldStyle(.roundedBorder)
+                    Button("清理并复制") { draft.link = LinkTools.clean(draft.link); copyText(draft.link) }.disabled(draft.link.isEmpty)
                 }
                 Text("只删除 utm_*、fbclid 等常见跟踪参数，保留业务参数。").font(.system(size: 11)).foregroundColor(.secondary)
             }.id("utility.link")
             SectionBlock(title: "文字转二维码", detail: "本地生成") {
                 HStack {
-                    TextField("文字或链接", text: $qrText).textFieldStyle(.roundedBorder).onChange(of: qrText) { _ in qrImage = nil }
+                    TextField("文字或链接", text: $draft.qrText).textFieldStyle(.roundedBorder).onChange(of: draft.qrText) { _ in draft.qrImage = nil }
                     Button("生成") {
-                        NoticeCenter.shared.perform { qrImage = try QRCodeRenderer.image(text: qrText) }
-                    }.disabled(qrText.isEmpty || qrText.utf8.count > 2000)
+                        NoticeCenter.shared.perform { draft.qrImage = try QRCodeRenderer.image(text: draft.qrText) }
+                    }.disabled(draft.qrText.isEmpty || draft.qrText.utf8.count > 2000)
                 }
-                Text("\(qrText.utf8.count) / 2000 字节 · 修改内容后请重新生成")
-                    .font(.system(size: 11)).foregroundColor(qrText.utf8.count > 2000 ? .red : .secondary)
-                if let image = qrImage {
+                Text("\(draft.qrText.utf8.count) / 2000 字节 · 修改内容后请重新生成")
+                    .font(.system(size: 11)).foregroundColor(draft.qrText.utf8.count > 2000 ? .red : .secondary)
+                if let image = draft.qrImage {
                     HStack {
                         Image(nsImage: image).interpolation(.none).resizable().scaledToFit().frame(width: 170, height: 170)
                         Button("复制二维码") {
@@ -316,7 +324,7 @@ struct SettingsPage: View {
     @AppStorage("appearance") private var appearance = "system"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var current = SettingsTopic.general
-    @State private var finderEnabled = FIFinderSyncController.isExtensionEnabled
+    @State private var finderEnabled: Bool?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -339,6 +347,9 @@ struct SettingsPage: View {
                     .coordinateSpace(name: "settings")
                     .onPreferenceChange(SettingsPositions.self) { positions in
                         current = SettingsTopic.allCases.last { (positions[$0] ?? .infinity) <= 16 } ?? .general
+                        if finderEnabled == nil, let y = positions[.access], y < viewport.size.height {
+                            refreshPermissions()
+                        }
                     }
                 }
                 VStack(spacing: 3) {
@@ -349,11 +360,22 @@ struct SettingsPage: View {
                 .padding(6).frame(width: 123).instrumentSurface(radius: 13)
                 .padding(.trailing, 18).padding(.top, 8)
             }
+            .task(id: model.historyRulesRequested) {
+                guard model.historyRulesRequested else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(SettingsTopic.history, anchor: .top)
+                model.historyRulesRequested = false
+            }
         }
-        .onAppear { permissions.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            finderEnabled = FIFinderSyncController.isExtensionEnabled
+            if finderEnabled != nil { finderEnabled = FIFinderSyncController.isExtensionEnabled }
         }
+    }
+
+    private func refreshPermissions() {
+        permissions.refresh()
+        finderEnabled = FIFinderSyncController.isExtensionEnabled
     }
 
     private func indexButton(_ topic: SettingsTopic, proxy: ScrollViewProxy) -> some View {
@@ -375,7 +397,7 @@ struct SettingsPage: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(HoverNavigation(select: locate))
+        .modifier(HoverNavigation(delay: 145, select: locate))
         .accessibilityAddTraits(active ? [.isSelected] : [])
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)
     }
@@ -387,10 +409,7 @@ struct SettingsPage: View {
                 Text(topic.rawValue).font(.system(size: 15, weight: .semibold))
                 Spacer()
                 if topic == .access {
-                    Button("刷新状态") {
-                        permissions.refresh()
-                        finderEnabled = FIFinderSyncController.isExtensionEnabled
-                    }.controlSize(.small)
+                    Button("刷新状态", action: refreshPermissions).controlSize(.small)
                 }
             }
             switch topic {
@@ -455,7 +474,7 @@ struct SettingsPage: View {
             Spacer()
             Button("打开面板") { model.showToolbox?() }
         }
-        DisclosureGroup("自定义面板入口与排序") {
+        HoverDisclosure(title: "自定义面板入口与排序") {
             QuickPanelSettingsView(preferences: model.quickPanel, shortcuts: shortcuts).padding(.top, 12)
         }
     }
@@ -486,18 +505,20 @@ struct SettingsPage: View {
 
     @ViewBuilder private var historyOptions: some View {
         HStack(spacing: 20) {
-            Picker("最多保存", selection: $clipboard.maxCount) {
+            Picker("最多保存", selection: $clipboard.ruleDraft.maxCount) {
                 Text("100 项").tag(100); Text("300 项").tag(300); Text("1000 项").tag(1000)
             }
-            Picker("保留时间", selection: $clipboard.retentionDays) {
+            Picker("保留时间", selection: $clipboard.ruleDraft.retentionDays) {
                 Text("7 天").tag(7); Text("30 天").tag(30); Text("90 天").tag(90)
             }
         }
-        VStack(alignment: .leading, spacing: 6) {
-            Text("不记录这些应用")
-            TextField("输入应用的 Bundle ID，多个应用用英文逗号分隔", text: $clipboard.excludedApps).textFieldStyle(.roundedBorder)
+        ClipboardExclusions(rules: $clipboard.ruleDraft)
+        if clipboard.rules != clipboard.ruleDraft {
+            let count = clipboard.removalCount
+            Text(count > 0 ? "保存后将清理 \(count) 条记录，收藏不受影响。" : "尚未保存，当前修改不会清理记录。")
+                .font(.system(size: 12)).foregroundColor(count > 0 ? .orange : .secondary)
         }
-        Text("历史记录以未加密的 JSON 文件保存在这台 Mac 上。导出备份也可能包含私人内容。")
+        Text("单项上限 10 MB，历史容量 100 MB，收藏也占用额度。历史以未加密的 JSON 文件保存在这台 Mac 上，导出备份也可能包含私人内容。")
             .font(.system(size: 11)).foregroundColor(.secondary)
         HStack {
             Button("打开数据文件夹") {
@@ -507,8 +528,12 @@ struct SettingsPage: View {
                 }
             }
             Spacer()
-            Button("保存规则") { clipboard.saveSettings(); NoticeCenter.shared.success("剪贴板规则已保存") }
-                .buttonStyle(.borderedProminent)
+            Button("还原") { clipboard.ruleDraft = clipboard.rules }.disabled(clipboard.rules == clipboard.ruleDraft)
+            Button("保存规则") {
+                clipboard.saveSettings { count in
+                    Panels.confirm("保存规则并清理 \(count) 条记录？", detail: "清理后无法撤销。收藏和原始文件会保留。", action: "保存并清理")
+                }
+            }.buttonStyle(.borderedProminent).disabled(clipboard.rules == clipboard.ruleDraft)
         }
     }
 

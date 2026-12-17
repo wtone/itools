@@ -18,6 +18,8 @@ final class ScrollingCaptureController: ObservableObject {
     @Published private(set) var preparingEditor = false
     @Published private(set) var count = 0
     @Published private(set) var height = 0
+    @Published private(set) var lastGrowth = 0
+    private var unchangedSamples = 0
     @Published private(set) var message = "框选一次，连续捕获整个滚动区域"
     @Published private(set) var preview: NSImage?
     @Published private(set) var needsRealignment = false
@@ -211,7 +213,10 @@ final class ScrollingCaptureController: ObservableObject {
             }
             return
         }
-        if pausedForOcclusion { pausedForOcclusion = false; paused = false; updateSpaceShortcut(); message = "选区已恢复，继续捕获" }
+        if pausedForOcclusion {
+            pausedForOcclusion = false; paused = false; unchangedSamples = 0
+            updateSpaceShortcut(); message = "选区已恢复，继续捕获"
+        }
         guard !paused else { return }
         sample()
     }
@@ -250,16 +255,31 @@ final class ScrollingCaptureController: ObservableObject {
                     else if self.preparingEditor { self.showEditor() }
                     return
                 }
-                self.count = stitcher.count; self.height = stitcher.height
+                if result != .unchanged { self.unchangedSamples = 0 }
                 switch result {
-                case .added:
+                case .added(let pixels):
+                    self.count = stitcher.count; self.height = stitcher.height
+                    self.lastGrowth = stitcher.count > 1 ? pixels : 0
                     self.needsRealignment = false
                     self.preview = thumbnail
-                    self.message = self.started ? "在选区内向下滚动，完成后自动复制" : "点击开始捕获后，在选区内向下滚动"
-                case .unchanged: break
+                    if !self.paused && !self.finishing {
+                        self.message = self.started ? "在选区内向下滚动，完成后自动复制" : "点击开始捕获后，在选区内向下滚动"
+                    }
+                case .unchanged:
+                    guard self.started, !self.paused, !self.finishing else { break }
+                    if self.needsRealignment {
+                        self.needsRealignment = false
+                        self.message = "已回到拼接位置，请继续向下滚动"
+                    }
+                    self.unchangedSamples += 1
+                    if self.unchangedSamples == 6 {
+                        self.message = self.count == 1 ? "未新增内容，请在选区内可滚动的位置向下滚动" : "未新增内容，请移到可滚动区域，已到底可点完成"
+                    }
                 case .unmatched, .reversed:
                     self.needsRealignment = true
-                    self.message = result == .reversed ? "请向下滚动，当前结果已保留" : "滚动过快或内容变化 · 请回滚少许后缓慢向下"
+                    if !self.paused && !self.finishing {
+                        self.message = result == .reversed ? "向上滚动未拼接，请继续向下滚动" : "滚动过快或内容变化 · 请回滚少许后缓慢向下"
+                    }
                 case .limit:
                     self.message = "长图已达到大小限制，保留当前结果"; self.finishing = true; self.finalSample = true
                 }
@@ -277,7 +297,7 @@ final class ScrollingCaptureController: ObservableObject {
     }
     func togglePause() {
         guard started, !finishing, !preparingEditor, editorWindow == nil else { return }
-        paused.toggle(); pausedForOcclusion = false
+        paused.toggle(); pausedForOcclusion = false; unchangedSamples = 0
         if paused { message = "已暂停，可标注或继续捕获" }
         else { target?.activate(options: [.activateIgnoringOtherApps]); message = "继续捕获 · 保持在同一个滚动区域" }
         updateSpaceShortcut()
@@ -467,9 +487,9 @@ struct ScrollingCaptureHUD: View {
                     Circle().fill(controller.paused ? Color.orange : CaptureStyle.green).frame(width: 7, height: 7)
                     Text("长截图 · " + status).font(.system(size: 13, weight: .semibold))
                     if controller.count > 0 {
-                        Text(controller.count == 1 ? "仅首帧 · \(controller.height) px" :
-                                "已拼接 \(controller.count) 段 · \(controller.height) px")
-                            .monospacedDigit().foregroundColor(CaptureStyle.muted)
+                        Text(controller.count == 1 ? "第 1 段 · \(controller.height) px" :
+                                "已拼接 \(controller.count) 段 · \(controller.height) px · 上次 +\(controller.lastGrowth) px")
+                            .monospacedDigit().minimumScaleFactor(0.8).foregroundColor(CaptureStyle.muted)
                     }
                     Spacer(minLength: 0)
                     if controller.started {

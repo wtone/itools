@@ -7,6 +7,23 @@ import IToolsCore
 
 final class CaptureService: ObservableObject {
     @Published var document = AnnotationDocument()
+    private weak var savedImage: NSImage?
+    private var savedMarks: [Annotation] = []
+    var hasUnsavedChanges: Bool {
+        document.image != nil && (document.image !== savedImage || document.marks != savedMarks)
+    }
+
+    private func setDocument(_ next: AnnotationDocument, saved: Bool) {
+        document = next
+        savedImage = saved ? next.image : nil
+        savedMarks = saved ? next.marks : []
+        recognizedText = ""
+    }
+
+    // A global screenshot can finish while the main editor still has a draft.
+    private func receiveCapture(_ result: AnnotationDocument, saved: Bool) {
+        if !hasUnsavedChanges { setDocument(result, saved: saved) }
+    }
     @Published var recognizedText = ""
     @Published var busy = false
     @Published var recent: [URL] = []
@@ -48,8 +65,11 @@ final class CaptureService: ObservableObject {
                 self.busy = false
                 do {
                     try self.acceptRegionCapture(document, pin: pin, pasteboard: pasteboard, sourceFrame: frame, showResult: !ocr)
-                    if ocr { self.recognize(presentResult: true) }
-                } catch { self.document = document; NoticeCenter.shared.report(error) }
+                    if ocr { self.recognize(presentResult: true, source: document) }
+                } catch {
+                    if self.document !== document { self.receiveCapture(document, saved: false) }
+                    NoticeCenter.shared.report(error)
+                }
             }
             return
         }
@@ -71,11 +91,11 @@ final class CaptureService: ObservableObject {
                         self.process = nil; self.busy = false
                         if !wasHidden { NSApp.unhideWithoutActivation() }
                         if FileManager.default.fileExists(atPath: url.path), let image = NSImage(contentsOf: url) {
-                            guard self.acceptScreenshot(image, pasteboard: pasteboard) else { return }
                             self.refreshRecent()
-                            if ocr { self.recognize(presentResult: true) }
+                            guard let result = self.acceptScreenshot(image, pasteboard: pasteboard) else { return }
+                            if ocr { self.recognize(presentResult: true, source: result) }
                             else if let screen = NSScreen.screens.first {
-                                self.offerResult(image: image, file: url, source: self.document, pasteboard: pasteboard,
+                                self.offerResult(image: image, file: url, source: result, pasteboard: pasteboard,
                                                  frame: screen.frame, frames: nil)
                             }
                             NoticeCenter.shared.success("截图已自动复制，可直接粘贴或继续标注")
@@ -101,7 +121,8 @@ final class CaptureService: ObservableObject {
         let url = folder.appendingPathComponent(prefix + Self.timestamp() + ".png")
         try data.write(to: url, options: .atomic)
         resultPanel?.close()
-        document = result; recognizedText = ""; refreshRecent()
+        receiveCapture(result, saved: true)
+        refreshRecent()
         if pin { showPin(image, source: result, pasteboard: pasteboard, from: sourceFrame) }
         pasteboard.clearContents()
         guard pasteboard.setData(data, forType: .png) else { throw UserFacingError("截图已保存，但复制失败；可在编辑器重新复制。") }
@@ -139,9 +160,10 @@ final class CaptureService: ObservableObject {
     }
     func cancelRegionCapture() { regionController?.cancel() }
     @discardableResult
-    func acceptScreenshot(_ image: NSImage, pasteboard: NSPasteboard = .general) -> Bool {
-        document = AnnotationDocument(image: image); recognizedText = ""
-        return copyImage(to: pasteboard)
+    func acceptScreenshot(_ image: NSImage, pasteboard: NSPasteboard = .general) -> AnnotationDocument? {
+        let result = AnnotationDocument(image: image)
+        receiveCapture(result, saved: true)
+        return Self.copyImage(result.render(), to: pasteboard) ? result : nil
     }
     private func startLongCapture(document: AnnotationDocument, pin: Bool, pasteboard: NSPasteboard, visiblePins: [PinnedImagePanel],
                                   displayID: CGDirectDisplayID, pixels: CGRect,
@@ -154,7 +176,10 @@ final class CaptureService: ObservableObject {
             guard let result = result else { NoticeCenter.shared.success("已取消长截图，原图片和剪贴板保留"); return }
             let frame = NSScreen.screens.compactMap(\.captureGeometry).first { $0.id == displayID }?.globalPoints(from: pixels)
             do { try self.acceptRegionCapture(result.document, scrollingFrames: result.frames, pin: result.pin, pasteboard: pasteboard, sourceFrame: frame) }
-            catch { self.document = result.document; NoticeCenter.shared.report(error) }
+            catch {
+                if self.document !== result.document { self.receiveCapture(result.document, saved: false) }
+                NoticeCenter.shared.report(error)
+            }
         }
         controller.selectExisting(displayID: displayID, pixels: pixels,
                                   preferredTargetPID: targetPID, initialWheel: initialWheel, releaseSelection: releaseSelection, completion: completion)
@@ -164,7 +189,45 @@ final class CaptureService: ObservableObject {
         guard !busy else { return }
         guard let file = url ?? Panels.chooseFiles(types: ["png", "jpg", "jpeg", "tiff", "heic", "gif"], multiple: false).first else { return }
         guard let image = NSImage(contentsOf: file), image.isValid else { NoticeCenter.shared.report(UserFacingError("无法打开这张图片。")); return }
-        document = AnnotationDocument(image: image); recognizedText = ""; onShow?()
+        NoticeCenter.shared.perform { try replaceEditor(with: image, saved: true) }
+    }
+
+    enum ReplacementChoice { case export(URL), discard, cancel }
+
+    private static func confirmReplacement() -> ReplacementChoice {
+        let alert = NSAlert()
+        alert.messageText = "切换前要导出当前图片吗？"
+        alert.informativeText = "当前图片还有未导出的修改。切换后将无法撤销这些修改。"
+        alert.addButton(withTitle: "导出并切换…")
+        alert.addButton(withTitle: "放弃改动").hasDestructiveAction = true
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            guard let url = exportDestination() else { return .cancel }
+            return .export(url)
+        case .alertSecondButtonReturn: return .discard
+        default: return .cancel
+        }
+    }
+
+    @discardableResult
+    func replaceEditor(with image: NSImage, saved: Bool,
+                       decide: () -> ReplacementChoice = CaptureService.confirmReplacement) throws -> Bool {
+        let next = AnnotationDocument(image: image)
+        guard next.image != nil else { throw UserFacingError("无法打开这张图片。") }
+        if let canvas = (NSApp.keyWindow?.firstResponder as? InlineAnnotationTextView)?.superview as? CanvasView,
+           canvas.document === document { canvas.commitInlineTextEditing() }
+        document.commitTextEditing()
+        if hasUnsavedChanges {
+            switch decide() {
+            case .cancel: return false
+            case .export(let url): try exportImage(to: url)
+            case .discard: break
+            }
+        }
+        setDocument(next, saved: saved)
+        onShow?()
+        return true
     }
     @discardableResult
     func copyImage(to pasteboard: NSPasteboard = .general) -> Bool {
@@ -177,15 +240,22 @@ final class CaptureService: ObservableObject {
         guard pasteboard.setData(data, forType: .png) else { NoticeCenter.shared.report(UserFacingError("未能复制图片，请重试。")); return false }
         NoticeCenter.shared.success("已复制图片"); return true
     }
+    private static func exportDestination() -> URL? {
+        Panels.save(name: "iTools-" + timestamp() + ".png", types: ["png", "jpg"])
+    }
     func exportImage() {
-        guard let image = document.render(), let url = Panels.save(name: "iTools-" + Self.timestamp() + ".png", types: ["png", "jpg"]) else { return }
-        NoticeCenter.shared.perform {
-            guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw UserFacingError("图片无法导出。") }
-            let rep = NSBitmapImageRep(cgImage: cg)
-            let data = rep.representation(using: url.pathExtension.lowercased() == "jpg" ? .jpeg : .png, properties: [.compressionFactor: 0.92])
-            guard let data = data else { throw UserFacingError("图片编码失败。") }
-            try data.write(to: url, options: .atomic); NoticeCenter.shared.success("图片已导出")
-        }
+        guard document.image != nil, let url = Self.exportDestination() else { return }
+        NoticeCenter.shared.perform { try exportImage(to: url) }
+    }
+    func exportImage(to url: URL) throws {
+        guard let cg = document.render()?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw UserFacingError("图片无法导出。") }
+        let rep = NSBitmapImageRep(cgImage: cg)
+        let data = rep.representation(using: url.pathExtension.lowercased() == "jpg" ? .jpeg : .png, properties: [.compressionFactor: 0.92])
+        guard let data = data else { throw UserFacingError("图片编码失败。") }
+        try data.write(to: url, options: .atomic)
+        savedImage = document.image
+        savedMarks = document.marks
+        NoticeCenter.shared.success("图片已导出")
     }
     func pin() {
         if let region = regionController { region.pinSelection(); return }
@@ -209,25 +279,25 @@ final class CaptureService: ObservableObject {
         pins.append(panel)
         panel.present(from: frame)
     }
-    func recognize(presentResult: Bool = false) {
-        guard !busy, let image = document.render()?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+    func recognize(presentResult: Bool = false, source: AnnotationDocument? = nil) {
+        let target = source ?? document
+        guard !busy, let image = target.render()?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let text = try CaptureTextRecognition.recognize(image, includeCodes: true).text
                 DispatchQueue.main.async {
-                    self.busy = false; self.recognizedText = text
-                    if presentResult {
-                        self.showRecognitionResult()
-                    }
-                    NoticeCenter.shared.success(self.recognizedText.isEmpty ? "未识别到文字或二维码，试试更清晰的图片" : "文字识别完成，内容仅在本机处理")
+                    self.busy = false
+                    if target === self.document { self.recognizedText = text }
+                    if presentResult { self.showRecognitionResult(text: text) }
+                    NoticeCenter.shared.success(text.isEmpty ? "未识别到文字或二维码，试试更清晰的图片" : "文字识别完成，内容仅在本机处理")
                 }
             } catch { DispatchQueue.main.async { self.busy = false }; NoticeCenter.shared.report(error) }
         }
     }
-    func showRecognitionResult(translate: Bool = false) {
+    func showRecognitionResult(translate: Bool = false, text: String? = nil) {
         recognitionPanel?.close()
-        recognitionPanel = CaptureRecognitionPanel.makePanel(text: recognizedText, translate: translate)
+        recognitionPanel = CaptureRecognitionPanel.makePanel(text: text ?? recognizedText, translate: translate)
         recognitionPanel?.makeKeyAndOrderFront(nil)
     }
     func pickColor() {
@@ -245,7 +315,7 @@ final class CaptureService: ObservableObject {
         guard images.count == urls.count else { NoticeCenter.shared.report(UserFacingError("有图片无法打开。")); return }
         NoticeCenter.shared.perform {
             let image = try Self.stitchedImage(images)
-                document = AnnotationDocument(image: image); recognizedText = ""; onShow?()
+            guard try replaceEditor(with: image, saved: false) else { return }
             NoticeCenter.shared.success("已按文件名顺序纵向拼接，可继续标注或导出")
         }
     }

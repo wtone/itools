@@ -174,7 +174,8 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                               clickRecord: { [weak self] entry, paste in self?.clickRecord(entry, paste: paste) },
                               close: { [weak self] in self?.dismissPanel() },
                               manage: { [weak self] in self?.close(); self?.model.navigate(.clipboard) },
-                              guide: { [weak self] in self?.close(); self?.model.showShortcutSettings?(.clipboard) })
+                              guide: { [weak self] in self?.close(); self?.model.showShortcutSettings?(.clipboard) },
+                              showRules: { [weak self] in self?.close(); self?.model.showHistoryRules() })
     }
     private func dismissPanel(returnFocus: Bool = true) {
         close(returnFocus: returnFocus, animated: true)

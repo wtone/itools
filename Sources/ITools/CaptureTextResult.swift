@@ -72,15 +72,15 @@ struct CaptureTextResult: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                HStack(spacing: 6) {
-                    Label("提取文字", systemImage: "text.viewfinder").font(.headline)
-                    Text("可编辑").font(.caption).foregroundColor(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                .overlay { WindowDragStrip().help("拖动标题移动窗口，拖动边缘或四角调整大小") }
-                if !translating {
-                    Button("翻译") { updateInput(); translating = true }.disabled(isEmpty)
-                }
+                HoverTabs(first: "提取文字", second: "翻译", selection: $translating, delay: 140)
+                    .frame(width: 148).disabled(confirmingGoogle)
+                    .onChange(of: translating) { active in
+                        if active { updateInput() }
+                        feedback = ""
+                    }
+                Text("可编辑").font(.caption).foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                    .overlay { WindowDragStrip().help("拖动标题移动窗口，拖动边缘或四角调整大小") }
                 if closeAfterCopy && !translating {
                     Button("复制文字") { copy(text, label: "原文") }
                         .keyboardShortcut(.return, modifiers: .command).disabled(isEmpty)
@@ -102,10 +102,8 @@ struct CaptureTextResult: View {
                 HStack {
                     Label("翻译", systemImage: "character.bubble").font(.headline)
                     Spacer()
-                    Picker("目标语言", selection: $toEnglish) {
-                        Text("简体中文").tag(false)
-                        Text("英文").tag(true)
-                    }.labelsHidden().pickerStyle(.segmented).frame(width: 148)
+                    HoverTabs(first: "简体中文", second: "英文", selection: $toEnglish, delay: 140)
+                        .frame(width: 148)
                         .disabled(confirmingGoogle)
                         .onChange(of: toEnglish) { _ in feedback = "" }
                 }

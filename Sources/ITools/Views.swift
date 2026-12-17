@@ -42,6 +42,7 @@ struct ShortcutBadge: View {
 }
 struct RootView: View {
     @ObservedObject var model: AppModel
+    @State private var utilityDraft = UtilitiesDraft()
     @ObservedObject private var notices = NoticeCenter.shared
     var body: some View {
         HStack(spacing: 0) {
@@ -54,7 +55,7 @@ struct RootView: View {
                     .padding(.horizontal, 30).padding(.top, 42).padding(.bottom, 18)
                 ZStack(alignment: .topLeading) {
                     workspace.id(model.page)
-                        .transition(.asymmetric(insertion: .offset(x: 8), removal: .identity))
+                        .transition(.asymmetric(insertion: .offset(x: 5), removal: .identity))
                 }
                 Rectangle().fill(Color.white.opacity(0.12)).frame(height: 0.5)
                 HStack(spacing: 7) {
@@ -83,14 +84,14 @@ struct RootView: View {
                         switch model.page {
                         case .overview: OverviewView(model: model, monitor: model.monitor, clipboard: model.clipboard)
                         case .capture:
-                            if model.captureEnabled { CapturePage(capture: model.capture, recorder: model.recorder, shortcuts: model.shortcuts) }
+                            if model.captureEnabled { CapturePage(capture: model.capture, recorder: model.recorder, shortcuts: model.shortcuts, recording: $model.recordingTab) }
                             else { DisabledView(title: "截图模块已关闭") }
-                        case .clipboard: ClipboardPage(service: model.clipboard, shortcuts: model.shortcuts, showPanel: { model.showClipboard?(false) })
+                        case .clipboard: ClipboardPage(service: model.clipboard, shortcuts: model.shortcuts, showPanel: { model.showClipboard?(false) }, showRules: model.showHistoryRules)
                         case .files:
                             if model.filesEnabled { FilesPage(service: model.files, menuPreferences: model.finderMenu) }
                             else { DisabledView(title: "访达模块已关闭") }
                         case .monitor: MonitorPage(service: model.monitor, menuPreferences: model.menuBar, restoreMenuPosition: model.resetMenuBarPosition)
-                        case .utilities: UtilitiesPage(model: model, awake: model.awake)
+                        case .utilities: UtilitiesPage(model: model, awake: model.awake, draft: $utilityDraft)
                         case .settings: EmptyView()
                         }
                     }.padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 26).frame(maxWidth: .infinity, alignment: .leading).environment(\.workspaceSections, true)
@@ -105,22 +106,6 @@ struct RootView: View {
     }
 }
 
-struct HoverNavigation: ViewModifier {
-    let select: () -> Void
-    @State private var inside = false
-
-    func body(content: Content) -> some View {
-        content.onHover { inside = $0 }
-            .task(id: inside) {
-                guard inside else { return }
-                try? await Task.sleep(nanoseconds: 145_000_000)
-                guard !Task.isCancelled, NSEvent.pressedMouseButtons == 0,
-                      let window = NSApp.keyWindow, window.identifier == AppDelegate.mainWindowID,
-                      window.attachedSheet == nil, (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
-                select()
-            }
-    }
-}
 private struct MainSidebar: View {
     @ObservedObject var model: AppModel
     @ObservedObject var shortcuts: ShortcutManager
@@ -130,7 +115,7 @@ private struct MainSidebar: View {
 
     private func select(_ page: ToolPage) {
         guard model.page != page else { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.17)) { model.page = page }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { model.page = page }
     }
 
     var body: some View {
@@ -161,7 +146,10 @@ private struct MainSidebar: View {
                         }
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                    .modifier(HoverNavigation { select(page) })
+                    .modifier(HoverNavigation(delay: 35, sidebarItem: true) {
+                        guard model.page != .capture || model.capture.document.editingTextID == nil else { return }
+                        select(page)
+                    })
                     .padding(.horizontal, 13).accessibilityLabel(page.rawValue)
                     .accessibilityAddTraits(model.page == page ? [.isSelected] : [])
             }
@@ -262,8 +250,10 @@ struct OverviewView: View {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                 ActionTile(icon: "viewfinder", title: "截取屏幕", detail: model.shortcuts.display("quick.screenshot")) { model.takeScreenshot() }
                 ActionTile(icon: "doc.on.clipboard", title: "找回复制", detail: model.shortcuts.display("quick.clipboard")) { model.showClipboard?(false) }
-                ActionTile(icon: "folder.badge.plus", title: "整理文件", detail: "模板与右键工具") { model.navigate(.files) }
-                ActionTile(icon: "rectangle.split.2x1", title: "安排窗口", detail: "分屏与专注工具") { model.navigate(.utilities) }
+                ActionTile(icon: "folder.badge.plus", title: "整理文件", detail: "模板与右键工具 ›") { model.navigate(.files) }
+                    .modifier(HoverNavigation(delay: 200) { model.page = .files })
+                ActionTile(icon: "rectangle.split.2x1", title: "安排窗口", detail: "分屏与专注工具 ›") { model.navigate(.utilities) }
+                    .modifier(HoverNavigation(delay: 200) { model.page = .utilities })
             }
             SectionBlock(title: "此刻的 Mac", detail: monitor.enabled ? "每 2 秒更新" : "监控已暂停") {
                 HStack(spacing: 25) {

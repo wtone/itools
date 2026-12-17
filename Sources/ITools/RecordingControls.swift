@@ -1,9 +1,11 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 import IToolsCore
 
 final class RecordingControls: NSObject, ObservableObject {
     @Published private(set) var remaining: Int?
+    @Published private(set) var confirming = false
     @Published private(set) var region: CGRect?
     private(set) var panel: NSPanel?
     private(set) var status: NSStatusItem?
@@ -62,7 +64,8 @@ final class RecordingControls: NSObject, ObservableObject {
         ready.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
         ready.sharingType = .none; ready.isMovableByWindowBackground = false
         ready.animationBehavior = .none; ready.styleMask.remove(.closable)
-        ready.contentView = NSHostingView(rootView: RecordingSetup(service: service, controls: self))
+        refreshInput()
+        ready.contentView = NSHostingView(rootView: RecordingSetup(service: service, controls: self, audio: service.audioPreview))
         panel = ready; positionReady()
         ready.makeKeyAndOrderFront(nil)
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -80,6 +83,20 @@ final class RecordingControls: NSObject, ObservableObject {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(inputsChanged), name: name, object: nil)
+        }
+    }
+
+    @objc private func inputsChanged(_ note: Notification) {
+        guard let device = note.object as? AVCaptureDevice, device.hasMediaType(.audio) else { return }
+        DispatchQueue.main.async { [weak self] in self?.refreshInput() }
+    }
+
+    func refreshInput() {
+        guard let service, confirm != nil else { return }
+        service.audioPreview.prepare(enabled: service.microphone, id: service.deviceID,
+                                     devices: service.microphone ? service.audioDevices : [])
     }
 
     @objc private func displaysChanged() {
@@ -96,7 +113,7 @@ final class RecordingControls: NSObject, ObservableObject {
 
     private func positionReady() {
         guard let screen else { return }
-        let visible = screen.visibleFrame, size = CGSize(width: 392, height: 96)
+        let visible = screen.visibleFrame, size = CGSize(width: 422, height: 126)
         let frame = area.flatMap { Self.barFrame(around: $0, visible: visible, size: size) }
             ?? CGRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
                       width: size.width, height: size.height)
@@ -130,6 +147,8 @@ final class RecordingControls: NSObject, ObservableObject {
             removeSetup()
             run?(region)
         } else {
+            guard !confirming, service?.audioPreview.level.state != .disconnected else { return }
+            confirming = true
             let accept = confirm; confirm = nil
             accept?()
         }
@@ -143,6 +162,8 @@ final class RecordingControls: NSObject, ObservableObject {
         }
     }
     private func removeSetup() {
+        service?.audioPreview.stop()
+        confirming = false
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         countdown?.invalidate(); countdown = nil; begin = nil; confirm = nil
         mask?.close(); mask = nil; panel?.close(); panel = nil
@@ -205,12 +226,13 @@ final class RecordingControls: NSObject, ObservableObject {
     }
 }
 
-private struct RecordingSetup: View {
+struct RecordingSetup: View {
     @ObservedObject var service: RecordingService
     @ObservedObject var controls: RecordingControls
+    @ObservedObject var audio: RecordingAudioPreview
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 8) {
             HStack {
                 if let n = controls.remaining {
                     Text("\(n)").font(.title.bold()).foregroundColor(CaptureStyle.active)
@@ -224,18 +246,57 @@ private struct RecordingSetup: View {
                 Text(controls.region != nil && controls.remaining == nil ? "方向键微调 · ⌘ 扩大 · ⇧ 缩小" : "Esc 取消")
                     .font(.system(size: 11)).foregroundColor(CaptureStyle.muted)
             }.frame(height: 25)
+            HStack(spacing: 8) {
+                if service.microphone {
+                    Menu {
+                        Button("系统默认输入") { service.deviceID = ""; controls.refreshInput() }
+                        ForEach(audio.sources) { source in
+                            Button(source.name) { service.deviceID = source.id; controls.refreshInput() }
+                        }
+                    } label: {
+                        Label(audio.source?.name ?? "选择输入设备", systemImage: "waveform").lineLimit(1)
+                    }
+                    .menuStyle(.borderlessButton).disabled(controls.confirming)
+                    .help(audio.source?.name ?? "选择麦克风或虚拟音频设备")
+                    Spacer(minLength: 0)
+                    RecordingLevelView(level: audio.level)
+                } else {
+                    Text("只录制画面，不录制声音").foregroundColor(CaptureStyle.muted)
+                    Spacer()
+                }
+            }.font(.system(size: 12)).frame(height: 26)
             HStack {
-                Button { service.microphone.toggle() } label: {
-                    Label(service.microphone ? "麦克风开" : "麦克风关", systemImage: service.microphone ? "mic.fill" : "mic.slash")
+                Button { service.microphone.toggle(); controls.refreshInput() } label: {
+                    Label(service.microphone ? "音频开" : "音频关", systemImage: service.microphone ? "mic.fill" : "mic.slash")
                 }.buttonStyle(CaptureButtonStyle(selected: service.microphone))
-                    .disabled(controls.remaining != nil)
+                    .disabled(controls.confirming)
                 Spacer()
                 Button("取消") { service.stop() }.buttonStyle(CaptureButtonStyle())
                 Button(controls.remaining == nil ? "开始录制 · 3 秒" : "跳过倒数") { controls.advance() }
                     .buttonStyle(CaptureButtonStyle(prominent: true))
+                    .disabled(controls.remaining == nil && (controls.confirming || audio.level.state == .disconnected))
             }
         }.padding(.horizontal, 16).frame(maxWidth: .infinity, maxHeight: .infinity)
             .capturePanel().animation(reduced ? nil : .easeOut(duration: 0.15), value: controls.remaining)
+    }
+}
+
+struct RecordingLevelView: View {
+    let level: RecordingInputLevel
+    var body: some View {
+        Group {
+            switch level.state {
+            case .off: EmptyView()
+            case .disconnected: Text("设备已断开，请重选").foregroundColor(.red)
+            case .needsPermission: Text("开始时申请授权").foregroundColor(CaptureStyle.muted)
+            case .denied: Text("请开启麦克风权限").foregroundColor(.red)
+            case .unavailable: Text("电平不可用，请检查设备").foregroundColor(.orange)
+            case .quiet: Text("未检测到声音，请检查输入").foregroundColor(.orange)
+            case .listening:
+                ProgressView(value: level.value).progressViewStyle(.linear).frame(width: 100)
+                    .accessibilityLabel("输入电平")
+            }
+        }.font(.system(size: 11)).fixedSize()
     }
 }
 

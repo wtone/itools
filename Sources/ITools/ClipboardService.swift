@@ -11,13 +11,49 @@ final class ClipboardService: ObservableObject {
     @Published var snippets: [Snippet] = []
     @Published var showingSnippets = false
     @Published var snippetDraft = Snippet(title: "", body: "")
-    @Published var enabled: Bool = false { didSet { UserDefaults.standard.set(enabled, forKey: "clipboard.enabled"); configure() } }
+    @Published var editingSnippet: Snippet?
+    private struct DeletedSnippet {
+        let snippet: Snippet
+        let index: Int
+        let token = UUID()
+    }
+    @Published private var deletedSnippets: [DeletedSnippet] = []
+    var undoAnchorID: UUID? {
+        guard let index = deletedSnippets.last?.index, index < snippets.count else { return nil }
+        return snippets[index].id
+    }
+    var canUndoSnippetDeletion: Bool { !deletedSnippets.isEmpty }
+    @Published var enabled: Bool = false { didSet { defaults.set(enabled, forKey: "clipboard.enabled"); configure() } }
     @Published var filter = ""
     @Published var group = "全部"
     @Published var historyKind = "全部类型"
-    @Published var maxCount = 300
-    @Published var retentionDays = 30
-    @Published var excludedApps = "com.agilebits.onepassword7,com.1password.1password,com.bitwarden.desktop,com.apple.keychainaccess"
+    struct Rules: Equatable {
+        var maxCount: Int
+        var retentionDays: Int
+        var excludedApps: String
+        var policy: HistoryPolicy { HistoryPolicy(maxCount: maxCount, retentionDays: retentionDays) }
+        var identifiers: [String] {
+            var seen = Set<String>()
+            return excludedApps.split(whereSeparator: { ",，\n".contains($0) })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        }
+    }
+    private let defaults: UserDefaults
+    @Published private(set) var rules: Rules
+    @Published var ruleDraft: Rules
+    enum SkipReason {
+        case oversized, favoritesCount, favoritesBytes, quota
+        var message: String {
+            switch self {
+            case .oversized: return "上次复制超过单项 10 MB 限制，未记录。"
+            case .favoritesCount: return "收藏已占满记录条数，上次复制未记录。"
+            case .favoritesBytes: return "保留收藏后剩余容量不足，上次复制未记录。"
+            case .quota: return "历史空间不足，上次复制未记录。"
+            }
+        }
+    }
+    @Published private(set) var lastSkip: SkipReason?
     private var timer: Timer?
     private var changeCount = NSPasteboard.general.changeCount
     private let saveQueue = DispatchQueue(label: "itools.clipboard.storage", qos: .utility)
@@ -25,20 +61,24 @@ final class ClipboardService: ObservableObject {
     @Published private(set) var lastSent: QueuedClip?
     private var progress: ClipboardQueueProgress?
     var stackCount: Int { stack.count }
-    var policy: HistoryPolicy { HistoryPolicy(maxCount: maxCount, retentionDays: retentionDays) }
+    var policy: HistoryPolicy { rules.policy }
+    var removalCount: Int { entries.count - ruleDraft.policy.prune(entries).count }
     var groups: [String] { ["全部", "收藏"] + Array(Set(entries.map(\.group).filter { !$0.isEmpty })).sorted() }
     var visible: [ClipEntry] { history(query: filter, kind: historyKind, group: group) }
     func history(query: String, kind: String, group: String) -> [ClipEntry] {
         let type: ClipKind? = kind == "文字" ? .text : kind == "图片" ? .image : kind == "文件" ? .files : nil
         return entries.filter { ClipboardPanelRules.matches($0, query: query, kind: type, group: group) }
     }
-    init() {
-        maxCount = UserDefaults.standard.object(forKey: "clipboard.maxCount") as? Int ?? 300
-        retentionDays = UserDefaults.standard.object(forKey: "clipboard.retention") as? Int ?? 30
-        excludedApps = UserDefaults.standard.string(forKey: "clipboard.exclusions") ?? excludedApps
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let saved = Rules(maxCount: defaults.object(forKey: "clipboard.maxCount") as? Int ?? 300,
+                          retentionDays: defaults.object(forKey: "clipboard.retention") as? Int ?? 30,
+                          excludedApps: defaults.string(forKey: "clipboard.exclusions") ?? "com.agilebits.onepassword7,com.1password.1password,com.bitwarden.desktop,com.apple.keychainaccess")
+        rules = saved
+        ruleDraft = saved
         entries = policy.prune(Storage.load([ClipEntry].self, "clipboard.json", fallback: []))
         snippets = Storage.load([Snippet].self, "snippets.json", fallback: [])
-        enabled = UserDefaults.standard.bool(forKey: "clipboard.enabled")
+        enabled = defaults.bool(forKey: "clipboard.enabled")
     }
     func start() { configure() }
     private func configure() {
@@ -53,9 +93,10 @@ final class ClipboardService: ObservableObject {
         let pb = NSPasteboard.general
         guard changeCount != pb.changeCount else { return }
         changeCount = pb.changeCount
-        let source = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "未知应用"
-        let blocked = excludedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        guard !blocked.contains(source.lowercased()) else { return }
+        record(pb, source: NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "未知应用")
+    }
+    func record(_ pb: NSPasteboard, source: String) {
+        guard !rules.identifiers.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }) else { return }
         let sensitive: Set<String> = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType", "com.agilebits.onepassword"]
         guard !(pb.types ?? []).contains(where: { sensitive.contains($0.rawValue) }) else { return }
         guard !(pb.pasteboardItems ?? []).contains(where: { item in item.types.contains { sensitive.contains($0.rawValue) } }) else { return }
@@ -65,7 +106,7 @@ final class ClipboardService: ObservableObject {
             entry = ClipEntry(kind: .files, text: files.map(\.lastPathComponent).joined(separator: "\n"), source: source,
                               payload: [.init(type: "com.itools.file-list", data: data)])
         } else if let type = [NSPasteboard.PasteboardType.png, .tiff].first(where: { pb.availableType(from: [$0]) != nil }), let data = pb.data(forType: type) {
-            guard data.count <= 10 * 1024 * 1024 else { return }
+            guard data.count <= 10 * 1024 * 1024 else { lastSkip = .oversized; return }
             entry = ClipEntry(kind: .image, text: "图片 · " + bytes(UInt64(data.count)), source: source, payload: [.init(type: type.rawValue, data: data)])
         } else if let text = pb.string(forType: .string), !text.isEmpty {
             let parts = [NSPasteboard.PasteboardType.string, .rtf, .html].compactMap { type -> ClipRepresentation? in
@@ -74,8 +115,18 @@ final class ClipboardService: ObservableObject {
             }
             entry = ClipEntry(kind: .text, text: text, source: source, payload: parts)
         } else { return }
-        guard entry.byteCount <= 10 * 1024 * 1024 else { return }
-        entries = policy.adding(entry, to: entries); persist()
+        guard entry.byteCount <= 10 * 1024 * 1024 else { lastSkip = .oversized; return }
+        let result = policy.recording(entry, in: entries)
+        guard result.retained else {
+            let pins = entries.filter(\.pinned)
+            if pins.count >= policy.maxCount { lastSkip = .favoritesCount }
+            else if pins.reduce(0, { $0 + $1.byteCount }) + entry.byteCount > policy.maxBytes { lastSkip = .favoritesBytes }
+            else { lastSkip = .quota }
+            return
+        }
+        lastSkip = nil
+        entries = result.entries
+        persist()
     }
     @discardableResult func copy(_ entry: ClipEntry, plain: Bool = false, paste: Bool = false, to pb: NSPasteboard = .general) -> Bool {
         if paste && pb.name == NSPasteboard.general.name {
@@ -160,39 +211,80 @@ final class ClipboardService: ObservableObject {
         }
     }
     func hideQueueProgress() { progress?.dismiss() }
-    func saveSettings() {
-        UserDefaults.standard.set(maxCount, forKey: "clipboard.maxCount")
-        UserDefaults.standard.set(retentionDays, forKey: "clipboard.retention")
-        UserDefaults.standard.set(excludedApps, forKey: "clipboard.exclusions")
-        entries = policy.prune(entries); persist()
+    @discardableResult func saveSettings(confirm: (Int) -> Bool) -> Bool {
+        var next = ruleDraft
+        next.excludedApps = next.identifiers.joined(separator: ",")
+        let snapshot = entries
+        let kept = next.policy.prune(snapshot)
+        let count = snapshot.count - kept.count
+        if count > 0 {
+            guard confirm(count) else { return false }
+            guard entries == snapshot else {
+                NoticeCenter.shared.success("记录已更新，请核对清理数量后重新保存")
+                return false
+            }
+            do { try saveQueue.sync { try Storage.save(kept, "clipboard.json") } }
+            catch { NoticeCenter.shared.report(error); return false }
+            entries = kept
+        }
+        defaults.set(next.maxCount, forKey: "clipboard.maxCount")
+        defaults.set(next.retentionDays, forKey: "clipboard.retention")
+        defaults.set(next.excludedApps, forKey: "clipboard.exclusions")
+        rules = next
+        ruleDraft = next
+        NoticeCenter.shared.success(count == 0 ? "剪贴板规则已保存" : "规则已保存，已清理 \(count) 条记录")
+        return true
     }
     func persist() {
         let snapshot = entries
         saveQueue.async { do { try Storage.save(snapshot, "clipboard.json") } catch { NoticeCenter.shared.report(error) } }
     }
     func flush() { saveQueue.sync {} }
-    @discardableResult func saveSnippet(title: String, body: String, group: String) -> Bool {
+    @discardableResult func saveSnippet(title: String, body: String, group: String, replacing id: UUID? = nil) -> Bool {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let group = group.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        let next = snippets + [Snippet(title: title, body: body, group: group.isEmpty ? "未分组" : group)]
-        do {
-            try Storage.save(next, "snippets.json"); snippets = next
-            NoticeCenter.shared.success("快捷短语已保存"); return true
-        } catch { NoticeCenter.shared.report(error); return false }
+        var item = Snippet(title: title, body: body, group: group.isEmpty ? "未分组" : group)
+        var next = snippets
+        if let id {
+            guard let index = next.firstIndex(where: { $0.id == id }) else { return false }
+            item.id = id
+            next[index] = item
+        } else { next.append(item) }
+        guard storeSnippets(next) else { return false }
+        NoticeCenter.shared.success("快捷短语已保存")
+        return true
     }
     func removeSnippet(_ id: UUID) {
-        let next = snippets.filter { $0.id != id }
-        do { try Storage.save(next, "snippets.json"); snippets = next }
-        catch { NoticeCenter.shared.report(error) }
-    }
-    @discardableResult func useSnippet(_ snippet: Snippet, paste: Bool) -> Bool {
-        let expanded = snippet.expanded(clipboard: NSPasteboard.general.string(forType: .string) ?? "")
-        let prepare = {
-            guard copyText(expanded) else { NoticeCenter.shared.report(UserFacingError("未能复制短语，请重试。")); return false }
-            self.changeCount = NSPasteboard.general.changeCount; return true
+        guard let index = snippets.firstIndex(where: { $0.id == id }) else { return }
+        var next = snippets
+        let deleted = DeletedSnippet(snippet: next.remove(at: index), index: index)
+        guard storeSnippets(next) else { return }
+        deletedSnippets.append(deleted)
+        let token = deleted.token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            self?.deletedSnippets.removeAll { $0.token == token }
         }
-        if paste { return AppFocus.shared.paste(prepare: prepare) }
+    }
+    func undoSnippetDeletion() {
+        guard let deleted = deletedSnippets.last else { return }
+        var next = snippets
+        next.insert(deleted.snippet, at: min(deleted.index, next.count))
+        if storeSnippets(next) { deletedSnippets.removeLast() }
+    }
+    private func storeSnippets(_ next: [Snippet]) -> Bool {
+        do { try Storage.save(next, "snippets.json"); snippets = next; return true }
+        catch { NoticeCenter.shared.report(error); return false }
+    }
+    @discardableResult func useSnippet(_ snippet: Snippet, paste: Bool, to board: NSPasteboard = .general) -> Bool {
+        let expanded = snippet.expanded(clipboard: board.string(forType: .string) ?? "")
+        let prepare = {
+            board.clearContents()
+            guard board.setString(expanded, forType: .string) else { NoticeCenter.shared.report(UserFacingError("未能复制短语，请重试。")); return false }
+            if board.name == NSPasteboard.general.name { self.changeCount = board.changeCount }
+            return true
+        }
+        if paste && board.name == NSPasteboard.general.name { return AppFocus.shared.paste(prepare: prepare) }
         let copied = prepare(); if copied { NoticeCenter.shared.success("已复制短语") }; return copied
     }
     func exportHistory() {

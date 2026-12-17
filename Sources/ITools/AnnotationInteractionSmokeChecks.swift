@@ -52,13 +52,20 @@ enum AnnotationInteractionSmokeChecks {
         inline.insertText("First line\n图片内直接编辑", replacementRange: NSRange(location: 0, length: 0))
         guard document.selected?.text == "First line\n图片内直接编辑", document.selected!.bounds.height > 40,
               abs(document.selected!.bounds.maxY-280) < 0.01 else { throw UserFacingError("Smoke: inline multiline editing did not preserve the text's top anchor") }
+        document.hoverTool(.arrow)
+        guard document.tool == .text, document.editingTextID != nil, window.firstResponder === inline else {
+            throw UserFacingError("Smoke: hovering another tool interrupted inline text editing")
+        }
         window.makeFirstResponder(canvas)
         guard document.editingTextID == nil, !canvas.subviews.contains(where: { $0 is InlineAnnotationTextView }) else { throw UserFacingError("Smoke: losing focus did not commit and close inline editor") }
         let originalText = document.selected!
         document.undo(); guard document.marks.isEmpty else { throw UserFacingError("Smoke: inline text creation generated more than one undo operation") }
         document.redo(); guard document.marks[0].text == originalText.text else { throw UserFacingError("Smoke: inline creation redo failed") }
 
-        document.tool = .rectangle; document.select(nil)
+        document.hoverTool(.rectangle)
+        guard document.tool == .rectangle, document.selectedID == nil, document.marks == [originalText] else {
+            throw UserFacingError("Smoke: hovering a drawing tool changed the committed annotation")
+        }
         let center = CGPoint(x: originalText.bounds.midX, y: originalText.bounds.midY)
         canvas.mouseDown(with: mouse(.leftMouseDown, at: center, clicks: 2))
         let editing = try editor()
@@ -99,6 +106,10 @@ enum AnnotationInteractionSmokeChecks {
         guard document.marks[0].text == "Inline edited", document.editingTextID == nil else { throw UserFacingError("Smoke: Esc did not restore original text") }
         print("PASS: exporting commits the latest inline draft; deleting all text is undoable; Esc cancels edits without replacing the object")
 
+        let capture = CaptureService()
+        capture.document = document
+        let saved = destination.appendingPathComponent("before-switch.png")
+        try capture.exportImage(to: saved)
         let preview = try startExistingEdit()
         preview.insertText("图片内编辑\nInline editing", replacementRange: NSRange(location: 0, length: preview.string.utf16.count))
         for (appearance, name) in [(NSAppearance.Name.aqua, "inline-editor-light"), (.darkAqua, "inline-editor-dark")] {
@@ -107,7 +118,49 @@ enum AnnotationInteractionSmokeChecks {
             canvas.cacheDisplay(in: canvas.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])!.write(to: destination.appendingPathComponent(name + ".png"))
         }
+        capture.recognizedText = "OCR draft"
+        let cancelled = try capture.replaceEditor(with: image, saved: true) { .cancel }
+        guard !cancelled, capture.document === document, document.marks.first?.text == preview.string,
+              capture.recognizedText == "OCR draft", capture.hasUnsavedChanges else {
+            throw UserFacingError("Smoke: cancelling image switch lost the active text or OCR draft")
+        }
         window.makeFirstResponder(canvas)
         print("PASS: native inline editor renders directly over the image in light and dark appearances; no modal or system pasteboard used")
+        document.undo()
+        guard !capture.hasUnsavedChanges else { throw UserFacingError("Smoke: undo to exported state still prompts") }
+        document.redo()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        guard capture.copyImage(to: board), capture.hasUnsavedChanges,
+              capture.acceptScreenshot(image, pasteboard: board) != nil, capture.document === document else {
+            throw UserFacingError("Smoke: copying or a background screenshot discarded an unsaved draft")
+        }
+        let region = AnnotationDocument(image: image)
+        region.add(.init(tool: .rectangle, points: [.init(x: 20, y: 30), .init(x: 80, y: 90)], color: .red, width: 4))
+        try capture.acceptRegionCapture(region, scrollingFrames: 2, pasteboard: board, showResult: false)
+        guard capture.document === document, capture.recognizedText == "OCR draft",
+              let png = region.render()?.png, board.data(forType: .png) == png else {
+            throw UserFacingError("Smoke: long capture replaced the editor draft or copied the wrong canvas")
+        }
+        let missing = destination.appendingPathComponent(UUID().uuidString).appendingPathComponent("failed.png")
+        do {
+            try capture.replaceEditor(with: image, saved: true) { .export(missing) }
+            throw UserFacingError("Smoke: invalid export destination allowed changing images")
+        } catch is CocoaError { }
+        guard capture.document === document, capture.hasUnsavedChanges, document.canUndo else {
+            throw UserFacingError("Smoke: export failure lost original document or undo")
+        }
+        let exported = destination.appendingPathComponent("switch-export.png")
+        guard try capture.replaceEditor(with: image, saved: true, decide: { .export(exported) }),
+              capture.document !== document, !capture.hasUnsavedChanges, capture.recognizedText.isEmpty,
+              try Data(contentsOf: exported) != Data(contentsOf: saved) else {
+            throw UserFacingError("Smoke: switching after export lost edits or retained draft state")
+        }
+        capture.document.crop(to: CGRect(x: 0, y: 0, width: 100, height: 100))
+        guard capture.hasUnsavedChanges, try capture.replaceEditor(with: image, saved: true, decide: { .discard }),
+              try capture.replaceEditor(with: image, saved: true, decide: { .cancel }) else {
+            throw UserFacingError("Smoke: discarding a crop or opening an unchanged image failed")
+        }
+        print("PASS: pending text, undo/redo, copy and incoming screenshots retain editor drafts until successful export or explicit discard")
     }
 }

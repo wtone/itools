@@ -15,6 +15,7 @@ enum SmokeChecks {
         try RecordingSmokeChecks.run(destination: destination)
         try WindowLayoutSmokeChecks.run()
         try ClipboardQueueSmokeChecks.run(model: model, destination: destination)
+        try ClipboardSafetySmokeChecks.run()
         let qrText = "https://example.com/测试?message=你好"
         let qr = try QRCodeRenderer.image(text: qrText)
         let barcode = VNDetectBarcodesRequest(); barcode.symbologies = [.qr]
@@ -94,7 +95,7 @@ enum SmokeChecks {
         let captureService = CaptureService()
         var requestedEditor = false
         captureService.onShow = { requestedEditor = true }
-        guard captureService.acceptScreenshot(image, pasteboard: captureBoard),
+        guard captureService.acceptScreenshot(image, pasteboard: captureBoard) != nil,
               let copied = captureBoard.data(forType: .png), let copiedImage = NSImage(data: copied),
               AnnotationDocument(image: copiedImage).image?.size == size else { throw UserFacingError("Smoke: screenshot did not automatically copy PNG") }
         captureService.document.marks = [.init(tool: .redact, points: [CGPoint(x: 20, y: 20), CGPoint(x: 310, y: 70)], color: .black, width: 4)]
@@ -126,6 +127,7 @@ enum SmokeChecks {
         captureService.recognizedText = "旧识别结果"
         let imported = destination.appendingPathComponent("stitch-import.png")
         try image.png!.write(to: imported)
+        try captureService.exportImage(to: destination.appendingPathComponent("editor-saved.png"))
         captureService.openImage(imported)
         guard requestedEditor, captureService.recognizedText.isEmpty else { throw UserFacingError("Smoke: opening an image lost the editor or retained old OCR") }
         print("PASS: region completion restores only auxiliary panels; OCR has an independent panel; explicitly opening an image requests the editor")

@@ -54,12 +54,22 @@ public struct HistoryPolicy {
         return output.sorted { $0.date > $1.date }
     }
     public func adding(_ entry: ClipEntry, to existing: [ClipEntry], now: Date = Date()) -> [ClipEntry] {
+        recording(entry, in: existing, now: now).entries
+    }
+    public func recording(_ entry: ClipEntry, in existing: [ClipEntry], now: Date = Date()) -> (entries: [ClipEntry], retained: Bool) {
         var next = entry
         let fingerprint = entry.fingerprint
-        if let old = existing.first(where: { $0.fingerprint == fingerprint }) {
+        var match: ClipEntry?
+        let previous = existing.filter { item in
+            guard item.fingerprint == fingerprint else { return true }
+            if match == nil { match = item }
+            return false
+        }
+        if let old = match {
             next.id = old.id; next.pinned = old.pinned; next.group = old.group
         }
-        return prune([next] + existing.filter { $0.fingerprint != fingerprint }, now: now)
+        let result = prune([next] + previous, now: now)
+        return (result, result.contains { $0.id == next.id })
     }
 }
 public struct Snippet: Codable, Identifiable {
