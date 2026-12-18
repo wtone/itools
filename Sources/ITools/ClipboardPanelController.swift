@@ -257,6 +257,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
            let target = ClipboardImageTarget.image(in: content, at: mouseLocation ?? window.mouseLocationOutsideOfEventStream),
            let entry = (inPanel ? state.items : model.clipboard.visible).first(where: { $0.id == target.id && $0.kind == .image }) {
             guard !event.isARepeat else { return nil }
+            if !inPanel { HistoryPreviewTarget.dismissCurrent() }
             _ = model.capture.pinClipboardImage(entry, from: target.frame)
             return nil
         }

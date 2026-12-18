@@ -86,7 +86,8 @@ enum AppCommands {
             .init("capture.togglePins", "隐藏 / 恢复全部贴图", "截图与标注", "保留当前贴图的位置、缩放和边缘收纳状态"),
             .init("capture.ocr", "识别当前图片文字 / 二维码", "截图与标注"),
             .init("capture.stitch", "纵向拼接多张图片", "截图与标注"), .init("capture.undo", "撤销上次标注", "截图与标注"),
-            .init("record.full", "开始全屏录制", "录屏与录音", "先选择保存位置，使用当前录制设置"),
+            .init("record.full", "录制主屏幕", "录屏与录音", "使用当前录制设置，其他显示器可在录屏与录音中选择"),
+            .init("record.window", "选择应用窗口录制", "录屏与录音", "选择要单独录制的窗口"),
             .init("record.region", "开始区域录制", "录屏与录音"), .init("record.audio", "开始录音", "录屏与录音"),
             .init("record.pause", "暂停 / 继续录制", "录屏与录音"), .init("record.stop", "停止并保存录制", "录屏与录音", "", .init(1, 12)),
             .init("record.gif", "将录制转换为 GIF", "录屏与录音"), .init("record.trim", "裁剪录制视频", "录屏与录音"),
@@ -97,9 +98,13 @@ enum AppCommands {
             .init("utility.link", "打开链接清理", "效率工具", "打开对应工具并滚动定位"),
             .init("utility.qr", "打开二维码生成", "效率工具", "打开对应工具并滚动定位")
         ]
-        let initial: [QuickAction: KeyChord] = [.screenshot:.init(21,6), .ocr:.init(17,6), .clipboard:.init(9,5), .leftWindow:.init(123,12), .rightWindow:.init(124,12), .maximize:.init(126,12), .restoreWindow:.init(125,12)]
+        let initial: [QuickAction: KeyChord] = [
+            .screenshot: .init(21,6), .recording: .init(15,12), .clipboard: .init(9,5), .splitScreen: .init(13,12),
+            .ocr: .init(17,6), .leftWindow: .init(123,12), .rightWindow: .init(124,12),
+            .maximize: .init(126,12), .restoreWindow: .init(125,12)
+        ]
         actions += QuickAction.allCases.map { .init("quick." + $0.rawValue, $0 == .clipboard ? "剪贴板历史面板" : $0.title, "快捷操作", $0 == .clipboard ? "独立浮动面板；再次按下可收起" : $0.detail, initial[$0]) }
-        actions += ToolPage.allCases.map { .init("page." + $0.rawValue, "打开" + $0.rawValue, "功能页面") }
+        actions += ToolPage.allCases.map { .init($0.shortcutID, "打开" + $0.title, "功能页面") }
         actions += WindowLayout.allCases.filter { ![.left,.right,.maximize].contains($0) }.map { .init("window." + $0.rawValue, $0.title, "窗口布局") }
         actions += MarkTool.allCases.map { .init("mark." + $0.rawValue, "标注 · " + $0.rawValue, "截图与标注", "打开当前图片并切换工具") }
         actions += MenuBarMetric.allCases.map { .init("metric." + $0.rawValue, "菜单栏显示 / 隐藏 " + $0.title, "系统监控") }
@@ -118,10 +123,11 @@ extension AppModel {
         if id == "app.shortcuts" { showShortcutSettings?(nil); return }
         if id.hasPrefix("clipSelection.") { clipboardSelectionAction?(String(id.dropFirst(14))); return }
         if id.hasPrefix("quick."), let action = QuickAction(rawValue: String(id.dropFirst(6))) { performQuickAction?(action); return }
-        if id.hasPrefix("page."), let page = ToolPage(rawValue: String(id.dropFirst(5))) { navigate(page); return }
+        if id.hasPrefix("page."), let page = ToolPage.allCases.first(where: { $0.shortcutID == id }) { navigate(page); return }
         if id.hasPrefix("window."), let layout = WindowLayout(rawValue: String(id.dropFirst(7))) { windows.apply(layout); return }
         if id.hasPrefix("metric."), let metric = MenuBarMetric(rawValue: String(id.dropFirst(7))) { menuBar.set(metric, enabled: !menuBar.isEnabled(metric)); return }
         if id.hasPrefix("system."), let system = SystemShortcut(rawValue: String(id.dropFirst(7))) { quickSystem.open(system); return }
+        if id == "utility.layout" { windows.showLayoutPicker(); return }
         if id.hasPrefix("utility.") { utilityAnchor = id; navigate(.utilities); return }
         if id.hasPrefix("file."), let action = FinderActions.action(String(id.dropFirst(5))) {
             guard filesEnabled, !files.working else { navigate(.files); return }
@@ -134,11 +140,14 @@ extension AppModel {
         }
         if id == "capture.togglePins" { capture.togglePins(); return }
         if id.hasPrefix("capture.") || id.hasPrefix("record.") || id.hasPrefix("mark.") {
-            guard captureEnabled else { navigate(.settings); NoticeCenter.shared.success("请先启用截图与录制模块"); return }
+            let recording = id.hasPrefix("record.")
+            guard recording ? recordingEnabled : captureEnabled else {
+                navigate(.settings); NoticeCenter.shared.success(recording ? "请先启用录屏与录音" : "请先启用截图与标注"); return
+            }
             if id.hasPrefix("mark."), let tool = MarkTool(rawValue: String(id.dropFirst(5))) { navigate(.capture); capture.document.tool = tool; return }
             if id == "capture.pin" { capture.pin(); return }
             if id == "capture.temporaryPin" { capture.pin(temporary: true); return }
-            if !["capture.full","capture.delay","record.pause","record.stop","record.region","record.full"].contains(id) { navigate(.capture, recording: id.hasPrefix("record.")) }
+            if !["capture.full","capture.delay","record.pause","record.stop","record.region","record.full"].contains(id) { navigate(recording ? .recording : .capture) }
             switch id {
             case "capture.full": capture.capture(fullScreen: true)
             case "capture.delay": capture.capture(delay: 5)
@@ -148,6 +157,7 @@ extension AppModel {
                 switch id { case "capture.copy": capture.copyImage(); case "capture.export": capture.exportImage(); case "capture.ocr": capture.recognize(); default: capture.document.undo() }
             case "capture.stitch": capture.stitch()
             case "record.full": recorder.start()
+            case "record.window": if !recorder.isActive { recorder.mode = .window }
             case "record.region": recorder.selectRegion()
             case "record.audio": recorder.start(audioOnly: true)
             case "record.pause": recorder.pauseResume()

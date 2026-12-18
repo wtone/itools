@@ -82,6 +82,14 @@ enum CaptureTextSmokeChecks {
         func place(_ frames: [CGRect], _ size: CGRect = initial) -> CGRect {
             PinnedImagePanel.placement(for: size, within: screen, alongside: frames, titleHeight: 20)
         }
+        let topLeft = CGRect(x: screen.minX, y: screen.maxY - initial.height, width: initial.width, height: initial.height)
+        let next = place([topLeft], topLeft)
+        let widePin = CGRect(x: topLeft.minX, y: topLeft.minY, width: 800, height: topLeft.height)
+        guard next == topLeft.offsetBy(dx: topLeft.width + 12, dy: 0),
+              place([next, otherDisplay], topLeft) == topLeft,
+              place([widePin], widePin) == widePin.offsetBy(dx: 0, dy: -widePin.height - 12) else {
+            throw UserFacingError("Smoke: top-left pin row, wrap or slot reuse failed")
+        }
         let second = place([initial])
         let third = place([initial, second, otherDisplay])
         let fourth = place([initial, second, third])
@@ -300,7 +308,10 @@ enum CaptureTextSmokeChecks {
         view.canvas.mouseDown(with: select(.leftMouseDown, line: region.lines.last!, atEnd: true))
         view.canvas.mouseDragged(with: select(.leftMouseDragged, line: region.lines.first!, atEnd: false))
         view.canvas.mouseUp(with: select(.leftMouseUp, line: region.lines.first!, atEnd: false))
-        guard region.bounds.size == view.canvas.bounds.size, original == view.document.captureRegion,
+        var scrolling = false
+        view.onScroll = { _, _, _, _, _ in scrolling = true }
+        view.canvas.scrollWheel(with: RegionCaptureSmokeChecks.wheel(in: window, at: .init(x: 220, y: 250)))
+        guard !scrolling, region.bounds.size == view.canvas.bounds.size, original == view.document.captureRegion,
               region.selectedText == region.lines.map(\.text).joined(separator: "\n") else {
             throw UserFacingError("Smoke: reverse text selection moved the region or missed a line")
         }

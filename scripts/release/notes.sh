@@ -10,8 +10,19 @@ cat <<'NOTES'
 
 ## 下载和安装
 
-- M 系列芯片选择 `arm64.dmg`，Intel 芯片选择 `x86_64.dmg`。系统要求为 macOS 12 或更新版本。
-- 退出正在运行的 iTools，打开 DMG，将 iTools 拖到右侧「应用程序」文件夹，替换旧版后重新打开。
-- 本版本仅使用临时签名，未经 Apple Developer ID 签名或公证。macOS 可能阻止打开，更新后部分权限可能需要重新授权。
-- 校验下载文件时，将对应 DMG 与 `SHA256SUMS.txt` 放在同一目录，对照 `shasum -a 256 iTools-*.dmg` 输出与校验文件中的相应记录。
+1. 从苹果菜单打开「关于本机」查看芯片。M 系列下载以 `arm64.dmg` 结尾的文件，Intel 选 `x86_64.dmg`。需 macOS 12 或更新版本。
+2. 先退出旧版。打开 DMG，将 iTools 拖到右侧「应用程序」文件夹，拷贝完成后从「应用程序」打开 iTools。
+3. 首次使用截图、分屏等功能时，按[功能授权指南](https://wtone.github.io/itools/#permissions)开启需要的权限。更新后可能需要重新授权。
+
+## 首次打开提示「Apple 无法验证」？
+
+本版本使用临时签名，未经 Apple Developer ID 签名或公证。仅在确认来源可信且文件未被篡改时继续。[查看安装图解](https://wtone.github.io/itools/#install)
+
+1. 在「未打开 iTools.app」提示中点「完成」。
+2. 打开「系统设置」→「隐私与安全性」，向下滚动到「安全性」。macOS 12 请到「系统偏好设置」→「安全性与隐私」→「通用」。
+3. 在 iTools.app 旁点「仍要打开」。按提示验证身份，再次询问时选「仍要打开」或「打开」。
+
+**若提示应用已损坏、将损害电脑或含恶意软件，请停止安装。** 可参阅 [Apple 安全说明](https://support.apple.com/zh-cn/102445)。
+
+如需核对下载文件，请在下载目录运行 `shasum -a 256 iTools-*.dmg`，与本页 `SHA256SUMS.txt` 对应文件的校验值比对。
 NOTES

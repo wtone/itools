@@ -21,6 +21,10 @@ struct OverviewView: View {
             HStack {
                 Text("常用操作").font(.system(size: 15, weight: .semibold))
                 Spacer()
+                Button(action: model.showPermissions) {
+                    Label("系统权限", systemImage: "hand.raised")
+                }.buttonStyle(.plain).foregroundColor(accent)
+                    .help("按你要用的功能查看授权步骤和当前状态")
                 if !shortcuts.failures.isEmpty {
                     Button("修改冲突快捷键…") { model.showShortcutConflicts?() }
                         .buttonStyle(.plain).foregroundColor(accent)
@@ -32,24 +36,17 @@ struct OverviewView: View {
                 }
             }
             HStack(spacing: 12) {
-                action("区域截图", "viewfinder", InterfaceStyle.violet, "quick.screenshot",
-                       "空格贴图会保存并复制，点「仅贴图」保留剪贴板。Tab 切换长截图") { model.takeScreenshot() }
-                action(clipboard.enabled || !clipboard.entries.isEmpty ? "剪贴板" : "开启剪贴板记录",
-                       "doc.on.clipboard", InterfaceStyle.pink, "quick.clipboard",
-                       clipboard.enabled ? "查看历史，悬停图片按空格贴出" : "打开面板，确认开启后才记录新的复制内容") {
+                action(.capture, detail: QuickAction.screenshot.detail + "\n空格贴图会保存并复制，点「仅贴图」保留剪贴板。") {
+                    model.takeScreenshot()
+                }
+                action(.recording) { model.toggleRecordingPanel?() }
+                    .disabled(!model.recordingEnabled)
+                action(.clipboard, detail: clipboard.enabled ? "查看历史，悬停图片按空格贴出" : "打开面板，确认开启后才记录新的复制内容") {
                     model.showClipboard?(false)
                 }
-                action("提取文字", "text.viewfinder", InterfaceStyle.cyan, "quick.ocr",
-                       "框选屏幕上的文字，在浮窗中编辑或翻译") { model.takeScreenshot(ocr: true) }
-                action("区域录屏", "record.circle", InterfaceStyle.amber, "record.region",
-                       "选择录制范围，确认后开始录制") { model.performCommand("record.region") }
+                action(.utilities) { model.windows.showLayoutPicker() }
             }
             PinGroupControls(capture: model.capture, shortcut: shortcuts.badge("capture.togglePins"))
-            HStack(spacing: 12) {
-                link(.files, title: "整理文件", subtitle: "访达右键与批量操作")
-                link(.utilities, title: "安排窗口", subtitle: "分屏、还原与专注")
-                link(.clipboard, title: "快捷短语", subtitle: "管理常用回复和分组")
-            }
             OverviewStatus(monitor: model.monitor) { model.navigate(.monitor) }
             HStack(spacing: 6) {
                 Image(systemName: "menubar.rectangle")
@@ -61,40 +58,23 @@ struct OverviewView: View {
         }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.practicingPin)
     }
 
-    private func action(_ title: String, _ icon: String, _ color: Color, _ id: String, _ detail: String,
-                        perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            VStack(alignment: .leading, spacing: 13) {
-                HStack {
-                    InstrumentIcon(name: icon, color: color, size: 31)
-                    Spacer()
-                    ShortcutBadge(keys: shortcuts.badge(id))
-                }
-                Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.9)
-            }.padding(15).frame(maxWidth: .infinity, alignment: .leading).instrumentSurface(tint: color)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).help(detail)
-    }
-
-    private func open(_ page: ToolPage) {
-        if page == .clipboard { clipboard.showingSnippets = true }
-        if page == .utilities { model.utilityAnchor = "utility.layout" }
-        model.page = page
-    }
-
-    private func link(_ page: ToolPage, title: String, subtitle: String) -> some View {
-        Button { open(page) } label: {
-            HStack(spacing: 11) {
-                Image(systemName: page.icon).font(.system(size: 17, weight: .medium))
-                    .foregroundColor(InterfaceStyle.color(for: page))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: 13, weight: .medium))
-                    Text(subtitle).font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
-            }.padding(14).frame(maxWidth: .infinity).instrumentSurface(radius: 13).contentShape(Rectangle())
-        }.buttonStyle(.plain).modifier(HoverNavigation(delay: 200) { open(page) })
+    @ViewBuilder private func action(_ page: ToolPage, detail: String? = nil, perform: @escaping () -> Void) -> some View {
+        if let command = page.overviewAction {
+            let color = InterfaceStyle.color(for: page)
+            let keys = shortcuts.display("quick." + command.rawValue)
+            Button(action: perform) {
+                VStack(alignment: .leading, spacing: 13) {
+                    HStack(spacing: 6) {
+                        InstrumentIcon(name: command.icon, color: color, size: 31)
+                        Spacer(minLength: 0)
+                        ShortcutBadge(keys: keys)
+                    }
+                    Text(page.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                }.padding(15).frame(maxWidth: .infinity, alignment: .leading).instrumentSurface(tint: color)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).help(detail ?? command.detail)
+                .accessibilityLabel(page.title).accessibilityValue(keys)
+        }
     }
 }
 
@@ -194,9 +174,8 @@ enum PinLessonImage {
         defer { image.unlockFocus() }
         let bounds = NSRect(origin: .zero, size: size)
         NSColor.white.setFill(); bounds.fill()
-        let blue = NSColor(srgbRed: 0.04, green: 0.27, blue: 0.42, alpha: 1)
-        let teal = NSColor(srgbRed: 0.02, green: 0.55, blue: 0.55, alpha: 1)
-        NSGradient(starting: blue, ending: teal)?.draw(in: NSRect(x: 0, y: 80, width: 376, height: 108), angle: 0)
+        NSGradient(starting: InterfaceStyle.actionBlue, ending: InterfaceStyle.selectionBlue)?
+            .draw(in: NSRect(x: 0, y: 80, width: 376, height: 108), angle: 0)
         NSColor(srgbRed: 1, green: 0.90, blue: 0.67, alpha: 1).setFill()
         NSBezierPath(ovalIn: CGRect(x: 311, y: 132, width: 30, height: 30)).fill()
         for i in [0, 1] {
@@ -216,7 +195,7 @@ enum PinLessonImage {
         text("上海虹桥   →   杭州东", x: 21, y: 103, size: 25, color: .white)
         for (x, label, value) in [(22.0,"出发时间","09:30"), (149.0,"车厢","06 车"), (267.0,"座位","12 A")] {
             text(label, x: x, y: 46, size: 14, color: .darkGray)
-            text(value, x: x, y: 14, size: 21, color: blue)
+            text(value, x: x, y: 14, size: 21, color: InterfaceStyle.actionBlue)
         }
         return image
     }()

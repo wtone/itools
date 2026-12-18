@@ -1,9 +1,27 @@
 import SwiftUI
 import IToolsCore
+import FinderSync
+
+enum FinderExtensionState: Equatable {
+    case unchecked, disabled, enabled, verified, unconfirmed, failed
+    case waiting(token: String, until: Date)
+
+    func refreshed(enabled: Bool) -> Self {
+        guard enabled else { return .disabled }
+        return self == .unchecked || self == .disabled ? .enabled : self
+    }
+
+    func receiving(_ token: String, at time: Date) -> Self {
+        guard case let .waiting(expected, until) = self, token == expected else { return self }
+        return time < until ? .verified : .unconfirmed
+    }
+}
 
 final class FinderMenuPreferences: ObservableObject {
     @Published private(set) var layout: FinderMenuLayout
     @Published private(set) var saveError: String?
+    @Published private(set) var extensionState = FinderExtensionState.unchecked
+    private var verificationObserver: NSObjectProtocol?
     private let persist: Bool
     init(persist: Bool = true) {
         self.persist = persist; layout = persist ? .load() : FinderMenuLayout()
@@ -17,6 +35,98 @@ final class FinderMenuPreferences: ObservableObject {
     func apply(_ next: FinderMenuLayout) {
         layout = next
         saveError = persist && !layout.save() ? "暂未保存成功，请重试。" : nil
+    }
+
+    func refreshExtension() {
+        applyExtensionStatus(enabled: FIFinderSyncController.isExtensionEnabled)
+    }
+
+    @MainActor func refreshExtensionForDisplay() async {
+        let previous = extensionState
+        let enabled = await Task.detached(priority: .userInitiated) { FIFinderSyncController.isExtensionEnabled }.value
+        guard !Task.isCancelled, extensionState == previous else { return }
+        applyExtensionStatus(enabled: enabled)
+    }
+
+    private func applyExtensionStatus(enabled: Bool) {
+        let next = extensionState.refreshed(enabled: enabled)
+        if next != extensionState { finishVerification(next) }
+    }
+
+    func verifyExtension() {
+        refreshExtension()
+        guard persist, extensionState != .disabled, verificationObserver == nil else { return }
+        let until = Date(timeIntervalSinceNow: FinderMenuVerification.duration)
+        guard let token = FinderMenuVerification.begin() else { extensionState = .failed; return }
+        extensionState = .waiting(token: token, until: until)
+        verificationObserver = DistributedNotificationCenter.default().addObserver(
+            forName: FinderMenuVerification.notification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, let value = note.object as? String else { return }
+            let next = self.extensionState.receiving(value, at: Date())
+            guard next != self.extensionState else { return }
+            self.finishVerification(next.refreshed(enabled: FIFinderSyncController.isExtensionEnabled))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + FinderMenuVerification.duration) { [weak self] in
+            guard let self, case .waiting(token, _) = self.extensionState else { return }
+            self.finishVerification(.unconfirmed)
+        }
+        NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser)
+    }
+
+    func cancelVerification() {
+        if case .waiting = extensionState { finishVerification(.enabled) }
+    }
+
+    private func finishVerification(_ state: FinderExtensionState) {
+        if let observer = verificationObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+            verificationObserver = nil
+        }
+        if case let .waiting(token, _) = extensionState { FinderMenuVerification.end(token) }
+        extensionState = state
+    }
+}
+
+struct FinderExtensionRow: View {
+    @ObservedObject var preferences: FinderMenuPreferences
+    var showDisabledModule: (() -> Void)?
+
+    private var status: (label: String, detail: String) {
+        if showDisabledModule != nil { return ("模块已关", "先在「功能模块」中开启「访达与文件工具」。") }
+        switch preferences.extensionState {
+        case .unchecked: return ("未检测", "可独立使用主窗口里的文件工具。")
+        case .disabled: return ("未开启", "点「打开扩展」，在「文件提供程序」或「访达扩展」中开启 iTools。")
+        case .enabled: return ("已开启 · 未验证", "点「打开访达验证」，再右键点一个文件或文件夹。验证不会修改文件。")
+        case .waiting: return ("等待点击", "60 秒内右键点个人目录中的文件或文件夹，选择「iTools · 验证右键菜单」。")
+        case .verified: return ("已验证", "本次运行中已收到菜单点击。具体文件操作仍需相应权限。")
+        case .unconfirmed: return ("未确认", "60 秒内未收到点击确认。请检查扩展是否开启，再到个人文件夹重试。")
+        case .failed: return ("未确认", "未能开始验证。请稍后重试。")
+        }
+    }
+
+    var body: some View {
+        let verified = showDisabledModule == nil && preferences.extensionState == .verified
+        HStack(spacing: 10) {
+            Image(systemName: verified ? "checkmark.circle.fill" : "info.circle")
+                .foregroundColor(verified ? .green : .secondary)
+            SettingLabel(title: "访达右键菜单", detail: status.detail)
+            Spacer()
+            Text(status.label).font(.system(size: 11))
+                .foregroundColor(verified ? InterfaceStyle.green : InterfaceStyle.secondary).fixedSize()
+            if let open = showDisabledModule {
+                Button("功能模块", action: open).fixedSize()
+            } else {
+                switch preferences.extensionState {
+                case .unchecked: Button("刷新状态", action: preferences.refreshExtension).fixedSize()
+                case .disabled: Button("打开扩展") { FIFinderSyncController.showExtensionManagementInterface() }.fixedSize()
+                case .waiting: Button("取消验证", action: preferences.cancelVerification).fixedSize()
+                default:
+                    Button("打开访达验证", action: preferences.verifyExtension).fixedSize()
+                    Button("管理扩展") { FIFinderSyncController.showExtensionManagementInterface() }.fixedSize()
+                }
+            }
+        }
     }
 }
 

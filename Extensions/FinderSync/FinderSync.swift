@@ -4,6 +4,8 @@ import FinderSync
 @objc(IToolsFinderSync)
 final class IToolsFinderSync: FIFinderSync {
     private let requests = FinderMenuRequests()
+    private var verificationToken: String?
+    private var verificationTag = 0
     override init() {
         super.init()
         FIFinderSyncController.default().directoryURLs = [URL(fileURLWithPath: "/Users"), URL(fileURLWithPath: "/Volumes")]
@@ -20,8 +22,26 @@ final class IToolsFinderSync: FIFinderSync {
         let target = controller.targetedURL()
         let files = selected.isEmpty ? target.map { [$0] } ?? [] : selected
         let directory = target.map { [$0] } ?? files
-        return FinderMenuBuilder(requests: requests, target: self, selector: #selector(invoke(_:)))
+        let menu = FinderMenuBuilder(requests: requests, target: self, selector: #selector(invoke(_:)))
             .menu(layout: FinderMenuLayout.load(), files: files, directory: directory)
+        if menuKind == .contextualMenuForItems || menuKind == .contextualMenuForContainer,
+           let token = FinderMenuVerification.activeToken {
+            if verificationToken != token {
+                verificationToken = token
+                verificationTag -= 1
+            }
+            let verify = menu.insertItem(withTitle: "iTools · 验证右键菜单", action: #selector(verifyMenu), keyEquivalent: "", at: 0)
+            verify.tag = verificationTag
+            verify.target = self
+        }
+        return menu
+    }
+    @objc private func verifyMenu(_ sender: NSMenuItem) {
+        guard sender.tag == verificationTag, let token = verificationToken,
+              token == FinderMenuVerification.activeToken else { return }
+        verificationToken = nil
+        DistributedNotificationCenter.default().postNotificationName(FinderMenuVerification.notification,
+                                                                      object: token, userInfo: nil, deliverImmediately: true)
     }
     @objc private func invoke(_ sender: NSMenuItem) {
         guard let url = requests.request(tag: sender.tag) else {

@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var menuHint: NSPopover?
     private var quickPanelController: QuickPanelController?
     private var clipboardPanelController: ClipboardPanelController?
+    private var recordingPanelController: RecordingPanelController?
     private var shortcutGuideController: ShortcutGuideController?
     private let traditionalMenu = NSMenu()
     private var menuBarMonitor: MenuBarMonitor?
@@ -63,6 +64,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let status = PermissionCenter.shared; status.refresh()
             let report: [String: Any] = ["application": Bundle.main.bundleURL.path,
                 "version": AppBuild.source == nil ? (AppBuild.version ?? "") : AppBuild.title,
+                "signing": status.signing.identity.kind.rawValue,
+                "comparison": status.signing.comparison.rawValue,
+                "fingerprint": status.signing.identity.fingerprint ?? "",
                 "accessibility": status.accessibility, "eventPosting": status.eventPosting,
                 "screen": status.screen, "microphone": status.microphone.rawValue]
             if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]),
@@ -85,9 +89,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         window.contentView = NSHostingView(rootView: RootView(model: model))
         window.center()
         if !smoke { window.setFrameAutosaveName("IToolsMainWindow") }
+        if !smoke && Bundle.main.bundleIdentifier == "app.itools.mac" {
+            let signing = PermissionCenter.shared.signing
+            signing.recordLaunch()
+            if signing.comparison == .changed {
+                NoticeCenter.shared.success("签名身份已变化。如有功能无法使用，请在「设置 → 系统权限」重新检测。")
+            }
+        }
         model.showWindow = { [weak self] in self?.showWindow() }
         quickPanelController = QuickPanelController(model: model)
         clipboardPanelController = ClipboardPanelController(model: model)
+        recordingPanelController = RecordingPanelController(model: model)
         shortcutGuideController = ShortcutGuideController(model: model)
         PermissionCenter.shared.preparePresentation = { [weak self] in
             self?.quickPanelController?.close(); self?.clipboardPanelController?.close(); self?.shortcutGuideController?.close(returnFocus: false)
@@ -97,8 +109,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.continueAfterPermission(task, target: target)
         }
         model.showClipboard = { [weak self] snippets in
+            self?.recordingPanelController?.close()
             self?.quickPanelController?.close(); self?.shortcutGuideController?.close()
             self?.clipboardPanelController?.toggle(snippets: snippets)
+        }
+        model.toggleRecordingPanel = { [weak self] in
+            self?.quickPanelController?.close(); self?.clipboardPanelController?.close()
+            self?.shortcutGuideController?.close(returnFocus: false)
+            self?.recordingPanelController?.toggle()
         }
         model.showGuide = { [weak self] in
             self?.quickPanelController?.close(); self?.clipboardPanelController?.close()
@@ -202,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func continueAfterPermission(_ task: PermissionReturn, target: NSRunningApplication?) {
         switch task {
         case .capture: model.navigate(.capture)
-        case .recording, .audio: model.navigate(.capture, recording: true)
+        case .recording, .audio: model.navigate(.recording)
         case .layout: model.performCommand("utility.layout")
         case .files: model.navigate(.files)
         case .tools, .lock: model.showToolbox?()
@@ -243,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     func showWindow() {
         menuHint?.close()
+        recordingPanelController?.close()
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         if let permission = PermissionCenter.shared.windowForChecks, permission.isVisible { permission.makeKeyAndOrderFront(nil) }
     }
@@ -269,7 +288,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var restartRequested = false
     private func relaunchForPermissions() {
         guard !model.recorder.isActive, !model.recorder.converting, !model.capture.busy, !model.files.working else {
-            PermissionCenter.shared.report("请先结束正在进行的录制、截图或文件操作，再重新打开 iTools。"); return
+            let message = "请先结束正在进行的录制、截图或文件操作，再重新打开 iTools。"
+            if PermissionCenter.shared.windowForChecks?.isVisible == true { PermissionCenter.shared.report(message) }
+            else { NoticeCenter.shared.report(UserFacingError(message)) }
+            return
         }
         restartRequested = true
         NSApp.terminate(nil)
@@ -305,7 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let viewItem = NSMenuItem(title: "显示", action: nil, keyEquivalent: "")
         let viewMenu = NSMenu(title: "显示")
         for (index, page) in ToolPage.allCases.enumerated() {
-            let item = NSMenuItem(title: page.rawValue, action: #selector(navigatePage(_:)), keyEquivalent: String(index + 1))
+            let item = NSMenuItem(title: page.title, action: #selector(navigatePage(_:)), keyEquivalent: String(index + 1))
             item.target = self; item.tag = index; viewMenu.addItem(item)
         }
         viewItem.submenu = viewMenu; main.addItem(viewItem); NSApp.mainMenu = main
@@ -382,6 +404,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             add(model.shortcuts.menuTitle("区域截图", "quick.screenshot"), menu: menu) { self.model.takeScreenshot() }
             add(model.shortcuts.menuTitle("屏幕文字识别", "quick.ocr"), menu: menu) { self.model.takeScreenshot(ocr: true) }
         }
+        if model.recordingEnabled {
+            add(model.shortcuts.menuTitle("录屏与录音", "quick.recording"), menu: menu) { self.model.toggleRecordingPanel?() }
+        }
         add(model.shortcuts.menuTitle("剪贴板历史", "quick.clipboard"), menu: menu) { self.model.showClipboard?(false) }
         add(model.shortcuts.menuTitle("快捷键与操作指南", "app.guide"), menu: menu) { self.model.showShortcutSettings?(nil) }
         if !model.shortcuts.failures.isEmpty {
@@ -391,11 +416,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         add(model.clipboard.enabled ? "暂停剪贴板记录" : "开启剪贴板记录", menu: menu) { self.model.clipboard.enabled.toggle() }
         if model.recorder.isActive && model.recorder.state != .stopping {
             if model.recorder.state == .recording || model.recorder.state == .paused {
-                add(model.recorder.state == .paused ? "继续录制" : "暂停录制", menu: menu) { self.model.recorder.pauseResume() }
+                add(model.shortcuts.menuTitle(model.recorder.state == .paused ? "继续录制" : "暂停录制", "record.pause"), menu: menu) { self.model.recorder.pauseResume() }
             }
-            add(model.recorder.state == .preparing ? "取消录制准备" : "停止录制并保存", menu: menu) { self.model.recorder.stop() }
+            add(model.shortcuts.menuTitle(model.recorder.state == .preparing ? "取消录制准备" : "停止录制并保存", "record.stop"), menu: menu) { self.model.recorder.stop() }
         }
         menu.addItem(.separator())
+        add(model.shortcuts.menuTitle("窗口分屏", "quick.splitScreen"), menu: menu) { self.model.windows.showLayoutPicker() }
         for layout in [WindowLayout.left, .right, .maximize] {
             add(layout.title, menu: menu) { self.model.windows.apply(layout) }
             menu.items.last?.representedObject = layout
@@ -500,6 +526,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let directory = ProcessInfo.processInfo.environment["ITOOLS_SMOKE_OUTPUT"] ?? NSTemporaryDirectory() + "itools-smoke"
         let destination = URL(fileURLWithPath: directory)
         try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        if ProcessInfo.processInfo.arguments.contains("--permission-guide-check") {
+            PermissionSmokeChecks.run(mainWindow: window, destination: destination) { error in
+                if let error { print("FAIL: \(error.localizedDescription)"); exit(15) }
+                NSApp.terminate(nil)
+            }
+            return
+        }
         let interfacePreview = ProcessInfo.processInfo.arguments.contains("--interface-preview")
         if !ProcessInfo.processInfo.arguments.contains("--capture-editor-check") {
             do { try PinEdgeSmokeChecks.verifyOverview(model: model, window: window) }
@@ -572,7 +605,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             (.utilities, true, NSSize(width: 970, height: 680)),
             (.clipboard, true, NSSize(width: 1120, height: 790)),
             (.files, true, NSSize(width: 1120, height: 790)),
-            (.capture, true, NSSize(width: 1120, height: 790))
+            (.capture, true, NSSize(width: 1120, height: 790)),
+            (.recording, true, NSSize(width: 970, height: 680))
         ]
         guard index < previews.count else {
             model.monitor.stop()

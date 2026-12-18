@@ -47,7 +47,9 @@ public enum QuickAction: String, CaseIterable, Identifiable {
         case .desktopCover: return "临时覆盖桌面图标，文件不会移动；退出 iTools 后恢复"
         case .dockAutoHide, .menuBarAutoHide: return "切换系统的自动隐藏设置，首次操作可能需要自动化授权"
         case .emptyTrash: return "由 Finder 清空废纸篓，执行前需确认，无法撤销"
-        case .splitScreen: return "打开窗口布局，悬停预览，点击排列上一个应用窗口"
+        case .screenshot: return "框选后按回车保存并复制，在选区内向下滚动可拼成长截图。"
+        case .recording: return "打开或收起独立录制面板，可选择屏幕、区域、应用窗口或仅录音。"
+        case .splitScreen: return "悬停或用方向键预览，点击或按回车确认。按 1–9 直接分屏，0 最大化，⇧0 居中，Esc 取消。"
         default: return title
         }
     }

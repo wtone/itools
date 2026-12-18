@@ -11,6 +11,10 @@ enum PermissionKind: String, Identifiable {
         switch self { case .accessibility: return "辅助功能"; case .screen: return "屏幕录制"
         case .microphone: return "麦克风"; case .automation: return "自动化" }
     }
+    var systemTitle: String {
+        if #available(macOS 14, *), self == .screen { return "录屏与系统录音" }
+        return title
+    }
     var pane: String {
         switch self { case .accessibility: return "Privacy_Accessibility"; case .screen: return "Privacy_ScreenCapture"
         case .microphone: return "Privacy_Microphone"; case .automation: return "Privacy_Automation" }
@@ -18,7 +22,9 @@ enum PermissionKind: String, Identifiable {
     var englishTitle: String {
         switch self {
         case .accessibility: return "Accessibility"
-        case .screen: return "Screen Recording"
+        case .screen:
+            if #available(macOS 14, *) { return "Screen & System Audio Recording" }
+            return "Screen Recording"
         case .microphone: return "Microphone"
         case .automation: return "Automation"
         }
@@ -88,6 +94,7 @@ enum PermissionReturn: String {
 
 final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = PermissionCenter()
+    let signing = SigningDiagnostics()
     @Published private(set) var accessibility = false
     @Published private(set) var eventPosting = false
     @Published private(set) var screen = false
@@ -98,7 +105,15 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var nextStep: PermissionReturn?
     private var originalApp: NSRunningApplication?
     var onContinue: ((PermissionReturn, NSRunningApplication?) -> Void)?
-    private(set) var visitingSettings = false
+    private(set) var visitingSettings = false {
+        didSet {
+            if !visitingSettings {
+                dragPanel?.dismiss()
+                dragPanel = nil
+            }
+        }
+    }
+    private(set) var dragPanel: PermissionDragPanel?
     private var panel: NSPanel?
     private var observer: NSObjectProtocol?
     private var timer: Timer?
@@ -116,12 +131,17 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
     func refresh() {
+        let wasAllowed = allowed
         let status = readStatus()
         accessibility = status.0; eventPosting = status.1; screen = status.2; microphone = status.3
+        if !wasAllowed && allowed { feedback = "" }
     }
     var allowed: Bool {
         switch kind { case .accessibility: return accessibility && (nextStep?.needsEventPosting != true || eventPosting)
         case .screen: return screen; case .microphone: return microphone == .authorized; case .automation: return false }
+    }
+    private var needsAppInList: Bool {
+        (kind == .screen && !screen) || (kind == .accessibility && !accessibility)
     }
     func didReturnToApp() {
         refresh()
@@ -130,15 +150,15 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
             presentGuide()
         } else if panel?.isVisible == true { panel?.makeKeyAndOrderFront(nil) }
     }
-    func show(_ kind: PermissionKind, operation: String = "", next: PermissionReturn? = nil, afterRestart: Bool = false) {
+    func show(_ kind: PermissionKind, operation: String = "", next: PermissionReturn? = nil,
+              afterRestart: Bool = false, openIfNeeded: Bool = false) {
         // After a relaunch the foreground app may be System Settings, not the previous target.
         nextStep = afterRestart && (next == .select || next == .text) ? .capture : next
         originalApp = next == nil || afterRestart ? nil : AppFocus.shared.captureFrontmost()
         visitingSettings = false
         self.kind = kind; self.operation = operation; feedback = ""; refresh()
-        preparePresentation?()
         if panel == nil {
-            let window = PermissionPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 460), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+            let window = PermissionPanel(contentRect: NSRect(origin: .zero, size: PermissionHelpView.size), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "iTools · 权限与运行状态"; window.isReleasedWhenClosed = false
             window.isOpaque = false; window.backgroundColor = .clear
             window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true; window.titlebarSeparatorStyle = .none
@@ -148,7 +168,8 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
             window.contentView = NSHostingView(rootView: PermissionHelpView(center: self))
             panel = window
         }
-        presentGuide()
+        if openIfNeeded && needsAppInList { openSettings() }
+        else { preparePresentation?(); presentGuide() }
     }
     private func presentGuide() {
         guard panel != nil else { return }
@@ -171,26 +192,43 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     func close() { panel?.orderOut(nil); clearRequest() }
     func report(_ message: String) { feedback = message; panel?.makeKeyAndOrderFront(nil) }
     func windowWillClose(_ notification: Notification) { clearRequest() }
-    func openSettings(_ kind: PermissionKind) {
-        visitingSettings = true; feedback = ""; preparePresentation?(); panel?.orderOut(nil)
+    func openSettings(requestScreen: () -> Void = { _ = CGRequestScreenCaptureAccess() },
+                      open: (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
+        feedback = ""; preparePresentation?(); panel?.orderOut(nil)
         timer?.invalidate(); timer = nil
-        // Do not combine an asynchronous AX system prompt with our own alert.
-        // Accessibility can be enabled by selecting this app with the system's + button.
+        // A system prompt may reactivate iTools before Settings has even opened.
         if kind == .screen && !screen {
-            _ = CGRequestScreenCaptureAccess()
+            requestScreen()
             refresh()
-            if screen { didReturnToApp(); return }
+            if screen { presentGuide(); return }
         }
         if kind == .microphone && microphone == .notDetermined {
+            visitingSettings = true
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in DispatchQueue.main.async {
                 if self?.visitingSettings == true && NSApp.isActive { self?.didReturnToApp() }
             } }
             return
         }
+        visitingSettings = true
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + kind.pane)!
-        if !NSWorkspace.shared.open(url) {
-            feedback = "未能打开系统设置。请手动进入「隐私与安全性 → \(kind.title)」。"
+        guard open(url) else {
+            feedback = Locale.preferredLanguages.first?.hasPrefix("en") == true
+                ? "Could not open settings. Follow the steps above manually."
+                : "未能打开系统设置。请按上方步骤手动进入「\(kind.systemTitle)」。"
             didReturnToApp()
+            return
+        }
+        if visitingSettings, needsAppInList, Bundle.main.bundleURL.pathExtension == "app" {
+            dragPanel = PermissionDragPanel(center: self)
+            dragPanel?.followSettings()
+        }
+    }
+    func checkAfterDrag() {
+        didReturnToApp()
+        if !allowed {
+            feedback = Locale.preferredLanguages.first?.hasPrefix("en") == true
+                ? "Access is still off. If the switch is on, restart iTools and check again."
+                : "权限尚未生效。若开关已开，请重新打开 iTools 后再检测。"
         }
     }
     func revealApplication() {
@@ -201,83 +239,203 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     deinit { timer?.invalidate(); if let observer = observer { NotificationCenter.default.removeObserver(observer) } }
 }
 struct PermissionHelpView: View {
+    static let size = CGSize(width: 560, height: 396)
     @ObservedObject var center: PermissionCenter
     var english = Locale.preferredLanguages.first?.hasPrefix("en") == true
-    private var heading: String {
-        if english {
-            return center.kind.englishTitle + (center.kind == .automation ? " settings" : center.allowed ? " enabled" : " required")
+    @State private var troubleshooting = false
+
+    private func copy(_ zh: String, _ en: String) -> String { english ? en : zh }
+    private var permission: String { english ? center.kind.englishTitle : center.kind.systemTitle }
+    private var restricted: Bool { center.kind == .microphone && center.microphone == .restricted }
+    var mainAction: String? {
+        if center.allowed, let next = center.nextStep { return next.button(english: english) }
+        if restricted { return nil }
+        if center.kind == .microphone && center.microphone == .notDetermined {
+            return copy("请求麦克风权限", "Request microphone access")
         }
-        return center.kind.title + (center.kind == .automation ? "授权说明" : center.allowed ? "已生效" : "需要授权")
+        return copy("打开系统设置", "Open System Settings")
     }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            Label(heading, systemImage: center.allowed ? "checkmark.shield.fill" : "hand.raised.fill")
-                .font(.system(size: 23, weight: .semibold)).foregroundColor(center.allowed ? .green : accent)
+
+    private var purpose: String {
+        if restricted { return copy("这台 Mac 限制了麦克风访问。请联系管理员。", "Microphone access is restricted. Contact your Mac administrator.") }
+        switch center.kind {
+        case .screen:
+            switch center.nextStep {
+            case .select, .capture: return copy("截图需要读取屏幕画面，框选时无需打开麦克风。", "Screenshots need access to your display. The microphone can stay off.")
+            case .text: return copy("屏幕取字需要读取你框选的画面。", "Text recognition needs to capture the area you select.")
+            case .recording: return copy("录屏需要读取屏幕画面，录制声音可另行选择。", "Screen recording needs access to your display. Audio is optional.")
+            default: return copy("截图、屏幕取字和录屏时，需要读取屏幕画面。", "Screenshots, on-screen text recognition and recording need display access.")
+            }
+        case .accessibility:
+            switch center.nextStep {
+            case .clipboard: return copy("直接粘贴需要向目标应用发送 ⌘V。", "Direct paste needs to send ⌘V to the target app.")
+            case .files: return copy("切换隐藏文件显示需要向访达发送快捷键。", "Showing or hiding hidden files requires sending a shortcut to Finder.")
+            case .lock: return copy("锁屏需要发送系统锁屏快捷键。", "Locking the screen requires sending the system shortcut.")
+            case .tools: return copy("清洁模式需要暂时拦截按键，避免误操作。", "Cleaning mode temporarily blocks keys to prevent accidental input.")
+            default: return copy("分屏和窗口布局需要移动其他应用的窗口或调整大小。", "Window layouts need to move or resize other apps’ windows.")
+            }
+        case .microphone: return copy("录音或录制带声音的视频时，需要访问所选的音频输入。", "Recording audio needs access to the selected input device.")
+        case .automation: return copy("macOS 会按要控制的应用分别询问。只允许这次需要的操作。", "macOS asks separately for each app. Allow only the one you need.")
+        }
+    }
+
+    var steps: [String] {
+        if center.allowed || restricted { return [] }
+        if center.kind == .microphone && center.microphone == .notDetermined {
+            return [copy("点下方「请求麦克风权限」。", "Choose Request microphone access below."),
+                    copy("在 macOS 弹窗中点「允许」，再回到 iTools。", "Choose Allow in the macOS prompt, then return to iTools.")]
+        }
+        let path: String
+        if #available(macOS 13, *) {
+            path = copy("系统设置 → 隐私与安全性 → ", "System Settings → Privacy & Security → ") + permission
+        } else {
+            path = copy("系统偏好设置 → 安全性与隐私 → 隐私 → ", "System Preferences → Security & Privacy → Privacy → ") + permission
+        }
+        let enable: String
+        switch center.kind {
+        case .screen:
+            if #available(macOS 14, *) {
+                enable = copy("在上方「录屏与系统录音」开启 iTools。没有时拖入悬浮图标，别选下方「仅系统录音」。", "Enable iTools in the top list. If missing, drag in the floating icon. Avoid System Audio Recording Only.")
+            } else {
+                enable = copy("在「屏幕录制」勾选 iTools。没有时拖入悬浮图标或点「＋」添加。", "Select iTools in Screen Recording. If missing, drag in the floating icon or click +.")
+            }
+        case .accessibility:
+            if center.accessibility && center.nextStep?.needsEventPosting == true && !center.eventPosting {
+                enable = copy("窗口控制已开启，但模拟按键未生效。确认 iTools 已开启，再重新打开应用。", "Window control is on, but keyboard events are unavailable. Check that iTools is enabled, then restart it.")
+            } else {
+                enable = copy("开启 iTools。列表里没有时，拖入悬浮图标或点「＋」添加。", "Enable iTools. If missing, drag in the floating icon or click + to add it.")
+            }
+        case .microphone:
+            enable = copy("在麦克风列表中开启 iTools。", "Enable iTools in the Microphone list.")
+        case .automation:
+            return [path,
+                    copy("展开 iTools。切换外观、Dock 或菜单栏需开启 System Events，清空废纸篓需开启访达。", "Expand iTools. Allow System Events for appearance, Dock or menu bar changes, or Finder to empty the Trash."),
+                    copy("回到 iTools 手动重试。没有对应项目时，先使用一次该功能。", "Retry the action in iTools. If the app is missing, use the feature once to trigger the prompt.")]
+        }
+        return [path, enable, copy("按系统提示重新打开，或切回 iTools 自动检测。", "Reopen iTools if prompted, or return for an automatic check.")]
+    }
+
+    private var hint: String? {
+        if center.allowed {
+            switch center.nextStep {
+            case .select, .text: return copy("点下方按钮后，拖动选择要读取的区域。", "Continue below, then drag to select an area.")
+            case .recording, .audio: return copy("返回设置后，请手动开始录制。", "Start recording manually when you return to settings.")
+            case .clipboard: return copy("请重新选择要粘贴的条目。", "Select the item you want to paste again.")
+            case .layout: return copy("先选中目标窗口，再使用分屏或布局。", "Select the target window before applying a layout.")
+            case .some: return copy("回到工具后，请重新发起操作。", "Return to the tool and start the action again.")
+            case nil: return copy("可在系统设置中更改这项授权，或关闭此窗口继续使用。", "Manage this permission in System Settings, or close the window to continue.")
+            }
+        }
+        switch center.kind {
+        case .screen: return copy("暂不授权也能打开已有图片进行标注或贴图。", "You can still open, annotate and pin existing images.")
+        case .microphone: return copy("只录画面时，可在录制设置中关闭音频输入。", "For silent video, turn off audio input in recording settings.")
+        case .accessibility where center.nextStep == .clipboard:
+            return copy("也可单击条目复制，再到目标应用按 ⌘V。", "Or click an item to copy it and press ⌘V in the target app.")
+        default: return nil
+        }
+    }
+
+    private var recovery: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(copy("核对当前运行的 iTools", "Check the running copy of iTools") + " · " + AppBuild.title).fontWeight(.semibold)
+            Text(Bundle.main.bundleURL.path).textSelection(.enabled).font(.system(size: 12, design: .monospaced))
             if !english {
-                Text(center.operation.isEmpty ? "管理当前运行的 iTools 所需权限。" : "「\(center.operation)」需要这项权限。")
+                Text(center.signing.identity.kind.rawValue + " · " + center.signing.comparison.rawValue)
+                    .foregroundColor(center.signing.comparison == .changed ? .orange : .secondary)
             }
-            Text(english ? englishInstructions : center.allowed ? (center.nextStep == nil ? "当前运行的 iTools 已通过系统检测。" : "权限已生效。点下方按钮继续，或关闭此窗口。") : instructions)
-                .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+            Text(copy("更新或移动应用后，旧授权可能失效。先重新打开 iTools。若仍未生效且列表有「−」和「＋」，可移除旧条目，重新添加上面的应用并开启。", "Access can change after updates or moves. Restart iTools first. If access is still off and the list has − and + buttons, remove the old entry, add this copy and enable it."))
             if center.kind == .accessibility {
-                Text(english ? "Window control \(center.accessibility ? "on" : "off") · Keyboard events \(center.eventPosting ? "on" : "off")"
-                     : "窗口控制：\(center.accessibility ? "已授权" : "未生效") · 模拟键盘输入：\(center.eventPosting ? "已授权" : "未生效")")
-                    .font(.system(size: 12)).foregroundColor(.secondary)
+                Text(copy("窗口控制 \(center.accessibility ? "已开启" : "未开启")  ·  模拟按键 \(center.eventPosting ? "已开启" : "未开启")",
+                          "Window control \(center.accessibility ? "on" : "off")  ·  Keyboard events \(center.eventPosting ? "on" : "off")"))
+                    .foregroundColor(.secondary)
             }
-            VStack(alignment: .leading, spacing: 5) {
-                Text((english ? "Running app · " : "当前应用 · ") + AppBuild.title)
-                Text(Bundle.main.bundleURL.path).textSelection(.enabled).font(.system(size: 11, design: .monospaced)).lineLimit(2)
-            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.04)).cornerRadius(10)
-            if !center.feedback.isEmpty { Text(center.feedback).font(.system(size: 12)).foregroundColor(.red) }
             HStack {
-                Button(english ? "Show in Finder" : "在访达中显示此应用") { center.revealApplication() }
-                Button(english ? "Check again" : "重新检测") { center.refresh() }
-                if center.relaunch != nil && !center.allowed { Button(english ? "Restart iTools" : "重新打开 iTools") { center.relaunch?() } }
-            }
-            Spacer(minLength: 0)
-            Text(english ? "Only you can grant access in macOS. Pasting and recording will not restart automatically."
-                 : "权限只由你在 macOS 中授予。不会自动重试粘贴或录制。")
-                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button(english ? "Close" : "关闭") { center.close() }.keyboardShortcut(.cancelAction)
-                if center.allowed {
-                    if let next = center.nextStep {
-                        Button(next.button(english: english)) { center.continueTask() }.buttonStyle(.borderedProminent)
-                            .fixedSize().keyboardShortcut(.defaultAction)
-                            .accessibilityIdentifier("permission.continue")
-                    }
-                } else {
-                    Button(english ? "Open System Settings" : "打开系统设置") { center.openSettings(center.kind) }
-                        .fixedSize().keyboardShortcut(.defaultAction)
+                Button(copy("在访达中显示此应用", "Show in Finder")) { center.revealApplication() }
+                Button(copy("重新检测", "Check again")) { center.refresh() }
+                if center.relaunch != nil {
+                    Button(copy("重新打开 iTools", "Restart iTools")) { center.relaunch?() }
+                }
+            }.buttonStyle(ToolButtonStyle())
+        }
+    }
+
+    private var instructions: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 13) {
+                InstrumentIcon(name: "hand.raised.fill", size: 42)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(permission).font(.system(size: 21, weight: .semibold))
+                    Text(purpose).foregroundColor(InterfaceStyle.secondary)
                 }
             }
-        }.padding(24).frame(width: 560, height: 460)
-            .background(FrostedBackground()).buttonStyle(ToolButtonStyle())
-    }
-    private var englishInstructions: String {
-        if center.allowed { return "Access is enabled for this copy of iTools. You can continue or close this window." }
-        switch center.kind {
-        case .accessibility:
-            return "Enable iTools in Privacy & Security → Accessibility to control windows or send keystrokes. If access is still off, check the app path below and restart iTools. You can also click a clipboard item to copy, then press ⌘V yourself."
-        case .screen:
-            return "Allow iTools to capture your screen in Privacy & Security. Check the app path below. If macOS asks you to restart iTools, reopen the capture tool with ⌥⇧4 and drag to select an area."
-        case .microphone:
-            return "Allow iTools to use the microphone or turn off audio input to record video only."
-        case .automation:
-            return "In Privacy & Security → Automation, allow iTools to control Finder or System Events for the selected action."
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if troubleshooting && center.kind != .automation {
+                        recovery
+                    } else {
+                        if !steps.isEmpty {
+                            VStack(alignment: .leading, spacing: 15) {
+                                ForEach(Array(steps.enumerated()), id: \.offset) { index, text in
+                                    HStack(alignment: .top, spacing: 11) {
+                                        Text(String(index + 1)).font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(accent).frame(width: 22, height: 22)
+                                            .background(accent.opacity(0.12), in: Circle())
+                                        Text(text).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+                                    }
+                                }
+                            }.padding(16).frame(maxWidth: .infinity, alignment: .leading).instrumentSurface(radius: 12)
+                        }
+                        if let hint = hint {
+                            Label(hint, systemImage: "lightbulb")
+                                .foregroundColor(InterfaceStyle.secondary)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
-    private var instructions: String {
-        switch center.kind {
-        case .accessibility:
-            return "在系统设置中允许 iTools。若开关已开启却仍未生效，请移除旧的 iTools 条目，点击「＋」重新添加下方路径的应用并开启，再重新打开 iTools。旧版临时签名或不同安装位置的授权可能不适用于当前版本。"
-        case .screen:
-            return "允许当前 iTools 录制屏幕。macOS 可能要求退出并重新打开应用才能生效；若已开启仍不可用，请检查是否授权了下方路径中的应用。"
-        case .microphone:
-            return "允许 iTools 使用麦克风；只录制画面时也可以关闭录制选项中的音频输入。若系统限制修改，请联系此 Mac 的管理员。"
-        case .automation:
-            return "在「自动化 → iTools」下允许本次操作涉及的 System Events 或 Finder。此权限由首次执行对应系统操作时申请，与「辅助功能」分别管理。"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if center.allowed || restricted {
+                VStack(spacing: 14) {
+                    InstrumentIcon(name: restricted ? "lock.fill" : "checkmark", color: restricted ? InterfaceStyle.amber : InterfaceStyle.green, size: 54)
+                    Text(permission + (restricted ? copy("访问受限", " restricted") : copy("已生效", " enabled")))
+                        .font(.system(size: 21, weight: .semibold))
+                    if restricted { Text(purpose) }
+                    if let hint = hint { Text(hint).foregroundColor(InterfaceStyle.secondary) }
+                }.multilineTextAlignment(.center).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                instructions
+            }
+            if !center.feedback.isEmpty { Text(center.feedback).foregroundColor(.red) }
+            HStack(spacing: 12) {
+                if !center.allowed && !restricted && center.kind != .automation {
+                    Button(troubleshooting ? copy("返回授权步骤", "Back to steps") : copy("找不到应用或开关已开启？", "Missing or already enabled?")) {
+                        troubleshooting.toggle()
+                    }.buttonStyle(.link)
+                }
+                Spacer()
+                Button(copy("关闭", "Close")) { center.close() }.keyboardShortcut(.cancelAction)
+                if let title = mainAction {
+                    if center.allowed && center.nextStep != nil {
+                        Button(title) { center.continueTask() }
+                            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                            .accessibilityIdentifier("permission.continue")
+                    } else {
+                        Button(title) { center.openSettings() }
+                            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                            .accessibilityIdentifier("permission.request")
+                    }
+                }
+            }.fixedSize(horizontal: false, vertical: true)
         }
+        .font(.system(size: 13)).padding(24).padding(.top, 10).frame(width: Self.size.width, height: Self.size.height)
+        .background(FrostedBackground())
+        .onChange(of: center.kind) { _ in troubleshooting = false }
+        .onChange(of: center.nextStep) { _ in troubleshooting = false }
+        .onChange(of: center.allowed) { _ in troubleshooting = false }
+        .onDisappear { troubleshooting = false }
     }
 }
 

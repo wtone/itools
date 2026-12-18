@@ -36,7 +36,8 @@ public enum ClipboardPanelRules {
     /// Never consume bare numbers from an editor or an active IME composition.
     public static func numberIndex(key: UInt32, modifiers: UInt32, configured: ClipboardNumberModifier, editing: Bool, composing: Bool) -> Int? {
         guard !composing, modifiers == configured.bits, !(editing && (modifiers == 0 || modifiers == KeyChord.shift)) else { return nil }
-        return [18:0,19:1,20:2,21:3,23:4,22:5,26:6,28:7,25:8,83:0,84:1,85:2,86:3,87:4,88:5,89:6,91:7,92:8][Int(key)]
+        guard let digit = KeyChord.digits[key], digit > 0 else { return nil }
+        return digit - 1
     }
     public static func movedIndex(_ index: Int, delta: Int, count: Int) -> Int { count == 0 ? 0 : min(max(0, index + delta), count - 1) }
     /// AppKit screen coordinates: the minimum Y is the bottom, including on displays below the main screen.

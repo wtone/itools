@@ -136,7 +136,7 @@ final class WindowLayoutOverlay: NSPanel {
         let canvas = NSView()
         canvas.wantsLayer = true
         contentView = canvas
-        let tint = NSColor(srgbRed: 0, green: 0.78, blue: 0.62, alpha: 1)
+        let tint = InterfaceStyle.selectionBlue
         highlight.backgroundColor = tint.withAlphaComponent(0.17).cgColor
         highlight.borderWidth = 3; highlight.borderColor = tint.cgColor
         highlight.cornerRadius = 14; highlight.cornerCurve = .continuous
@@ -200,10 +200,14 @@ final class WindowLayoutUndoPanel: NSPanel {
         hud.addSubview(label); hud.addSubview(button)
     }
 
-    func show(_ message: String, in visible: CGRect, restore: @escaping () -> Void) {
+    func show(_ message: String, in visible: CGRect, restore: (() -> Void)? = nil) {
         timeout?.invalidate()
         label.stringValue = message
         action = restore
+        button.isHidden = restore == nil
+        let width = restore == nil ? min(visible.width - 24, max(270, label.intrinsicContentSize.width + 30)) : 270
+        setContentSize(CGSize(width: width, height: 46))
+        label.frame.size.width = restore == nil ? width - 30 : 183
         setFrameOrigin(CGPoint(x: visible.midX - frame.width / 2, y: visible.minY + 26))
         alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || isVisible ? 1 : 0
         orderFrontRegardless()

@@ -25,7 +25,7 @@ body:
     id: steps
     attributes:
       label: 复现步骤
-      placeholder: "选第 1–18 行，Tab 后慢滚三次，每次约 6 行，停止两秒后完成。三次中出现两次。"
+      placeholder: "框选第 1–18 行，在选区内向下慢滚三次，每次约 6 行，停止两秒后点绿色对勾。三次中出现两次。"
     validations:
       required: true
   - type: textarea

@@ -19,11 +19,11 @@ header{background:white;border-bottom:1px solid var(--line)}header .wrap,.flex{d
 </head>
 <body>
 <header><div class="wrap">
-<div class="flex brand"><img class="logo" src="../site/icon.svg" alt="">iTools</div><span class="label">交互动效提案</span><span class="spacer"></span>
+<div class="flex brand"><img class="logo" src="../site/icon.svg" alt="">iTools</div><span class="label">交互动效提案 · 历史原型</span><span class="spacer"></span>
 <label for="speed" class="muted">动效</label><select class="speed" id="speed"><option value="1">正常速度</option><option value="2">慢速回放</option><option value="0">减弱动态</option></select>
 </div></header>
 <main class="wrap">
-<div class="intro flex between"><div><h1>让下一步操作就在手边</h1><p>点击画面中的按钮或播放演示。所有内容均为模拟，不会访问屏幕或剪贴板。</p></div>
+<div class="intro flex between"><div><h1>让下一步操作就在手边</h1><p>这是交互原型，演示使用模拟数据，不会访问屏幕或剪贴板。当前操作见<a href="QUICK_START.md">使用速览</a>。</p></div>
 <nav class="tabs" id="tabs" aria-label="切换演示"></nav></div>
 <section class="workshop">
 <div class="showcase">
@@ -71,7 +71,7 @@ const topics = [
  desc:'回车复制之后，截图缩到屏幕角落。想补个圈或贴在桌面上，直接点缩略图就行。',
  steps:[['框选与标注','切换长截图时保留选区'],['回车完成并复制','200 ms · 选区收进结果卡'],['从结果卡贴到桌面','220 ms · 从卡片展开到贴图']],
  refs:link('CleanShot X','https://cleanshot.com/features')+' 的悬浮结果卡与拖放，'+link('Shottr','https://shottr.cc/kb/scrollingcapture')+' 的手动滚动拼接。',
- notes:[['保留肌肉记忆','空格或 ⌘T 直接贴图，跳过结果卡。Tab 切换长截图，仍由用户滚动，主面板保持隐藏。'],['让拼接进度看得见','每拼上新内容，底部缩略条才增长。内容重复时保持不动，匹配不上时提示「往回滚一点」。'],['用完自动让开','结果卡避开指针和贴图，建议 4 秒后消失，悬停时暂停。可拖入聊天框，或点标注修改副本。']]},
+ notes:[['保留肌肉记忆','空格或 ⌘T 直接贴图，跳过结果卡。在选区内向下滚动即可拼接长图，主面板保持隐藏。'],['让拼接进度看得见','每拼上新内容，底部缩略条才增长。内容重复时保持不动，匹配不上时提示「往回滚一点」。'],['用完自动让开','结果卡避开指针和贴图，建议 4 秒后消失，悬停时暂停。可拖入聊天框，或点标注修改副本。']]},
  {key:'video',name:'录屏',title:'从准备录制到裁掉片尾',
  desc:'选好范围，确认麦克风就能开始。停止后沿用截图结果卡，直接裁掉开头的等待和结尾的停顿。',
  steps:[['确定范围，开始倒数','3 秒倒数可跳过，Esc 取消'],['录制时只留小控制条','160 ms · 收到选区外侧'],['停止后直接裁剪','180 ms · 结果卡展开时间轴']],

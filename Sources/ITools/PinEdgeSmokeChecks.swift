@@ -129,6 +129,10 @@ enum PinEdgeSmokeChecks {
             return pin
         }
         let first = try add()
+        guard let visible = first.screen?.visibleFrame.insetBy(dx: 6, dy: 6),
+              first.occupiedFrame.minX == visible.minX, first.occupiedFrame.maxY == visible.maxY else {
+            throw UserFacingError("Smoke: first pin did not target the top-left of the usable screen")
+        }
         service.togglePins()
         let second = try add()
         service.restoreHiddenPins()
@@ -146,6 +150,9 @@ enum PinEdgeSmokeChecks {
             throw UserFacingError("Smoke: cascade covered one of three hidden pins or moved older pins")
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        guard first.frame == frames[0] else {
+            throw UserFacingError("Smoke: first pin moved after its entrance animation")
+        }
         second.close(); third.close(); fourth.close()
         service.togglePins()
         let moved = try add()
@@ -198,7 +205,7 @@ enum PinEdgeSmokeChecks {
                                                        pasteboard: board, temporary: $0) }
         defer { pins.forEach { $0.close() } }
         let area = screen.visibleFrame
-        let point = CGPoint(x: area.minX + 5, y: area.midY)
+        let point = CGPoint(x: area.minX + 5, y: area.maxY - 20)
         let first = pins[0], original = first.contentView, originalSize = first.frame.size
         first.alphaValue = 0.7
         for pin in pins {
@@ -211,6 +218,12 @@ enum PinEdgeSmokeChecks {
             guard pin.isVisible, pin.isShelved, pin.frame.width <= 34, area.contains(pin.frame) else {
                 throw UserFacingError("Smoke: edge release failed to create a visible tab in \(area), got \(pin.frame)")
             }
+        }
+        let fresh = PinnedImagePanel(image: image, source: AnnotationDocument(image: image), pasteboard: board, sourceFrame: area)
+        fresh.place(among: pins)
+        defer { fresh.close() }
+        guard fresh.frame.minX > first.frame.maxX, fresh.frame.maxY == area.maxY - 6 else {
+            throw UserFacingError("Smoke: a top-left shelf tab covered the new pin title bar")
         }
         guard first.frame.intersection(pins[1].frame).isEmpty, let tab = first.contentView as? NSButton,
               let event = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,

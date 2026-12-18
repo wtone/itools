@@ -43,6 +43,7 @@ final class CaptureTextOverlay: NSView, ObservableObject {
     private var actions: NSPanel?
     private var result: FloatingToolPanel?
     var hasSelection: Bool { anchor != nil || !selectedText.isEmpty }
+    var isInteracting: Bool { hasSelection || result != nil || pendingTranslation != nil }
 
     override var acceptsFirstResponder: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

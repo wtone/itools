@@ -58,12 +58,25 @@ final class PinnedImagePanel: NSPanel {
     var occupiedFrame: CGRect { entrance?.frame ?? frame }
     private static let minimumPicture = CGSize(width: 120, height: 62)
 
-    func place(among pins: [PinnedImagePanel]) {
-        guard !pins.isEmpty, let display = screen else { return }
+    func place(among pins: [PinnedImagePanel], over source: CGRect? = nil) {
+        guard let display = screen else { return }
         // Hidden pins still own their slots. A collapsed tab no longer occupies its old picture area.
         let others = pins.filter { $0 !== self && !$0.isShelved }.map(\.restingFrame)
         let visible = display.visibleFrame.insetBy(dx: 6, dy: 6)
-        let target = Self.placement(for: frame, within: visible, alongside: others,
+        var preferred = frame
+        if let source {
+            // Keep the practice pin over the sample so the lesson controls stay accessible.
+            preferred.origin.x = min(visible.maxX - frame.width, max(visible.minX, source.midX - frame.width / 2))
+            preferred.origin.y = min(visible.maxY - frame.height, max(visible.minY, source.midY - frame.height / 2))
+        } else {
+            preferred.origin = CGPoint(x: visible.minX, y: visible.maxY - frame.height)
+            // A tab at the top left floats above the title bar and would cover the close button.
+            if let tab = pins.first(where: { $0.edge.slot?.left == true && $0.frame.intersects(preferred) }),
+               visible.maxX - tab.frame.maxX >= frame.width + 6 {
+                preferred.origin.x = tab.frame.maxX + 6
+            }
+        }
+        let target = Self.placement(for: preferred, within: visible, alongside: others,
                                     titleHeight: frame.height - contentRect(forFrameRect: frame).height)
         if target.size != frame.size {
             let content = contentRect(forFrameRect: target)
@@ -121,8 +134,8 @@ final class PinnedImagePanel: NSPanel {
                 guard scale >= bestScale, allowScaling || scale == 1 else { continue }
                 let width = scale == 1 ? frame.width : max(minimumPicture.width, floor(frame.width * scale))
                 let height = scale == 1 ? frame.height : max(minimumPicture.height, floor((frame.height - titleHeight) * scale)) + titleHeight
-                let candidate = CGRect(x: max(room.minX, min(room.maxX - width, frame.midX - width / 2)),
-                                       y: max(room.minY, min(room.maxY - height, frame.midY - height / 2)),
+                let candidate = CGRect(x: max(room.minX, min(room.maxX - width, frame.minX)),
+                                       y: max(room.minY, min(room.maxY - height, frame.maxY - height)),
                                        width: width, height: height)
                 if let best, scale == bestScale, distance(best) <= distance(candidate) { continue }
                 best = candidate

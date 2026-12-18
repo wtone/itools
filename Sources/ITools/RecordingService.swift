@@ -13,6 +13,11 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     @Published var deviceID = ""
     @Published var fps = 30
     @Published var showCursor = true
+    @Published var mode: RecordingMode = .display
+    @Published var countdownSeconds = 3
+    private(set) var windowSource: RecordingWindowSource?
+    private(set) var sourceTitle = ""
+    var shortcut: (String) -> String? = { _ in nil }
     enum RecoveryReason: String { case moveFailed = "无法移到保存位置", interrupted = "录制不完整" }
     enum Outcome {
         case saved(URL)
@@ -40,6 +45,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     private(set) lazy var audioPreview = RecordingAudioPreview(queue: queue)
     private var session: AVCaptureSession?
     private var output: AVCaptureFileOutput?
+    private var windowSession: WindowRecordingSession?
     private var ticker: Timer?
     private var started: Date?
     private var pausedAt: Date?
@@ -52,15 +58,20 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     var isActive: Bool { state != .idle }
     var elapsedLabel: String { String(format: "%02d:%02d", Int(elapsed) / 60, Int(elapsed) % 60) }
 
-    func start(audioOnly: Bool = false, region: CGRect? = nil, displayID: CGDirectDisplayID = CGMainDisplayID()) {
-        guard state == .idle else { return }
+    func start(audioOnly: Bool = false, region: CGRect? = nil, displayID: CGDirectDisplayID = CGMainDisplayID(),
+               window: RecordingWindowSource? = nil) {
+        guard state == .idle, !converting else { return }
         guard audioOnly || Permissions.requireScreen() else { return }
         guard let destination = Panels.save(name: "iTools-" + CaptureService.timestamp() + (audioOnly ? ".m4a" : ".mov"), types: [audioOnly ? "m4a" : "mov"]) else { return }
-        prepare(destination: destination, audioOnly: audioOnly, region: region, displayID: displayID)
+        prepare(destination: destination, audioOnly: audioOnly, region: region, displayID: displayID, window: window)
     }
 
-    func prepare(destination: URL, audioOnly: Bool, region: CGRect?, displayID: CGDirectDisplayID) {
+    func prepare(destination: URL, audioOnly: Bool, region: CGRect?, displayID: CGDirectDisplayID,
+                 window: RecordingWindowSource? = nil) {
         guard state == .idle else { return }
+        windowSource = window
+        sourceTitle = window?.title ?? (audioOnly ? "仅录音" : "自定义区域")
+        mode = audioOnly ? .audio : window != nil ? .window : region != nil ? .region : .display
         let token = UUID()
         preparation = token; state = .preparing; elapsed = 0
         var confirmedInput: String?
@@ -93,9 +104,11 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
             }
         }
         if audioOnly { confirm(); return }
-        guard let display = NSScreen.screens.compactMap(\.captureGeometry).first(where: { $0.id == displayID }) else {
+        guard let screen = NSScreen.screens.first(where: { $0.captureGeometry?.id == displayID }),
+              let display = screen.captureGeometry else {
             stop(); NoticeCenter.shared.report(UserFacingError("所选显示器已断开，请重新选择。")); return
         }
+        if mode == .display { sourceTitle = screen.localizedName }
         QuickResultPanel.dismissAll()
         trimPanel?.close()
         controls.present(self, display: display, region: region, confirm: confirm, begin: begin)
@@ -107,15 +120,26 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         let fps = fps, cursor = showCursor
         currentURL = destination
         let geometry = NSScreen.screens.first { $0.captureGeometry?.id == displayID }?.captureGeometry
-        resultSource = region.flatMap { geometry?.globalPoints(from: $0) }
+        let window = windowSource
+        resultSource = window?.frame ?? region.flatMap { geometry?.globalPoints(from: $0) }
         // RegionSelector returns backing pixels, AVCaptureScreenInput requires display-local points.
-        let crop = resultSource.flatMap { geometry?.localPoints(fromGlobal: $0) }
-        guard region == nil || crop != nil else {
-            controls.dismiss(restore: true); state = .idle
+        let crop = region == nil ? nil : resultSource.flatMap { geometry?.localPoints(fromGlobal: $0) }
+        guard audioOnly || (geometry != nil && (region == nil || crop != nil)) else {
+            controls.dismiss(restore: true); currentURL = nil; windowSource = nil; state = .idle
             NoticeCenter.shared.report(UserFacingError("所选显示区域已变化，请重新框选。")); return
         }
         self.queue.async {
             do {
+                if let window {
+                    guard #available(macOS 12.3, *) else { throw UserFacingError("应用窗口录制需要 macOS 12.3 或更高版本。") }
+                    let recording = WindowRecording(queue: self.queue, windowID: window.id, pid: window.pid,
+                        fps: fps, showCursor: cursor, audioInput: audioInput, url: temporary,
+                        onStart: { [weak self] in self?.recordingStarted() },
+                        onFinish: { [weak self] error in self?.recordingFinished(temporary, movie: true, error: error) })
+                    self.windowSession = recording
+                    recording.start()
+                    return
+                }
                 let session = AVCaptureSession(); session.beginConfiguration()
                 if !audioOnly {
                     guard let screen = AVCaptureScreenInput(displayID: displayID) else { throw UserFacingError("所选显示器不可录制。") }
@@ -155,37 +179,49 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
                 }
             } catch {
                 self.cleanup()
-                DispatchQueue.main.async { self.controls.dismiss(restore: true); self.state = .idle; NoticeCenter.shared.report(error) }
+                DispatchQueue.main.async {
+                    self.controls.dismiss(restore: true); self.currentURL = nil; self.windowSource = nil
+                    self.state = .idle; NoticeCenter.shared.report(error)
+                }
             }
         }
     }
     func selectRegion() {
-        guard state == .idle, Permissions.requireScreen() else { return }
+        guard state == .idle, !converting, Permissions.requireScreen() else { return }
         RegionSelector.shared.select { [weak self] id, rect in self?.start(region: rect, displayID: id) }
     }
     func pauseResume() {
         guard state == .recording || state == .paused else { return }
         if state == .recording {
-            state = .paused; pausedAt = Date(); queue.async { self.output?.pauseRecording() }
+            state = .paused; pausedAt = Date()
+            queue.async { self.windowSession?.pause(); self.output?.pauseRecording() }
         } else {
             if let pause = pausedAt { pausedDuration += Date().timeIntervalSince(pause) }
-            pausedAt = nil; state = .recording; queue.async { self.output?.resumeRecording() }
+            pausedAt = nil; state = .recording
+            queue.async { self.windowSession?.resume(); self.output?.resumeRecording() }
         }
         controls.updateStatus()
     }
     func stop() {
         if state == .preparing {
-            preparation = nil; controls.dismiss(restore: true); state = .idle
+            preparation = nil; controls.dismiss(restore: true); windowSource = nil; state = .idle
             return
         }
-        if state == .starting { state = .stopping; return }
+        if state == .starting {
+            state = .stopping
+            queue.async { self.windowSession?.stop() }
+            return
+        }
         guard state == .recording || state == .paused else { return }
         state = .stopping; ticker?.invalidate(); ticker = nil; controls.dismiss()
-        queue.async { self.output?.stopRecording() }
+        queue.async { self.windowSession?.stop(); self.output?.stopRecording() }
     }
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
+        recordingStarted()
+    }
+    private func recordingStarted() {
         DispatchQueue.main.async {
-            if self.state == .stopping { self.queue.async { output.stopRecording() }; return }
+            if self.state == .stopping { self.queue.async { self.output?.stopRecording() }; return }
             self.state = .recording; self.started = Date(); self.pausedDuration = 0; self.elapsed = 0
             self.controls.started()
             self.ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -196,9 +232,12 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         }
     }
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
-        let movie = output is AVCaptureMovieFileOutput
+        recordingFinished(outputFileURL, movie: output is AVCaptureMovieFileOutput, error: error)
+    }
+    private func recordingFinished(_ outputFileURL: URL, movie: Bool, error: Error?) {
         DispatchQueue.main.async {
-            self.ticker?.invalidate(); self.ticker = nil; self.controls.dismiss()
+            self.ticker?.invalidate(); self.ticker = nil; self.controls.dismiss(restore: self.state == .starting)
+            self.windowSource = nil
             self.state = .stopping
             let destination = self.currentURL
             self.currentURL = nil
@@ -271,8 +310,8 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
             }
         }
     }
-    private func showResult(_ url: URL) {
-        let source = resultSource
+    private func showResult(_ url: URL, exportedFrom editorFrame: CGRect? = nil) {
+        let source = editorFrame ?? resultSource
         queue.async {
             let asset = AVURLAsset(url: url)
             let generator = AVAssetImageGenerator(asset: asset)
@@ -281,10 +320,13 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
             DispatchQueue.main.async {
                 guard self.latest == url, !self.isActive, self.trimPanel == nil else { return }
                 let image = thumbnail.map { NSImage(cgImage: $0, size: .zero) } ?? NSWorkspace.shared.icon(forFile: url.path)
-                let card = QuickResultPanel(image: image, file: url, title: "视频已保存",
-                                            primary: "裁剪", primarySymbol: "scissors",
+                let card = QuickResultPanel(image: image, file: url, title: editorFrame == nil ? "视频已保存" : "已导出裁剪副本",
+                                            primary: editorFrame == nil ? "裁剪" : "播放", primarySymbol: editorFrame == nil ? "scissors" : "play.fill",
                                             secondary: "在访达显示", secondarySymbol: "folder", duration: 8)
-                card.onPrimary = { [weak self] frame in self?.showTrim(url, from: frame) }
+                card.onPrimary = { [weak self] frame in
+                    if editorFrame != nil { NSWorkspace.shared.open(url) }
+                    else { self?.showTrim(url, from: frame) }
+                }
                 card.onSecondary = { _ in NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 card.onDismiss = { [weak self] in self?.resultPanel = nil }
                 self.resultPanel = card; card.present(from: source)
@@ -292,6 +334,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         }
     }
     private func cleanup() {
+        windowSession = nil
         session?.stopRunning(); session = nil; output = nil
         if let observer = observer { NotificationCenter.default.removeObserver(observer); self.observer = nil }
     }
@@ -337,8 +380,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
                 guard let destination = Panels.save(name: "Trim-" + CaptureService.timestamp() + ".mp4", types: ["mp4"]) else {
                     editor.makeKeyAndOrderFront(nil); return
                 }
-                if self.export(asset, range: range, to: destination) { editor.close() }
-                else { editor.makeKeyAndOrderFront(nil) }
+                if !self.export(asset, range: range, to: destination, editor: editor) { editor.makeKeyAndOrderFront(nil) }
             }
             editor.onDismiss = { [weak self] in self?.trimPanel = nil }
             trimPanel?.close(); resultPanel?.close()
@@ -347,7 +389,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     }
 
     @discardableResult
-    func export(_ asset: AVURLAsset, range: CMTimeRange?, to destination: URL) -> Bool {
+    func export(_ asset: AVURLAsset, range: CMTimeRange?, to destination: URL, editor: RecordingTrimPanel? = nil) -> Bool {
         guard !converting else { return false }
         if range != nil {
             let key: Set<URLResourceKey> = [.fileResourceIdentifierKey]
@@ -367,16 +409,29 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         exporter.outputURL = temporary; exporter.outputFileType = .mp4; exporter.shouldOptimizeForNetworkUse = true
         if let range = range { exporter.timeRange = range }
         converting = true
+        editor?.showExport(exporter, to: destination)
         exporter.exportAsynchronously {
             DispatchQueue.main.async {
                 self.converting = false
-                if exporter.status == .completed {
-                    NoticeCenter.shared.perform {
-                        if FileManager.default.fileExists(atPath: destination.path) { _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary) }
-                        else { try FileManager.default.moveItem(at: temporary, to: destination) }
-                        self.outcome = .saved(destination); NoticeCenter.shared.success("视频已导出")
+                editor?.endExport()
+                if exporter.status == .cancelled || editor?.cancelledExport == true {
+                    try? FileManager.default.removeItem(at: temporary)
+                    return
+                }
+                do {
+                    guard exporter.status == .completed else { throw exporter.error ?? UserFacingError("视频导出失败。") }
+                    if FileManager.default.fileExists(atPath: destination.path) { _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary) }
+                    else { try FileManager.default.moveItem(at: temporary, to: destination) }
+                    self.outcome = .saved(destination); NoticeCenter.shared.success("视频已导出")
+                    if let editor {
+                        let frame = editor.frame
+                        editor.close()
+                        self.showResult(destination, exportedFrom: frame)
                     }
-                } else { NoticeCenter.shared.report(exporter.error ?? UserFacingError("视频导出失败。")); try? FileManager.default.removeItem(at: temporary) }
+                } catch {
+                    try? FileManager.default.removeItem(at: temporary)
+                    NoticeCenter.shared.report(error)
+                }
             }
         }
         return true

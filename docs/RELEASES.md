@@ -2,18 +2,20 @@
 
 从 `master` 已包含的提交推送版本标签后，GitHub Actions 会为两种芯片各打一个 DMG，生成更新说明和 SHA-256 校验文件，创建 **Release 草稿**。维护者确认后再发布，应用和官网才会看到新版本。
 
+**开发者在同一台 Mac 试用不同版本**，请用[本地固定签名安装](DEVELOPMENT.md#本地安装)。例如 `./scripts/install-local.sh --version v0.18.0 --check` 会按标签重编并与安装版比较签名。去掉 `--check` 才会安装。该流程不修改 GitHub 附件。验证用户下载到的原始包时，仍需检查 Actions 生成的 DMG。
+
 ## 首次配置与演练
 
 向 `master` 提交的 PR 只运行双芯片测试与官网检查。代码检出不保留凭据，不打包、不创建草稿，也不部署网站。
 
 1. 把工作流、构建脚本、应用、测试和网站源码一起提交到 `master` 并推送。仓库需要允许 GitHub Actions 运行。打包任务只读，创建草稿的任务使用 GitHub 自带的 `GITHUB_TOKEN` 和 `contents: write` 权限。
-2. 在 [Actions → iTools · Tests and release](https://github.com/wtone/itools/actions/workflows/release.yml) 点 **Run workflow**，选择 `master`，填写测试版本号，例如 `v0.14.0`。
+2. 在 [Actions → iTools · Tests and release](https://github.com/wtone/itools/actions/workflows/release.yml) 点 **Run workflow**，选择 `master`，填写测试版本号，例如 `v0.18.0`。
 3. 运行成功后在页面底部分别下载 `itools-dmg-arm64` 和 `itools-dmg-x86_64`，各自解压到独立目录。演练产物保留 7 天，不会创建标签或 Release。平时推送到 `master` 的应用和构建相关改动只跑两种芯片的测试。
 
 | 示例文件 | 用途 |
 | --- | --- |
-| `iTools-0.14.0-arm64.dmg` | Apple 芯片，含 M 系列 |
-| `iTools-0.14.0-x86_64.dmg` | Intel Mac |
+| `iTools-0.18.0-arm64.dmg` | Apple 芯片，含 M 系列 |
+| `iTools-0.18.0-x86_64.dmg` | Intel Mac |
 | `SHA256SUMS.txt` | 每份演练产物内附本架构的校验值，创建草稿时合成包含两行的清单 |
 | `notes.md` | 草稿正文，取自上一个版本标签之后的非合并提交标题，首次包含全部此类提交 |
 
@@ -25,7 +27,7 @@ Apple 芯片使用 `macos-15`，Intel 使用 `macos-15-intel`。[GitHub 托管�
 
 ## 创建草稿与正式发布
 
-先确认准备发布的改动已经提交并推送。以下用 `v0.14.0` 举例，每次发版换成新的 `v主版本.次版本.修订号`，各段用十进制整数，不加前导零。
+先确认准备发布的改动已经提交并推送。每次发版使用尚未发布的 `v主版本.次版本.修订号`，各段用十进制整数，不加前导零。
 
 ```bash
 git switch master
@@ -37,8 +39,9 @@ git log -1 --oneline
 确认工作区干净，当前提交就是要发布的版本，再推送标签。
 
 ```bash
-git tag -a v0.14.0 -m "iTools v0.14.0"
-git push origin refs/tags/v0.14.0
+printf '输入本次新标签 vX.Y.Z '
+read -r tag
+git tag -a "$tag" -m "iTools $tag" && git push origin "refs/tags/$tag"
 ```
 
 1. 在 [Actions](https://github.com/wtone/itools/actions) 查看测试、打包及草稿创建结果。主程序、访达扩展和两个辅助程序的版本号来自标签，构建号取源码中的构建号加工作流运行序号。版本只写入打包目录，源码清单保持原样。
@@ -58,14 +61,14 @@ git push origin refs/tags/v0.14.0
 ```bash
 arch=arm64
 ARCH="$arch" ./scripts/test.sh
-ARCH="$arch" ./scripts/release/build.sh v0.14.0
-./scripts/release/notes.sh > "dist/release/v0.14.0/$arch/notes.md"
-(cd "dist/release/v0.14.0/$arch" && shasum -a 256 -c SHA256SUMS.txt)
+ARCH="$arch" ./scripts/release/build.sh v0.18.0
+./scripts/release/notes.sh > "dist/release/v0.18.0/$arch/notes.md"
+(cd "dist/release/v0.18.0/$arch" && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
 构建脚本只读挂载对应 DMG，检查拖拽入口、临时签名、版本和二进制架构，包含内置的 7zz。本地打包不会安装应用、推送标签或发布文件。更新说明只包含已提交的记录。
 
-发布包使用临时签名，未接入 Apple Developer ID 和公证。macOS 可能阻止启动，旧授权可能需要重新授予。SHA-256 用于检查下载完整性，不能独立验证发布者身份。详见[权限与签名说明](PERMISSIONS.md)。
+发布脚本显式使用 `SIGN_IDENTITY=-`，不依赖本机私钥。发布包使用临时签名，未接入 Apple Developer ID 和公证。macOS 可能阻止启动，旧授权可能需要重新授予。SHA-256 用于检查下载完整性，不能独立验证发布者身份。详见[权限与签名说明](PERMISSIONS.md)。
 
 ## 官网与 GitHub Pages
 
@@ -73,10 +76,12 @@ ARCH="$arch" ./scripts/release/build.sh v0.14.0
 
 之后推送官网、截图、网站构建脚本或 Pages 工作流到 `master` 会自动测试和部署。页面在访问时读取最新版本，发布新版本无需修改网站。没有正式版、请求失败或附件不完整时，页面保留 GitHub 和源码入口。
 
+官网的功能说明展示当前源码，下载区只读取正式版。更新界面时同步替换 `docs/screenshots/` 下对应的脱敏截图和 `site/index.html` 的替代文字。网站构建脚本会按 HTML 中的相对路径收集 PNG。
+
 本地预览需要 Node.js 和 Python 3。在仓库根目录运行以下命令，然后打开 [本地预览](http://127.0.0.1:8080/)。
 
 ```bash
-node --test site/tests/downloads.test.cjs
+node --test site/tests/*.test.cjs
 ./scripts/build-site.sh
 python3 -m http.server 8080 --bind 127.0.0.1 --directory .build/website
 ```

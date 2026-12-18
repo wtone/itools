@@ -14,4 +14,4 @@ xcrun swiftc -module-cache-path "$ROOT/.build/module-cache" "$ROOT/scripts/scrol
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' EXIT
 sleep 2
-ITOOLS_SMOKE_OUTPUT="$OUTPUT" "$APP/Contents/MacOS/ITools" --smoke-test --capture-editor-check --scroll-fixture-check
+ITOOLS_SMOKE_OUTPUT="$OUTPUT" "$ROOT/scripts/test-ui.sh" "$APP" --capture-editor-check --scroll-fixture-check

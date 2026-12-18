@@ -19,7 +19,13 @@ SWIFT_BUILD=(swift build --disable-sandbox --cache-path "$ROOT/.build/cache" --s
 "${SWIFT_BUILD[@]}"
 BIN="$("${SWIFT_BUILD[@]}" --show-bin-path)"
 APP="$ROOT/dist/$ARCH/iTools.app"
-if [[ -n "${ITOOLS_RELEASE_STAGE:-}" ]]; then
+DEV_BUILD=""
+if [[ "${1:-}" == "--local-stage" ]]; then
+  [[ -z "${ITOOLS_RELEASE_STAGE:-}" && "${3:-}" =~ ^[0-9]+$ ]] || exit 2
+  APP="${2:?Missing staging directory}/iTools.app"
+  [[ ! -e "$APP" ]] || { echo "Local staging directory is not empty" >&2; exit 1; }
+  DEV_BUILD="$3"
+elif [[ -n "${ITOOLS_RELEASE_STAGE:-}" ]]; then
   APP="$ITOOLS_RELEASE_STAGE/iTools.app"
   [[ ! -e "$APP" ]] || { echo "Release staging directory is not empty" >&2; exit 1; }
 elif [[ -e "$APP" ]]; then
@@ -46,6 +52,7 @@ copy_info() {
     plutil -replace CFBundleVersion -string "${ITOOLS_RELEASE_BUILD:?}" "$2"
   else
     plutil -replace CFBundleShortVersionString -string "$DEV_VERSION" "$2"
+    if [[ -n "$DEV_BUILD" ]]; then plutil -replace CFBundleVersion -string "$DEV_BUILD" "$2"; fi
     plutil -insert IToolsDevelopmentSource -string "$DEV_SOURCE" "$2"
   fi
 }

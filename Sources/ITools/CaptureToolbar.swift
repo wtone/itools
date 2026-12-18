@@ -6,9 +6,8 @@ enum CaptureStyle {
     static let ink = Color(white: 0.16)
     static let muted = Color(white: 0.40)
     static let tool = Color(red: 0.31, green: 0.37, blue: 0.44)
-    static let green = Color(red: 0.03, green: 0.67, blue: 0.41)
-    static let active = Color(red: 0.01, green: 0.39, blue: 0.25)
-    static let selection = NSColor(srgbRed: 0.05, green: 0.81, blue: 0.53, alpha: 1)
+    static let action = Color(InterfaceStyle.actionBlue)
+    static let selection = InterfaceStyle.selectionBlue
     static let line = Color.black.opacity(0.09)
 }
 
@@ -17,7 +16,7 @@ extension View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self
             .foregroundColor(CaptureStyle.ink)
-            .tint(CaptureStyle.green)
+            .tint(CaptureStyle.action)
             .background(shape.fill(Color.white).shadow(color: .black.opacity(0.16), radius: 6, y: 2))
             .overlay(shape.strokeBorder(CaptureStyle.line, lineWidth: 0.75).allowsHitTesting(false))
             .environment(\.colorScheme, .light)
@@ -44,15 +43,15 @@ struct CaptureButtonStyle: ButtonStyle {
 
         var body: some View {
             let strong = contrast == .increased
-            let tint = strong ? Color.black : prominent ? CaptureStyle.ink : selected ? CaptureStyle.active : CaptureStyle.tool
-            let fill = prominent ? CaptureStyle.green : selected ? CaptureStyle.green.opacity(0.12) : Color.clear
+            let tint = prominent ? Color.white : strong ? .black : selected ? CaptureStyle.action : CaptureStyle.tool
+            let fill = prominent ? CaptureStyle.action : selected ? CaptureStyle.action.opacity(0.10) : Color.clear
             let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
             configuration.label
                 .font(.system(size: 12, weight: prominent || selected ? .semibold : .medium))
                 .foregroundColor(tint)
                 .padding(.horizontal, prominent ? 12 : 6)
                 .frame(minWidth: 30, minHeight: 30)
-                .background(fill.overlay((prominent ? Color.white : Color.black)
+                .background(fill.overlay(Color.black
                     .opacity(configuration.isPressed ? 0.09 : hovering && enabled ? 0.045 : 0)))
                 .clipShape(shape)
                 .overlay(shape.strokeBorder(selected || (strong && prominent) ? tint : .clear,
@@ -61,6 +60,25 @@ struct CaptureButtonStyle: ButtonStyle {
                 .opacity(enabled ? 1 : strong ? 0.55 : 0.36)
                 .onHover { if showsHover { hovering = $0 } }
         }
+    }
+}
+
+struct CaptureCopyButton: View {
+    var hint = "完成并复制"
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(.white)
+                .frame(width: 42, height: 30)
+                .background(Color(red: 0.02, green: 0.76, blue: 0.41), in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("完成并复制")
+        .help(hint)
     }
 }
 
@@ -80,7 +98,6 @@ struct CapturePinLabel: View {
 }
 
 struct TemporaryPinButton: View {
-    var startsScrolling = false
     let action: () -> Void
 
     var body: some View {
@@ -90,7 +107,7 @@ struct TemporaryPinButton: View {
                 Text("保留剪贴板").font(.system(size: 10)).foregroundColor(CaptureStyle.muted)
             }.fixedSize()
         }
-            .help(startsScrolling ? "开始长截图，完成时仅贴图，不保存、不替换剪贴板" : "临时置顶，不保存、不替换剪贴板")
+            .help("临时置顶，不保存、不替换剪贴板")
     }
 }
 
@@ -100,7 +117,8 @@ struct CaptureAnnotationTools<Heading: View, Action: View>: View {
     let overlay: CaptureTextOverlay?
     let hint: String
     var warning = ""
-    let completeTitle: String
+    let completeTitle: String?
+    var returnsToSelection = false
     let complete: () -> Void
     let cancel: () -> Void
     @ViewBuilder var heading: () -> Heading
@@ -159,11 +177,19 @@ struct CaptureAnnotationTools<Heading: View, Action: View>: View {
                     Spacer(minLength: 0)
                     action()
                     divider
-                    Button(action: cancel) { Image(systemName: "xmark").font(.system(size: 14, weight: .medium)) }
-                        .help("取消 Esc").accessibilityLabel("取消")
-                    Button(action: complete) { Label(completeTitle, systemImage: "checkmark") }
-                        .buttonStyle(CaptureButtonStyle(prominent: true))
-                        .help(completeTitle + " ↩")
+                    Button(action: cancel) {
+                        Image(systemName: returnsToSelection ? "arrow.uturn.backward" : "xmark")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .help(returnsToSelection ? "返回原选区，放弃滚动追加的内容和这期间的标注" : "取消 Esc")
+                    .accessibilityLabel(returnsToSelection ? "返回选区" : "取消")
+                    if let completeTitle {
+                        Button(action: complete) { Label(completeTitle, systemImage: "checkmark") }
+                            .buttonStyle(CaptureButtonStyle(prominent: true))
+                            .help(completeTitle + " ↩")
+                    } else {
+                        CaptureCopyButton(hint: "完成并复制（回车）", action: complete)
+                    }
                 }.frame(maxHeight: .infinity)
             }
             .padding(.horizontal, 10)

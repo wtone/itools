@@ -1,4 +1,31 @@
-# 开发与后续扩展
+# 开发与本地安装
+
+## 本地安装
+
+同一台 Mac 上反复切换开发代码和发布版本时，两者都用本机证书从源码构建，固定安装到 `/Applications/iTools.app`。请先安装 Xcode 和 Python 3，在仓库根目录执行。首次使用且没有本地证书时，运行一次 `python3 scripts/setup-local-signing.py`。已有证书请保留，勿将私钥或钥匙串上传到仓库或 Actions。
+
+**先检查。** 以下命令构建本机芯片的版本，校验应用标识、代码签名、架构和版本，比较新旧签名要求。不会退出、安装或启动应用。
+
+```bash
+./scripts/install-local.sh --check
+./scripts/install-local.sh --version v0.18.0 --check
+```
+
+**再安装。** 保存编辑内容并结束录制和文件任务，按需选择一条命令。
+
+| 目的 | 命令 |
+| --- | --- |
+| 安装当前工作区，包含未提交修改 | `./scripts/install-local.sh` |
+| 复现指定标签的功能，以 v0.18.0 为例 | `./scripts/install-local.sh --version v0.18.0` |
+| 只保留检查包供界面验收 | `out="$(mktemp -d)" && ./scripts/install-local.sh --check --stage "$out"`，应用在 `$out/iTools.app` |
+
+- **签名变化时默认停止。** 从 GitHub 下载版切回本地开发版、或更换本机证书时，先确认来源和终端显示的签名差异。接受可能需要重新授权后，才在本次安装命令后加 `--allow-signature-change`。安装器拒绝临时签名，即使加了此选项也一样。不要同时设置 `SIGN_IDENTITY=-` 或 `ALLOW_ADHOC_SIGNING=1`。
+- **版本来源。** `--version` 仅接受 `vX.Y.Z`，在临时目录单独检出，不切换当前分支。若 origin 指向项目官方仓库且本地标签指向 `origin/master` 的已有提交，优先用该提交，否则从 GitHub 的 wtone/itools 获取指定标签。构建前输出提交号，复用当前签名脚本。这里信任本地标签和源码，未验证标签的密码学签名。历史版本需要兼容当前的打包参数与权限检查。验证发布附件本身请用[原始 DMG](RELEASES.md#本地复现)。
+- **版本显示。** 工作区干净且 HEAD 对应正式标签时按标签显示版本，其他开发包内部版本为 `0.0.0`，不参与正式版比较。安装时构建号取源码和已安装版本中较大的构建号再加一。通常不在 dist 留下应用副本。
+- **安装与恢复。** 安装器将原应用打包到 `.build/install-backups/iTools-构建号-时间.zip` 并校验，正常请求退出，再整体替换和验签。发现其他路径的副本或退出超时会停止，不强制退出。安装后读取权限报告并确认单个实例启动。权限未开启时仍可运行，请到「设置 → 系统权限」查看[授权指引](PERMISSIONS.md#升级后首次恢复授权)。
+- **启动失败。** 脚本会尝试回退，原来在运行的旧版会重新启动。若不能自动恢复，请按终端提示退出 iTools，移开异常副本，在「应用程序」目录外解压对应 ZIP，将完整的 iTools.app 放回原路径并重新打开。备份只含应用，不包含个人数据、系统授权和签名私钥。
+
+运行 `python3 -B scripts/test-install-local.py` 可在临时目录检查安装保护、备份和回退。
 
 ## 添加原生能力
 
@@ -12,34 +39,29 @@
 
 当前服务由宿主静态编译，不从外部目录加载任意动态库或脚本。接口边界是 Swift 模块与能力描述，不是承诺已实现第三方插件 ABI。
 
+## 界面验收
+
+构建后设置 `app="dist/$(./scripts/target-arch.sh)/iTools.app"`，运行 `./scripts/test-ui.sh "$app"` 或追加下文的专项参数。脚本自动传入 `--smoke-test`，保留 `ITOOLS_SMOKE_OUTPUT` 指定的输出，退出时清理临时应用。临时应用不含访达扩展、登录项或文件与 URL 关联。验收真实扩展、登录项或系统授权时，请使用固定安装位置的完整应用。
+
 ## 权限与粘贴（0.13.0）
 
 使用 `PermissionCenter` 读取当前进程的真实授权，缺少权限时只打开一个独立说明窗口，不同时触发系统提示与主窗口错误弹框。打开系统设置时收起说明窗口，返回后刷新；不自动重试原操作。重新打开应用的失败原因直接显示在说明窗口中，避免二次弹框被遮挡。
+
+运行 `./scripts/test-ui.sh "$app" --permission-guide-check` 可单独检查授权流程。录屏和辅助功能的悬浮窗使用当前应用的文件 URL。自检模拟系统设置跳转和权限状态，检查拖动区域、目标路径和返回检测，不会向真实授权列表添加测试包。
 
 所有模拟粘贴通过 `AppFocus.paste`：保留目标应用，等待实际激活与修饰键释放，超时或剪贴板变化则取消。准备内容的闭包只在发送前执行，队列成功提交后才移除。可确定的就绪判断放在 `IToolsCore/PasteReadiness.swift`；原生权限自检使用注入状态，不申请系统权限或向其他应用发送按键。焦点断言异步执行，以便主队列处理激活通知。
 
 本地开发构建复用固定签名，首次开发时运行 `python3 scripts/setup-local-signing.py`。证书存储、迁移与授权说明见 [PERMISSIONS.md](PERMISSIONS.md)。[GitHub Release 构建](RELEASES.md)显式使用临时签名，独立于本机开发证书，更新后可能需要重新授权。
 
-## 推荐后续实现顺序
-
-1. **完善截图**：统一屏幕选择器、长图重叠检测、标注选择/移动与撤销栈、二维码白边、编辑器键盘操作。
-2. **录制后端**：macOS 12.3+ 条件启用 ScreenCaptureKit；macOS 13+ 的音频捕获需额外版本检查，保留 12.0 AVCapture 路径。添加输入中断和设备热插拔验收。
-3. **剪贴板**：SQLite + 独立 blob 文件，图片缩略图缓存，密码保护/加密导出；0.4.0 已实现可配置快捷键与独立横竖浮层。同步功能需冲突规则与用户主动授权。
-4. **访达**：App Group + XPC 的已验证请求来源，减少跨进程确认，加入可配置目录范围、模板管理和收藏菜单。
-5. **监控**：不同 Intel 代际传感器键枚举、更多 GPU 驱动适配、进程监控与告警，先只读；风扇写入/充电控制必须另建受签名约束的特权 helper 与恢复策略。
-6. **分发**：稳定 Bundle ID 和 Developer ID、公证、签名更新机制、启动项与崩溃恢复。
-
 ## 录制实现
 
-AVCaptureScreenInput 在 macOS 12 上仍可用，新版本推荐 ScreenCaptureKit。当前选择前者以形成从 12.0 起的一致 Intel 基线；不是声称它代表最新推荐技术。
-
-参考：[Apple AVCaptureScreenInput](https://developer.apple.com/documentation/avfoundation/avcapturescreeninput)。
+按 `⌃⌥R` 可呼出独立录制面板，与主窗口「录屏」页共用录制服务。整屏模式列出所有连接的显示器，每次选一块。整屏和自定义区域使用 [AVCaptureScreenInput](https://developer.apple.com/documentation/avfoundation/avcapturescreeninput)，区域坐标从物理像素换算为显示器内的点。macOS 12.3 起可通过 ScreenCaptureKit 录制一个选定的应用窗口。仅录音无需屏幕录制权限，使用音频输入时才需要麦克风权限。
 
 录制先写目标同目录的唯一临时文件，成功后再替换目标；失败保留部分产物便于找回。退出时如果录制尚未完成，会要求先停止保存。GIF、视频导出与录制互不共用输出文件。
 
 ## 统一快捷键面板（0.9.0）
 
-`ShortcutDirectory` 在核心模块中把现有 `AppCommands.catalog` 按功能映射为 8 类和二级分组，同时提供跨分类、多词及已设置筛选。增加命令时应补充分类映射；未知 ID 会落到「面板与导航 / 其他功能」，不会丢失。目录只影响展示，不修改命令 ID、默认组合或 `shortcuts.v1` 存储格式。
+`ShortcutDirectory` 在核心模块中把现有 `AppCommands.catalog` 按功能映射为 7 类和二级分组，同时提供跨分类、多词及已设置筛选。增加命令时应补充分类映射；未知 ID 会落到「面板与导航 / 其他功能」，不会丢失。目录只影响展示，不修改命令 ID、默认组合或 `shortcuts.v1` 存储格式。
 
 `ShortcutGuideController` 管理唯一浮动面板和 `ShortcutWorkspaceState`。原指南及设置回调均打开该面板，设置回调可指定分类；全局指南按键支持再次按下收起。`ShortcutGuideView` 在分类卡片里同时展示说明、录入控件及执行 / 清除菜单，剪贴板交互卡片直接观察原有 `ClipboardPanelPreferences`。
 
@@ -109,6 +131,8 @@ Intel AppleSMC user-client 的传感器协议不是稳定公开 API；SystemBrid
 
 ## 正式签名
 
+以下为可选的 Developer ID 发行流程。当前 [GitHub 发布包](RELEASES.md)使用临时签名，本机固定签名的安装流程见[本地安装](#本地安装)。
+
 设置 SIGN_IDENTITY 为开发者自己的 Developer ID Application 证书名称后运行构建脚本。脚本会先签扩展再签主应用，并启用 hardened runtime 与 timestamp。
 
 ~~~sh
@@ -123,6 +147,8 @@ xcrun stapler staple "dist/$arch/iTools.app"
 
 
 ## 0.6.0 系统联动
+
+以下按原版本保留实现记录。现行交互请参阅[使用指南](QUICK_START.md)与[快捷键清单](SHORTCUTS.md)。
 
 Finder 打开方式子菜单调用 macOS 12+ NSWorkspace.urlsForApplications(toOpen:)，多选通过 FinderApplications.common 取交集，按系统返回顺序展示。选定应用路径只允许随 open-with 动作传入内部协议；路径必须是 .app，后台再次校验 bundle 和可执行文件。system-default 表示按每个文件的默认应用分组交接，不修改系统文件关联。
 
@@ -144,7 +170,7 @@ FileRenamePanel 合并名称 / 编码输入、实时预览及应用，FileDeleti
 - ClipboardPanelPalette 统一分类按钮和记录标题颜色；亮色标题使用深色文字，卡片正文独立适配浅深色。图片继续由禁用 vibrancy 的原生视图绘制，避免颜色随背景变化。
 - ClipboardPanelController 打开时重置为记录选择状态并清除初始编辑焦点；仅点击搜索框或 Command-F 才进入搜索。ClipboardSearchField 通过原生 NSTextField 明确取得 first responder，避免非激活浮层中仅改变 SwiftUI FocusState 而实际未进入编辑的问题；更新绑定时保护 marked text。上 / 下键离开搜索进入记录选择，Esc 的返回层级和组合键保留。
 - ShortcutSmokeChecks.verifyClipboardSearch 异步验证打开后数字直接复制对应记录、Command-F 使实际搜索框成为 first responder，在该编辑器中投递数字键、验证筛选和不误选记录；覆盖横向、竖向和短语、输入法确认保护、离开搜索后数字选择，并检查原生材质与淡色滚动条。
-- 使用 `--smoke-test --clipboard-focus-test` 可单独运行这组真实窗口检查，待启动事务结束后开始；完整 `--smoke-test` 仍包含同一组检查。仅使用模拟记录和选择回调，不发送跨应用粘贴。
+- 使用 `./scripts/test-ui.sh "$app" --clipboard-focus-test` 可单独运行这组真实窗口检查，待启动事务结束后开始。完整界面回归也包含这组检查。仅使用模拟记录和选择回调，不发送跨应用粘贴。
 
 ### 滚轮与悬停筛选（0.13.6）
 
@@ -158,7 +184,7 @@ FileRenamePanel 合并名称 / 编码输入、实时预览及应用，FileDeleti
 - QuickPanelController 使用非激活 StatusQuickPanel，点击时从全局鼠标位置解析 MenuPanelScreen，保存 MenuPanelPlacement；不再把浮框持续附着到 NSStatusBarButton，也不调用 NSApp.activate。按钮窗口可能只描述主屏的菜单栏副本，只在它包含实际点击位置时使用其锚点。
 - 面板尺寸和位置只在打开时写入；Combine 的实时指标刷新只更新内容。显示配置 / Space 改变时收起，避免逐帧重新定位。MenuBarMonitor 为普通指标和网速预留固定宽度，异常长读数在槽位内缩放。
 - 原生 NSPanel 保留焦点、菜单交互、外部点击关闭与 Esc 关闭；StatusPanelChrome 绘制玻璃圆角和指向箭头。菜单跟踪期间不因临时焦点变化关闭。
-- MenuPanelPlacementTests 覆盖镜像按钮位于主屏、副屏负坐标 / 上下布局、边缘约束、小屏及键盘入口。通过 `--smoke-test --quick-panel-screen-test` 可在所有实际连接的显示器上打开本应用面板并反复更新内容，检查屏幕、frame、key 状态与主窗口位置，再运行完整 GUI 回归。
+- MenuPanelPlacementTests 覆盖镜像按钮位于主屏、副屏负坐标 / 上下布局、边缘约束、小屏及键盘入口。通过 `./scripts/test-ui.sh "$app" --quick-panel-screen-test` 可在所有实际连接的显示器上打开本应用面板并反复更新内容，检查屏幕、frame、key 状态与主窗口位置，再运行完整 GUI 回归。
 
 ## 深色卡片、布局图形与菜单栏管理（0.13.2）
 
@@ -175,4 +201,4 @@ FileRenamePanel 合并名称 / 编码输入、实时预览及应用，FileDeleti
 
 `QuickPanelView` 将指南按钮放在滚动区域外的固定底栏，使用完整文字与键盘图标，并沿用 `showShortcutSettings` 回调；关闭信息框后打开统一指南。
 
-通过 `--smoke-test --interface-preview` 可独立导出主窗口及信息框预览，无需运行剪贴板焦点、快捷键录入等完整回归。记录为内存中的合成样例，不启动剪贴板记录服务；预览新增深色剪贴板、文件和截图页面。
+通过 `./scripts/test-ui.sh "$app" --interface-preview` 可独立导出主窗口及信息框预览，无需运行剪贴板焦点、快捷键录入等完整回归。记录为内存中的合成样例，不启动剪贴板记录服务；预览新增深色剪贴板、文件和截图页面。

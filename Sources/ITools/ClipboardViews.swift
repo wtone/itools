@@ -27,7 +27,7 @@ struct ClipboardPage: View {
     let showPanel: () -> Void
     var showRules: () -> Void = {}
     var body: some View {
-        VStack(alignment: .leading, spacing: 19) {
+        VStack(alignment: .leading, spacing: service.showingSnippets ? 19 : 12) {
             HStack {
                 HStack {
                     Text("内容")
@@ -37,7 +37,8 @@ struct ClipboardPage: View {
                 Button("浮动面板 " + shortcuts.display("quick.clipboard"), action: showPanel)
                 Toggle("记录剪贴板", isOn: $service.enabled).toggleStyle(.switch).controlSize(.small)
             }
-            Text(ClipboardRecordInteraction.hint + (service.showingSnippets ? "" : " · 悬停图片按空格贴图 · 点 ＋ 按顺序加入粘贴队列")).font(.system(size: 11)).foregroundColor(.secondary)
+            Text(ClipboardRecordInteraction.hint + (service.showingSnippets ? "" : " · 悬停预览 · 图片按空格贴图 · 点 ＋ 加入粘贴队列"))
+                .font(.system(size: 11)).foregroundColor(.secondary)
             if !service.showingSnippets {
                 let entries = service.visible
                 HStack {
@@ -146,37 +147,85 @@ private struct SnippetForm: View {
 }
 struct ClipRow: View {
     let entry: ClipEntry
-    @ObservedObject var service: ClipboardService
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
-                Group {
-                    if entry.kind == .image, let data = entry.payload.first?.data, let image = NSImage(data: data) {
-                        Image(nsImage: image).resizable().scaledToFit().frame(width: 56, height: 48)
-                    } else {
-                        InstrumentIcon(name: entry.kind == .files ? "doc.on.doc" : "text.alignleft", size: 38)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(String(entry.text.prefix(2000))).font(.system(size: 13)).lineLimit(4)
+    let service: ClipboardService
+
+    private var category: (name: String, icon: String) {
+        switch entry.kind {
+        case .text: return ("文字", "text.alignleft")
+        case .files: return ("文件", "folder.fill")
+        case .image: return ("图片", "photo")
+        }
+    }
+
+    private var badge: some View {
+        let tint = ClipboardPanelPalette.category(entry.kind)
+        return HStack(spacing: 4) {
+            Image(systemName: category.icon).foregroundColor(tint)
+            Text(category.name)
+        }
+        .font(.system(size: 11, weight: .medium)).foregroundColor(ClipboardPanelPalette.headerInk)
+        .padding(.horizontal, 7).padding(.vertical, 4)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+        .fixedSize()
+    }
+
+    private var metadata: some View {
+        let source = ClipboardCardAssets.shared.source(entry.source)
+        return HStack(spacing: 6) {
+            if let icon = source.icon {
+                Image(nsImage: icon).resizable().frame(width: 15, height: 15)
+            }
+            Text(source.name).truncationMode(.middle)
+            Text(ClipboardCardAssets.timestamp(entry.date)).monospacedDigit().fixedSize()
+            if !entry.group.isEmpty {
+                Label(entry.group, systemImage: "folder").truncationMode(.middle)
+            }
+        }.font(.system(size: 11)).lineLimit(1).foregroundColor(InterfaceStyle.secondary)
+    }
+
+    @ViewBuilder private var preview: some View {
+        if entry.kind == .image {
+            HStack(spacing: 16) {
+                HistoryThumbnail(source: .clipboard(entry), width: 232, height: 128)
+                    .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
-                        Text(entry.source)
-                        Text(entry.date, style: .relative)
-                        if !entry.group.isEmpty { Text(entry.group) }
-                    }.font(.system(size: 10)).foregroundColor(.secondary)
+                        badge
+                        if let image = entry.payload.first {
+                            Text(bytes(UInt64(image.data.count))).font(.system(size: 13, weight: .medium))
+                        }
+                    }
+                    metadata
+                    HStack(spacing: 5) {
+                        ShortcutBadge(keys: "空格")
+                        Text("贴图").font(.system(size: 12, weight: .medium))
+                    }.foregroundColor(accent)
                 }
-                Spacer(minLength: 8)
-            }.padding(15)
-            .clipboardRecordActions(copy: { service.copy(entry) }, paste: { service.copy(entry, paste: true) })
-            .clipboardImageTarget(entry)
-            HStack(spacing: 8) {
-                ClipboardFavoriteButton(entry: entry, service: service)
-                ClipboardQueueButton(entry: entry, service: service)
-            }.padding(.trailing, 12).padding(.top, 15)
-            VStack(spacing: 7) {
-                Button("复制") { service.copy(entry) }
-                Button("粘贴") { service.copy(entry, paste: true) }
-            }.controlSize(.small).padding(.vertical, 15)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) { badge; metadata }
+                Text(String(entry.text.prefix(2000))).font(.system(size: 14))
+                    .lineSpacing(3).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            preview
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 12).padding(.horizontal, 14)
+                .clipboardRecordActions(showHint: false, copy: { service.copy(entry) }, paste: { service.copy(entry, paste: true) })
+                .background {
+                    if entry.kind == .image { ClipboardImageTarget(id: entry.id) }
+                }
+                .historyPreview(entry)
+            ClipboardFavoriteButton(entry: entry, service: service)
+            ClipboardQueueButton(entry: entry, service: service)
+            Button("复制") { service.copy(entry) }.fixedSize()
+            Button("粘贴") { service.copy(entry, paste: true) }.fixedSize()
             Menu {
                 Button(entry.pinned ? "取消收藏" : "加入收藏") { service.pin(entry) }
                 Button("设置分组…") { service.assignGroup(entry) }
@@ -185,7 +234,7 @@ struct ClipRow: View {
                 Divider(); Button("删除记录") { service.delete(entry) }
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 26).contentShape(Rectangle()) }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 28).help("记录操作")
-            .padding(.leading, 12).padding(.trailing, 15).padding(.top, 15)
-        }.instrumentSurface(radius: 12).modifier(ClipboardHoverLift())
+            .padding(.trailing, 10)
+        }.controlSize(.small).instrumentSurface(radius: 12).modifier(ClipboardHoverLift())
     }
 }

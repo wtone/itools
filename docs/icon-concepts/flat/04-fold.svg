@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <title>iTools · 折叠工具</title>
+  <defs>
+    <linearGradient id="base" x2="0" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F5F6FA"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#base)" d="M64 0H79C96 0 104.5 0 111.5 4.2A31 31 0 0 1 123.8 16.5C128 23.5 128 32 128 49V79C128 96 128 104.5 123.8 111.5A31 31 0 0 1 111.5 123.8C104.5 128 96 128 79 128H49C32 128 23.5 128 16.5 123.8A31 31 0 0 1 4.2 111.5C0 104.5 0 96 0 79V49C0 32 0 23.5 4.2 16.5A31 31 0 0 1 16.5 4.2C23.5 0 32 0 49 0Z"/>
+  <clipPath id="blades">
+    <path d="M0 0H47V112H0ZM81 0H128V112H81Z"/>
+  </clipPath>
+  <g clip-path="url(#blades)">
+    <g transform="rotate(-40 64 96)">
+      <path fill="#FF6244" d="M52 38Q52 32 58 32H70Q76 32 76 38V98H52V67H62V63H52V57H58V53H52V47H62V43H52Z"/>
+    </g>
+    <path transform="rotate(40 64 96)" fill="#7252F5" d="M53 41L62 27Q64 24 66 27L75 41ZM52 46H76V94H52Z"/>
+  </g>
+  <g fill="#171923">
+    <circle cx="64" cy="29" r="13"/>
+    <path fill-rule="evenodd" d="M56 49H72Q76 49 76 53V96A12 12 0 0 1 52 96V53Q52 49 56 49ZM59.5 95A4.5 4.5 0 1 0 68.5 95A4.5 4.5 0 1 0 59.5 95Z"/>
+  </g>
+</svg>

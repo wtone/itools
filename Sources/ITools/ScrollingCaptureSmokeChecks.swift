@@ -32,6 +32,7 @@ enum ScrollingCaptureSmokeChecks {
     }
     static func run(destination: URL) throws {
         try checkNativeLayout(destination: destination)
+        try checkSelectionHistory()
         try checkLiveAnnotations()
         try checkFooterRedactions()
         try checkTemporaryPins()
@@ -55,16 +56,22 @@ enum ScrollingCaptureSmokeChecks {
             return current == 1 ? nil : image(offset: 0)
         })
         defer { retry.cancel() }
-        retry.prepareSyntheticCheck(autoStart: true) { _ in }
+        var stationary: ScrollingCaptureController.Output?
+        retry.prepareSyntheticCheck(autoStart: true) { stationary = $0 }
         try wait { retry.paused && !retry.processing }
         guard !retry.started, retry.count == 0 else { throw UserFacingError("Smoke: failed first frame started capture") }
         retry.retryFirstSample()
         try wait { retry.started && retry.count == 1 && !retry.processing }
-        try wait { retry.message.contains("可滚动") }
+        try wait { retry.message.contains("未新增内容") && retry.message.contains("保存当前区域") }
         guard retry.count == 1, retry.height == 240, retry.lastGrowth == 0, !retry.paused else {
             throw UserFacingError("Smoke: stationary viewport counted as growth or paused the capture")
         }
-        print("PASS: an unreadable initial frame remains retryable and starts only after a successful sample")
+        retry.finish()
+        try wait { stationary != nil }
+        guard stationary?.frames == 1, stationary?.document.image?.size == CGSize(width: 320, height: 240) else {
+            throw UserFacingError("Smoke: stationary capture lost the original region")
+        }
+        print("PASS: unreadable first frame is retryable; a stationary page offers the original region without duplicate rows")
 
         let feed = Feed()
         let controller = ScrollingCaptureController(frameProvider: { _, _ in feed.read() })
@@ -257,6 +264,42 @@ enum ScrollingCaptureSmokeChecks {
             }
         }
         print("PASS: 12 px footer, masks ending at 11/12/13/16 px survive repeated scrolling, undo/redo, PNG, pin and clipboard")
+    }
+
+    private static func checkSelectionHistory() throws {
+        let screen = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let workspace = RegionCaptureWorkspace(display: .init(id: 11, frame: screen, scale: 1), snapshot: image(offset: 0))
+        let source = workspace.document
+        source.captureRegion = screen
+        source.add(Annotation(tool: .rectangle, points: [.init(x: 90, y: 100), .init(x: 150, y: 130)], color: .red, width: 3))
+        source.add(Annotation(tool: .redact, points: [.init(x: 90, y: 15), .init(x: 120, y: 30)], color: .black, width: 2))
+        source.beginEditing()
+        source.captureRegion = CGRect(x: 60, y: 40, width: 200, height: 160)
+        source.endEditing(changed: true)
+        let arrow = Annotation(tool: .arrow, points: [.init(x: 100, y: 80), .init(x: 180, y: 150)], color: .blue, width: 3)
+        source.add(arrow)
+        source.undo()
+        guard let doc = workspace.selectedDocument(forScrolling: true), doc.canRedo, doc.canUndo,
+              doc.image?.size == CGSize(width: 200, height: 160), doc.selectedID == nil,
+              doc.marks.count == 1, doc.marks.first?.points.first == CGPoint(x: 30, y: 60) else {
+            throw UserFacingError("Smoke: scrolling lost selection history or carried over an offscreen mark")
+        }
+        let longer = NSImage(size: CGSize(width: 200, height: 225))
+        doc.updateScrollingImage(longer, insertions: [(65, 0)])
+        doc.undo()
+        guard !doc.canUndo, doc.marks.isEmpty, doc.captureRegion == nil, doc.image === longer else {
+            throw UserFacingError("Smoke: undo after growth restored a boundary or the frozen display")
+        }
+        doc.redo()
+        guard doc.marks.count == 1, doc.marks.first?.points.first == CGPoint(x: 30, y: 125) else {
+            throw UserFacingError("Smoke: redo moved the first mark off its original pixels")
+        }
+        doc.redo()
+        guard !doc.canRedo, doc.marks.count == 2, doc.selectedID == arrow.id, doc.image === longer,
+              doc.selected?.points.first == CGPoint(x: 40, y: 105), source.marks.count == 2, source.canRedo else {
+            throw UserFacingError("Smoke: scrolling lost pending redo or changed the original selection")
+        }
+        print("PASS: pre-scroll annotation undo and redo survive growth without hidden marks, region changes or old pixels")
     }
 
     private static func checkLiveAnnotations() throws {

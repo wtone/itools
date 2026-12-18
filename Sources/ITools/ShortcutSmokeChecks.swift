@@ -140,9 +140,32 @@ enum ShortcutSmokeChecks {
         try require(model.clipboard.copy(fileEntry, to: privateBoard), "file clipboard write")
         try require((privateBoard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first == file, "file URL not restored")
         try require(NSPasteboard.general.changeCount == generalCount, "smoke changed user's clipboard")
-        let guide = ShortcutGuideController(model: model)
-        guide.show(); try require(guide.panel.isVisible, "guide did not open"); guide.close()
+        try verifyGuideDismissal(model: model)
         print("PASS: \(catalog.count) shortcut actions; clipboard panel focus, arrows/digits/copy-only/IME/Escape/toggle; private pasteboard text/RTF/plain/image/files; light/dark/horizontal/vertical/snippets/guide/settings rendering")
+    }
+    static func verifyGuideDismissal(model: AppModel) throws {
+        guard let main = NSApp.windows.first(where: { $0.identifier == AppDelegate.mainWindowID }) else {
+            throw UserFacingError("Smoke: missing main window for shortcut guide")
+        }
+        let guide = ShortcutGuideController(model: model)
+        main.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        for useEscape in [false, true] {
+            guide.show()
+            guard guide.panel.isKeyWindow else { throw UserFacingError("Smoke: guide did not open") }
+            if useEscape {
+                NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: guide.panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!)
+            } else {
+                guide.content().close()
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            guard !guide.panel.isVisible, main.isVisible, main.isKeyWindow, NSApp.isActive else {
+                throw UserFacingError("Smoke: closing the guide lost main window focus")
+            }
+        }
+        print("PASS: shortcut guide close button and Escape keep the main window visible and focused")
     }
     static func verifyClipboardSearch(model: AppModel, completion: @escaping (Error?) -> Void) {
         let entries = model.clipboard.entries, snippets = model.clipboard.snippets
@@ -203,6 +226,8 @@ enum ShortcutSmokeChecks {
                             guard let visible = pin.screen?.visibleFrame else { throw UserFacingError("Smoke: pin has no screen") }
                             try require(stack.allSatisfy { visible.contains($0.frame) }, "pin escaped its screen")
                             let first = stack[0].frame, second = stack[1].frame, third = stack[2].frame, fourth = stack[3].frame
+                            try require(first.minX == visible.minX + 6 && first.maxY == visible.maxY - 6,
+                                        "first clipboard pin did not land at the top left")
                             try require(first.intersection(second).isEmpty && first.intersection(third).isEmpty &&
                                         second.intersection(third).isEmpty, "first three pins overlapped despite available space")
                             try require(fourth.origin != third.origin && !fourth.intersection(third).isEmpty,

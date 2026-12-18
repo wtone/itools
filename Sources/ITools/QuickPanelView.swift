@@ -19,6 +19,7 @@ struct QuickPanelView: View {
     let stopRecording: () -> Void
     var includesBackground = true
     @State private var editing = false
+    private var compactGrid: Bool { !editing && preferences.actions.count > 15 }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
@@ -47,8 +48,8 @@ struct QuickPanelView: View {
             if recorder.isActive {
                 recordingBar.padding(.horizontal, 12).padding(.top, 10)
             }
-            GlassScrollView(softIndicators: true) {
-                VStack(spacing: 12) {
+            GlassScrollView(showsIndicators: false) {
+                VStack(spacing: compactGrid ? 7 : 12) {
                     if editing {
                         QuickPanelSettingsView(preferences: preferences, shortcuts: shortcuts)
                     } else {
@@ -75,7 +76,7 @@ struct QuickPanelView: View {
                         }
                         systemShortcuts
                     }
-                }.padding(12)
+                }.padding(.horizontal, 12).padding(.vertical, compactGrid ? 7 : 12)
             }
             Rectangle().fill(InterfaceStyle.border.opacity(0.6)).frame(height: 0.5)
             HStack {
@@ -108,22 +109,14 @@ struct QuickPanelView: View {
             .foregroundColor(InterfaceStyle.text).accentColor(accent).buttonStyle(ToolButtonStyle())
     }
     private var recordingBar: some View {
-        HStack {
-            Image(systemName: "record.circle.fill").foregroundColor(.red)
-            Text(recorder.state.rawValue + "  " + recorder.elapsedLabel).font(.system(size: 12)).monospacedDigit()
-            Spacer()
-            if recorder.state == .recording || recorder.state == .paused {
-                Button(recorder.state == .paused ? "继续" : "暂停") { recorder.pauseResume() }
-            }
-            Button(recorder.state == .preparing ? "取消准备" : "停止并保存") { stopRecording() }
-                .disabled(recorder.state == .stopping)
-        }.padding(10).background(Color.red.opacity(0.09)).cornerRadius(9)
+        RecordingSessionBar(recorder: recorder, stop: stopRecording)
+            .padding(10).background(InterfaceStyle.surface.opacity(0.68), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func actions(_ items: [QuickAction], title: String, prominent: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(title).font(.system(size: 12, weight: .semibold)).padding(.leading, 2)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7, alignment: .top), count: 5), spacing: 7) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7, alignment: .top), count: 5), spacing: compactGrid ? 4 : 7) {
                 ForEach(items) { action in
                     QuickActionButton(action: action, prominent: prominent, active: isActive(action), enabled: isEnabled(action),
                                       shortcut: shortcuts.badge("quick." + action.rawValue)) { run(action) }
@@ -166,7 +159,8 @@ struct QuickPanelView: View {
     }
     private func isEnabled(_ action: QuickAction) -> Bool {
         switch action {
-        case .screenshot,.ocr,.colorPicker,.recording: return model.captureEnabled
+        case .screenshot,.ocr,.colorPicker: return model.captureEnabled
+        case .recording: return model.recordingEnabled
         case .files: return model.filesEnabled
         default: return true
         }
@@ -205,7 +199,9 @@ private struct QuickActionButton: View {
     private var helpText: String {
         guard enabled else { return "请先在设置中启用相关模块" }
         let title = action.title + (shortcut.map { "  " + $0 } ?? "")
-        if action == .screenshot { return title + "\n空格或 ⌘T 贴图会保存并复制，点「仅贴图」保留剪贴板。\n按住空格拖动选区，方向键微调，Tab 切换长截图。" }
+        if action == .screenshot {
+            return title + "\n" + action.detail + "\n按住空格拖动选区，方向键微调。\n空格或 ⌘T 贴图会保存并复制，点「仅贴图」保留剪贴板。"
+        }
         return action.detail == action.title ? title : title + "\n" + action.detail
     }
     var body: some View {

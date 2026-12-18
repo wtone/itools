@@ -121,7 +121,7 @@ final class PinEdgeShelf: NSObject {
         endPeek()
     }
 
-    private var tint: NSColor { NSColor(srgbRed: 0.01, green: 0.49, blue: 0.4, alpha: 1) }
+    private let tint = InterfaceStyle.actionBlue
 
     private func overlay(_ frame: CGRect) -> NSPanel {
         let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)

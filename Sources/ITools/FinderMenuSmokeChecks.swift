@@ -44,6 +44,15 @@ enum FinderMenuSmokeChecks {
                 try check(apps?.items.first?.title == "使用系统默认应用" && apps?.items.last?.title == "其他应用…", "open-with lost native choices")
             }
         }
+        let finder = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        let withApp = FinderMenuBuilder(requests: store, target: callback, selector: #selector(Callback.invoke(_:)),
+                                        applicationLookup: { _ in [finder, finder] })
+            .menu(layout: FinderMenuLayout(topLevelIDs: ["open-with"]), files: selected, directory: directory)
+        let choices = withApp.items.first { $0.title == "iTools · 打开方式" }?.submenu?.items ?? []
+        let icons = choices.compactMap(\.image)
+        try check(icons.count == 1 && icons.first?.size == NSSize(width: 16, height: 16), "missing or duplicated application icon")
+        let data = try NSKeyedArchiver.archivedData(withRootObject: withApp, requiringSecureCoding: false)
+        try check(data.count < 256 * 1024, "Finder menu retained a full-size application icon")
         let empty = builder.menu(layout: .common, files: [], directory: [])
         for item in leaves(empty) {
             if let url = store.request(tag: item.tag), let encoded = FinderDirectRequest.makeURL(from: url),
@@ -68,6 +77,16 @@ enum FinderMenuSmokeChecks {
             }
         }
         let preferences = FinderMenuPreferences(persist: false)
+        let now = Date()
+        let pending = FinderExtensionState.waiting(token: "current", until: now.addingTimeInterval(60))
+        try check(FinderExtensionState.unchecked.refreshed(enabled: true) == .enabled, "extension switch alone was treated as confirmation")
+        try check(pending.refreshed(enabled: true) == pending, "returning from Finder cancelled the check")
+        try check(pending.receiving("old", at: now) == pending, "a stale click confirmed a new check")
+        try check(pending.receiving("current", at: now.addingTimeInterval(60)) == .unconfirmed, "expired click accepted")
+        let verified = pending.receiving("current", at: now)
+        try check(verified == .verified, "matching menu click did not confirm the test")
+        try check(verified.refreshed(enabled: false).refreshed(enabled: true) == .enabled, "old confirmation survived disabling the extension")
+        try check(pending.refreshed(enabled: false).receiving("current", at: now) == .disabled, "click after disabling the extension accepted")
         let saved = FinderMenuLayout.load()
         preferences.apply(.common)
         for (name, appearance) in [("finder-menu-settings", NSAppearance.Name.aqua), ("finder-menu-settings-dark", .darkAqua)] {

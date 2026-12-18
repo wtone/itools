@@ -12,6 +12,7 @@ enum SmokeChecks {
         try ScrollingCaptureSmokeChecks.run(destination: destination)
         try AnnotationInteractionSmokeChecks.run(destination: destination)
         try RegionCaptureSmokeChecks.run(destination: destination)
+        try HistoryPreviewSmokeChecks.run(destination: destination)
         try RecordingSmokeChecks.run(destination: destination)
         try WindowLayoutSmokeChecks.run()
         try ClipboardQueueSmokeChecks.run(model: model, destination: destination)

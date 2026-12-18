@@ -43,10 +43,10 @@ final class QuickResultPanel: NSPanel {
         card.layer?.masksToBounds = true
         appearance = NSAppearance(named: .aqua)
         contentView = card
-        let teal = NSColor(srgbRed: 0.01, green: 0.53, blue: 0.47, alpha: 1)
+        let actionColor = InterfaceStyle.actionBlue
         let label = NSTextField(labelWithString: title)
         label.font = .systemFont(ofSize: 12, weight: .semibold)
-        label.textColor = teal
+        label.textColor = actionColor
         label.frame = CGRect(x: 12, y: 159, width: 196, height: 20)
         card.addSubview(label)
         preview.frame = CGRect(x: 10, y: 49, width: 228, height: 106)
@@ -66,9 +66,9 @@ final class QuickResultPanel: NSPanel {
             return b
         }
         let first = button(primary, primarySymbol, 128, #selector(performPrimary))
-        first.layer?.backgroundColor = teal.cgColor; first.contentTintColor = .white
+        first.layer?.backgroundColor = actionColor.cgColor; first.contentTintColor = .white
         let second = button(secondary, secondarySymbol, 10, #selector(performSecondary))
-        second.layer?.backgroundColor = teal.withAlphaComponent(0.1).cgColor; second.contentTintColor = teal
+        second.layer?.backgroundColor = actionColor.withAlphaComponent(0.1).cgColor; second.contentTintColor = actionColor
         let dismiss = button("", "xmark", 211, #selector(dismissResult))
         dismiss.frame = CGRect(x: 212, y: 158, width: 28, height: 28)
         dismiss.setAccessibilityLabel("关闭"); dismiss.contentTintColor = .secondaryLabelColor

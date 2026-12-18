@@ -1,6 +1,6 @@
 # 菜单栏指标显示范围
 
-目标是在系统状态页选择全部菜单栏显示，或只在指定屏幕显示，并随扩展屏变化恢复可见入口。本期完整交付设置、持久化、原生菜单栏与屏幕变化处理，不增加多套指标数据或每屏独立指标配置。
+在「系统状态」选择跟随主屏、指定一块屏幕或显示在所有菜单栏。各屏共享同一份数据、指标开关和排序。
 
 ## 行为与验收
 
@@ -8,7 +8,7 @@
 - 「所有屏幕」复用已验证的原生单屏 NSStatusItem，在每块屏幕呈现同一组指标，覆盖具有系统菜单栏的显示器；镜像显示或系统未在副屏提供菜单栏时，不额外绘制覆盖窗口。
 - 「仅一个屏幕」可以跟随主屏，或选当前接入的具体显示器。保存 Core Graphics 显示器 UUID，不以显示器列表序号或当前焦点为身份。
 - 指定屏幕断开时临时回退到当前系统主屏；保留原 UUID。重新接入后恢复到指定屏幕。合盖仅剩外屏也使用当前可用屏幕。完全没有屏幕时等待下一次配置变化。
-- 设置页监听 NSApplication.didChangeScreenParametersNotification 更新选项。执行层每次从 NSScreen.screens 读取当前拓扑，沿用现有通知、工作区观察与刷新定时器，不依赖 UI 是否打开。
+- 「系统状态」页监听 NSApplication.didChangeScreenParametersNotification 更新选项。执行层每次从 NSScreen.screens 读取当前拓扑，沿用现有通知、工作区观察与刷新定时器，不依赖 UI 是否打开。
 - 范围切换即时生效；关闭全部指标后，菜单栏的「i」图标沿用同一显示范围。普通单屏、监控暂停、指标开关与内部排序不改变。
 
 ## 实现与兼容
@@ -26,9 +26,9 @@
 ```bash
 # 在仓库根目录运行
 ./scripts/test.sh
-swift build --disable-sandbox --cache-path .build/cache --scratch-path .build --configuration debug --arch arm64
+SIGN_IDENTITY=- CONFIGURATION=debug ./scripts/build.sh
 ITOOLS_SMOKE_OUTPUT="$PWD/.build/menu-display-native" \
-  .build/arm64-apple-macosx/debug/ITools --smoke-test --menu-bar-display-check --menu-bar-display-mode-check
+  ./scripts/test-ui.sh "dist/$(./scripts/target-arch.sh)/iTools.app" --menu-bar-display-check --menu-bar-display-mode-check
 ```
 
 核心测试覆盖默认兼容、所有屏幕增减、指定屏幕断开与重接、主屏变更、合盖拓扑、重启和模式切换保留目标、配置不污染指标与原生位置、测试不保存真实设置、损坏值回退。
@@ -37,6 +37,6 @@ ITOOLS_SMOKE_OUTPUT="$PWD/.build/menu-display-native" \
 
 ## 交付和回退
 
-仅涉及 itools 仓库，无跨仓依赖或数据库执行。正常构建使用 scripts/build.sh 及已有签名方式。回退为上一版应用时，新增 UserDefaults 键被旧版忽略，旧版恢复仅主屏显示；指标开关、排序和原生位置格式兼容。需要恢复默认显示策略时在设置页选择「仅一个屏幕 → 跟随系统主显示器」，不删除用户其他设置。
+仅涉及 itools 仓库，无跨仓依赖或数据库执行。上述自检使用临时签名包。需要安装时请按[本地安装说明](DEVELOPMENT.md#本地安装)复用固定身份。回退为上一版应用时，新增 UserDefaults 键被旧版忽略，旧版恢复仅主屏显示；指标开关、排序和原生位置格式兼容。需要恢复默认显示策略时在「系统状态」页选择「仅一个屏幕 → 跟随系统主显示器」，不删除用户其他设置。
 
 参考：[Apple NSScreen.screens](https://developer.apple.com/documentation/appkit/nsscreen/screens)、[显示配置变化通知](https://developer.apple.com/documentation/appkit/nsapplication/didchangescreenparametersnotification)。

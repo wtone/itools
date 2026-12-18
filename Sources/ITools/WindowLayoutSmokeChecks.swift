@@ -5,6 +5,7 @@ enum WindowLayoutSmokeChecks {
     static func run() throws {
         guard let primary = NSScreen.screens.first else { throw UserFacingError("Smoke: no display for layout preview") }
         try checkRestoreFailures()
+        try checkSnapshotTarget()
         let overlay = WindowLayoutOverlay()
         let hud = WindowLayoutUndoPanel()
         defer { overlay.orderOut(nil); hud.dismiss() }
@@ -39,6 +40,25 @@ enum WindowLayoutSmokeChecks {
             return
         }
         try runFixture()
+    }
+
+    private static func checkSnapshotTarget() throws {
+        let frame = CGRect(x: -300, y: 42, width: 270, height: 320)
+        let target: [String: Any] = [kCGWindowNumber as String: CGWindowID(10), kCGWindowOwnerPID as String: pid_t(42),
+            kCGWindowLayer as String: 0, kCGWindowName as String: "Target", kCGWindowAlpha as String: 1.0,
+            kCGWindowBounds as String: frame.dictionaryRepresentation, kCGWindowSharingState as String: CGWindowSharingType.readOnly.rawValue]
+        var sibling = target
+        sibling[kCGWindowNumber as String] = CGWindowID(11)
+        sibling[kCGWindowName as String] = "Other"
+        var protected = target
+        protected[kCGWindowSharingState as String] = CGWindowSharingType.none.rawValue
+        guard WindowLayoutSnapshot.windowID(pid: 42, frame: frame, title: "Target", windows: [sibling, target]) == 10,
+              WindowLayoutSnapshot.windowID(pid: 42, frame: frame, title: nil, windows: [sibling, target]) == nil,
+              WindowLayoutSnapshot.windowID(pid: 42, frame: frame, title: "Target", windows: [protected, sibling]) == nil,
+              WindowLayoutSnapshot.windowID(pid: 43, frame: frame, title: "Target", windows: [target]) == nil else {
+            throw UserFacingError("Smoke: layout thumbnail could select an unrelated, protected or ambiguous window")
+        }
+        print("PASS: window snapshots reject ambiguous, protected and other-process matches")
     }
 
     private static func checkRestoreFailures() throws {
@@ -114,6 +134,7 @@ enum WindowLayoutSmokeChecks {
             throw UserFacingError("Smoke: layout undo did not restore fixture")
         }
         print("PASS: synthetic AX fixture, cancel, continuous left/right preview without movement, apply and undo")
+        try checkPicker(windows, target: target, original: original, display: display)
         func toggleSecondary(open: Bool) throws -> AXUIElement {
             DistributedNotificationCenter.default().postNotificationName(
                 .init("app.itools.scrollfixturedebug.layout"), object: String(fixture.processIdentifier),
@@ -128,7 +149,15 @@ enum WindowLayoutSmokeChecks {
             throw UserFacingError("Smoke: layout fixture second window did not switch")
         }
         windows.apply(.right)
+        let pending = try showPicker(windows)
         let secondary = try toggleSecondary(open: true)
+        let secondaryFrame = try WindowService.frame(secondary)
+        if pending.isVisible { try point(at: .left, in: pending, click: true) }
+        guard !pending.isVisible, close(try WindowService.frame(secondary), secondaryFrame),
+              close(try WindowService.frame(target), display.frame(for: .right)) else {
+            throw UserFacingError("Smoke: confirming a stale picker moved a fixture after focus switched")
+        }
+        print("PASS: switching between windows of the same app invalidates the pending layout")
         windows.apply(.left)
         guard close(try WindowService.frame(secondary), display.frame(for: .left)),
               close(try WindowService.frame(target), display.frame(for: .right)) else {
@@ -141,6 +170,162 @@ enum WindowLayoutSmokeChecks {
             throw UserFacingError("Smoke: closing the second AX fixture blocked restoring the first")
         }
         print("PASS: real two-window AX fixture restores A after closing B")
+    }
+
+    private static func showPicker(_ windows: WindowService, open: (() -> Void)? = nil) throws -> WindowLayoutPicker {
+        if let open { open() } else { windows.showLayoutPicker() }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            while let event = NSApp.nextEvent(matching: .appKitDefined, until: .distantPast, inMode: .default, dequeue: true) {
+                NSApp.sendEvent(event)
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            if let picker = windows.picker, picker.isVisible, picker.hasSnapshot, picker.buttonFrame(for: .left) != nil {
+                return picker
+            }
+        }
+        throw UserFacingError("Smoke: layout picker, window thumbnail or layout controls unavailable")
+    }
+
+    private static func point(at layout: WindowLayout, in picker: WindowLayoutPicker, click: Bool = false) throws {
+        guard let frame = picker.buttonFrame(for: layout), let view = picker.contentView,
+              view.convert(view.bounds, to: nil).contains(frame), !frame.isEmpty else {
+            throw UserFacingError("Smoke: missing layout control \(layout.rawValue)")
+        }
+        func mouse(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: CGPoint(x: frame.midX, y: frame.midY), modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: picker.windowNumber,
+                               context: nil, eventNumber: 1, clickCount: type == .mouseMoved ? 0 : 1, pressure: 1)!
+        }
+        picker.sendEvent(mouse(.mouseMoved))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        guard picker.previewedLayout == layout else { throw UserFacingError("Smoke: hover did not preview \(layout.rawValue)") }
+        if click {
+            picker.sendEvent(mouse(.leftMouseDown))
+            picker.sendEvent(mouse(.leftMouseUp))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        }
+    }
+
+    private static func checkPicker(_ windows: WindowService, target: AXUIElement, original: CGRect,
+                                    display: WindowLayoutDisplay) throws {
+        let main = NSApp.windows.first { $0.identifier == AppDelegate.mainWindowID }
+        let model = AppModel(windows: windows)
+        let quickPanel = QuickPanelController(model: model)
+        model.performQuickAction = { [weak quickPanel] in quickPanel?.perform($0) }
+        var openedMain = false
+        model.showWindow = { openedMain = true }
+        let picker = try showPicker(windows) { model.performCommand("quick.splitScreen") }
+        guard !openedMain, main?.isVisible != true, model.page == .overview,
+              close(try WindowService.frame(target), original) else {
+            throw UserFacingError("Smoke: picker opened the main window or resized the fixture on entry")
+        }
+        for layout in WindowLayout.allCases {
+            try point(at: layout, in: picker)
+            guard close(try WindowService.frame(target), original) else { throw UserFacingError("Smoke: hover moved the fixture") }
+        }
+        try point(at: .right, in: picker)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        guard picker.previewedLayout == .right else { throw UserFacingError("Smoke: late hover replaced the final layout") }
+        if let path = ProcessInfo.processInfo.environment["ITOOLS_SMOKE_OUTPUT"], let view = picker.contentView {
+            view.layoutSubtreeIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw UserFacingError("Smoke: picker preview allocation failed") }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path).appendingPathComponent("window-layout-picker.png"))
+        }
+        key(53, "\u{1b}", in: picker)
+        guard !picker.isVisible, !windows.undo.isVisible, close(try WindowService.frame(target), original) else {
+            throw UserFacingError("Smoke: Esc did not discard the layout preview")
+        }
+        func checkApplied(_ panel: WindowLayoutPicker, _ layout: WindowLayout) throws {
+            guard !panel.isVisible, !openedMain, main?.isVisible != true, windows.undo.isVisible,
+                  close(try WindowService.frame(target), display.frame(for: layout)) else {
+                throw UserFacingError("Smoke: picker did not apply \(layout.rawValue) to the fixture")
+            }
+            windows.undo.button.performClick(nil)
+            guard !windows.undo.isVisible, close(try WindowService.frame(target), original) else {
+                throw UserFacingError("Smoke: picker undo did not restore the original window")
+            }
+        }
+        let next = try showPicker(windows) { model.performCommand("utility.layout") }
+        try point(at: .left, in: next, click: true)
+        try checkApplied(next, .left)
+        print("PASS: quick split and layout command open a standalone picker; all layouts preview without moving, Esc cancels, click applies and undo restores")
+
+        let arrows = try showPicker(windows)
+        try point(at: .left, in: arrows)
+        key(124, "\u{f703}", in: arrows, flags: [.function, .numericPad])
+        guard arrows.previewedLayout == .right, arrows.isVisible, !windows.undo.isVisible,
+              close(try WindowService.frame(target), original) else {
+            throw UserFacingError("Smoke: Right should only preview the half beside the hovered half")
+        }
+        key(36, "\r", in: arrows)
+        try checkApplied(arrows, .right)
+        let digit = try showPicker(windows)
+        key(83, "1", in: digit, flags: .numericPad)
+        try checkApplied(digit, .left)
+        print("PASS: hover → Right previews only, Return and keypad 1 apply to the fixture, each restores independently")
+
+        let fallback = WindowLayoutPicker(app: .current, display: display, original: original, snapshot: nil)
+        defer { fallback.close() }
+        fallback.present()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        try checkPickerKeys(fallback)
+        var cancelled = false
+        fallback.onFinish = { layout in cancelled = layout == nil }
+        try point(at: .center, in: fallback)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            fallback.sendEvent(NSEvent.mouseEvent(with: type, location: CGPoint(x: 12, y: 12), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fallback.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1)!)
+        }
+        guard cancelled, !fallback.hasSnapshot, close(try WindowService.frame(target), original) else {
+            throw UserFacingError("Smoke: no-thumbnail preview failed to cancel on outside click")
+        }
+        print("PASS: without a window image, preview still works and an outside click cancels")
+    }
+
+    private static func key(_ code: UInt16, _ text: String, in picker: WindowLayoutPicker,
+                            flags: NSEvent.ModifierFlags = [], held: Bool = false) {
+        picker.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: picker.windowNumber, context: nil,
+            characters: flags.contains(.shift) && text == "0" ? ")" : text,
+            charactersIgnoringModifiers: text, isARepeat: held, keyCode: code)!)
+    }
+
+    private static func checkPickerKeys(_ picker: WindowLayoutPicker) throws {
+        var choices: [WindowLayout?] = []
+        picker.onFinish = { choices.append($0) }
+        key(125, "\u{f701}", in: picker)
+        guard picker.previewedLayout != nil else { throw UserFacingError("Smoke: arrow failed to start layout preview") }
+        try point(at: .right, in: picker)
+        let path: [(UInt16, String, WindowLayout)] = [(123, "\u{f702}", .left), (124, "\u{f703}", .right),
+            (124, "\u{f703}", .topLeft), (125, "\u{f701}", .bottomLeft), (126, "\u{f700}", .topLeft)]
+        for (code, text, expected) in path {
+            key(code, text, in: picker, flags: [.function, .numericPad])
+            guard picker.previewedLayout == expected else { throw UserFacingError("Smoke: wrong arrow destination \(expected.rawValue)") }
+        }
+        try point(at: .middleThird, in: picker)
+        for flag: NSEvent.ModifierFlags in [.command, .control, .option, .shift] { key(18, "1", in: picker, flags: flag) }
+        key(18, "1", in: picker, held: true)
+        guard choices.isEmpty, picker.previewedLayout == .middleThird else { throw UserFacingError("Smoke: unexpected modified/repeated digit action") }
+        key(76, "\u{3}", in: picker, flags: .numericPad)
+        guard choices == [.middleThird] else { throw UserFacingError("Smoke: keypad Enter ignored the latest hover") }
+        let digits: [(String, UInt16, UInt16, WindowLayout)] = [
+            ("1", 18, 83, .left), ("2", 19, 84, .right), ("3", 20, 85, .topLeft), ("4", 21, 86, .topRight),
+            ("5", 23, 87, .bottomLeft), ("6", 22, 88, .bottomRight), ("7", 26, 89, .firstThird),
+            ("8", 28, 91, .middleThird), ("9", 25, 92, .lastThird), ("0", 29, 82, .maximize), ("0", 29, 82, .center)
+        ]
+        for (digit, row, pad, layout) in digits {
+            for code in [row, pad] {
+                choices.removeAll()
+                var flags: NSEvent.ModifierFlags = code == pad ? .numericPad : []
+                if layout == .center { flags.insert(.shift) }
+                key(code, digit, in: picker, flags: flags)
+                guard choices == [layout] else { throw UserFacingError("Smoke: wrong layout for digit code \(code), flags \(flags)") }
+            }
+        }
+        print("PASS: spatial arrows, pointer handoff, keypad Enter, all number row and keypad layouts, repeated/modified digit guards")
     }
 
     private static func close(_ a: CGRect, _ b: CGRect) -> Bool {

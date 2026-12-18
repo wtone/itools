@@ -2,146 +2,104 @@ import SwiftUI
 import AppKit
 import IToolsCore
 import AVFoundation
-import ImageIO
 
 struct CapturePage: View {
     @ObservedObject var capture: CaptureService
-    @ObservedObject var recorder: RecordingService
     @ObservedObject var shortcuts: ShortcutManager
-    @Binding var recording: Bool
-    @State private var previewURL: URL?
     @State private var editorText = CaptureTextOverlay()
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
+            PinGroupControls(capture: capture, shortcut: shortcuts.hint("capture.togglePins"))
             HStack {
-                Text("工具")
-                HoverTabs(first: "截图与标注", second: "录屏与录音", selection: $recording,
-                          allowsHover: { capture.document.editingTextID == nil })
-            }.frame(width: 340)
-            if !recording {
-                PinGroupControls(capture: capture, shortcut: shortcuts.hint("capture.togglePins"))
+                Button { capture.capture() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "viewfinder")
+                        Text("截图")
+                        ShortcutBadge(keys: shortcuts.hint("quick.screenshot"))
+                    }.fixedSize()
+                }.buttonStyle(.borderedProminent)
+                Button { capture.capture(fullScreen: true) } label: {
+                    HStack(spacing: 6) { Text("全屏"); ShortcutBadge(keys: shortcuts.hint("capture.full")) }
+                }
+                Button("延时 3 秒") { capture.capture(delay: 3) }
+                Button { capture.openImage() } label: {
+                    HStack(spacing: 6) { Text("打开图片"); ShortcutBadge(keys: shortcuts.hint("capture.open")) }
+                }
+                Menu("更多") {
+                    Button("纵向拼接图片（按文件名排序）") { capture.stitch() }
+                    Button("取色并复制 HEX") { capture.pickColor() }
+                    Button("打开截图文件夹") {
+                        NoticeCenter.shared.perform {
+                            try FileManager.default.createDirectory(at: capture.folder, withIntermediateDirectories: true)
+                            NSWorkspace.shared.open(capture.folder)
+                        }
+                    }
+                }.frame(width: 85)
+                if capture.busy { ProgressView().controlSize(.small) }
+            }.disabled(capture.busy)
+            HStack(spacing: 16) {
+                HStack(spacing: 5) { ShortcutBadge(keys: "空格"); Text("框选前选窗口") }
+                HStack(spacing: 5) { ShortcutBadge(keys: "方向键"); Text("微调选区") }
+                    .help("每次移动 1 像素，⌘ 加方向键扩大边界，⇧ 加方向键缩小边界")
+                Label("向下滚动截长图", systemImage: "arrow.down")
+                    .help("框选至少 80 × 100 点的区域，在选区内用滚轮或触控板向下滚动即可拼接")
+                HStack(spacing: 5) { ShortcutBadge(keys: "空格 / ⌘T"); Text("框选后贴图") }
+                    .help("贴图上滚轮缩放，按住 ⌘ 滚动调节透明度，双击恢复")
+            }.font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary)
+            if capture.document.image != nil { EditorView(capture: capture, document: capture.document, imageText: editorText).padding(16).instrumentSurface() }
+            else { EmptyState(icon: "viewfinder", title: "从一张截图开始", detail: "框选后可直接标注，按回车保存并复制，按 Esc 取消。滚动时点「标注」可暂停并编辑长图。") }
+            if capture.recognitionOutdated {
                 HStack {
-                    Button { capture.capture() } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "viewfinder")
-                            Text("截图")
-                            ShortcutBadge(keys: shortcuts.hint("quick.screenshot"))
-                        }.fixedSize()
-                    }.buttonStyle(.borderedProminent)
-                    Button { capture.capture(fullScreen: true) } label: {
-                        HStack(spacing: 6) { Text("全屏"); ShortcutBadge(keys: shortcuts.hint("capture.full")) }
-                    }
-                    Button("延时 3 秒") { capture.capture(delay: 3) }
-                    Button { capture.openImage() } label: {
-                        HStack(spacing: 6) { Text("打开图片"); ShortcutBadge(keys: shortcuts.hint("capture.open")) }
-                    }
-                    Menu("更多") {
-                        Button("纵向拼接图片（按文件名排序）") { capture.stitch() }
-                        Button("取色并复制 HEX") { capture.pickColor() }
-                        Button("打开截图文件夹") {
-                            NoticeCenter.shared.perform {
-                                try FileManager.default.createDirectory(at: capture.folder, withIntermediateDirectories: true)
-                                NSWorkspace.shared.open(capture.folder)
-                            }
-                        }
-                    }.frame(width: 85)
-                    if capture.busy { ProgressView().controlSize(.small) }
-                }.disabled(capture.busy)
-                HStack(spacing: 16) {
-                    HStack(spacing: 5) { ShortcutBadge(keys: "空格"); Text("框选前选窗口") }
-                    HStack(spacing: 5) { ShortcutBadge(keys: "方向键"); Text("微调选区") }
-                        .help("每次移动 1 像素，⌘ 加方向键扩大边界，⇧ 加方向键缩小边界")
-                    HStack(spacing: 5) { ShortcutBadge(keys: "Tab"); Text("切换长截图") }
-                    HStack(spacing: 5) { ShortcutBadge(keys: "空格 / ⌘T"); Text("框选后贴图") }
-                        .help("贴图上滚轮缩放，按住 ⌘ 滚动调节透明度，双击恢复")
-                }.font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary)
-                if capture.document.image != nil { EditorView(capture: capture, document: capture.document, imageText: editorText).padding(16).instrumentSurface() }
-                else { EmptyState(icon: "viewfinder", title: "从一张截图开始", detail: "框选后可直接标注，按 Esc 取消。长截图时点「标注」可编辑长图。") }
-                if capture.recognitionOutdated {
+                    Label("图片已修改，原识别结果已失效", systemImage: "text.viewfinder")
+                    Spacer()
+                    Button("重新识别") { capture.recognize() }.disabled(capture.busy)
+                }.padding(14).instrumentSurface()
+            } else if !capture.recognizedText.isEmpty {
+                let revision = capture.editorRevision
+                SectionBlock(title: "识别结果", detail: "点按文字行核对原图 · 下划线提示易混字符") {
+                    CaptureReviewEditor(text: Binding(get: { capture.recognizedText }, set: { capture.editRecognizedText($0, revision: revision) }),
+                                        boxes: capture.recognitionBoxes, highlight: editorText.review)
+                        .id(revision).frame(height: 120).border(Color.secondary.opacity(0.2))
                     HStack {
-                        Label("图片已修改，原识别结果已失效", systemImage: "text.viewfinder")
-                        Spacer()
-                        Button("重新识别") { capture.recognize() }.disabled(capture.busy)
-                    }.padding(14).instrumentSurface()
-                } else if !capture.recognizedText.isEmpty {
-                    let revision = capture.editorRevision
-                    SectionBlock(title: "识别结果", detail: "点按文字行核对原图 · 下划线提示易混字符") {
-                        CaptureReviewEditor(text: Binding(get: { capture.recognizedText }, set: { capture.editRecognizedText($0, revision: revision) }),
-                                            boxes: capture.recognitionBoxes, highlight: editorText.review)
-                            .id(revision).frame(height: 120).border(Color.secondary.opacity(0.2))
-                        HStack {
-                            Button("复制文字") {
-                                guard revision == capture.editorRevision, !capture.recognizedText.isEmpty else { return }
-                                copyText(capture.recognizedText)
+                        Button("复制文字") {
+                            guard revision == capture.editorRevision, !capture.recognizedText.isEmpty else { return }
+                            copyText(capture.recognizedText)
+                        }
+                        Button("翻译") { capture.showRecognitionResult(translate: true) }
+                    }
+                }
+            }
+            if let draft = capture.previousTextDraft {
+                DisclosureGroup("查看修改前的手动草稿（可能包含已遮盖内容）") {
+                    Text(draft).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    Button("丢弃旧草稿") { capture.previousTextDraft = nil }
+                }.padding(14).instrumentSurface()
+            }
+            if !capture.pickedColor.isEmpty { Text("最近取色：" + capture.pickedColor).font(.system(size: 12)).textSelection(.enabled) }
+            if !capture.recent.isEmpty {
+                SectionBlock(title: "最近截图", detail: "悬停预览 · 空格贴图 · 单击编辑") {
+                    GlassScrollView(.horizontal) {
+                        LazyHStack(spacing: 12) {
+                            ForEach(Array(capture.recent.prefix(12)), id: \.self) { url in
+                                Button { capture.openImage(url) } label: {
+                                    VStack {
+                                        HistoryThumbnail(source: .capture(url), width: 116, height: 72)
+                                        Text(url.lastPathComponent).font(.system(size: 9)).lineLimit(1).frame(width: 116)
+                                    }
+                                }.buttonStyle(.plain)
+                                    .background(HistoryPreviewTarget(source: .capture(url)) { frame in
+                                        guard !capture.busy, capture.recent.contains(url) else { return }
+                                        _ = capture.pinRecentImage(url, from: frame)
+                                    })
                             }
-                            Button("翻译") { capture.showRecognitionResult(translate: true) }
                         }
                     }
                 }
-                if let draft = capture.previousTextDraft {
-                    DisclosureGroup("查看修改前的手动草稿（可能包含已遮盖内容）") {
-                        Text(draft).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                        Button("丢弃旧草稿") { capture.previousTextDraft = nil }
-                    }.padding(14).instrumentSurface()
-                }
-                if !capture.pickedColor.isEmpty { Text("最近取色：" + capture.pickedColor).font(.system(size: 12)).textSelection(.enabled) }
-                if !capture.recent.isEmpty {
-                    SectionBlock(title: "最近截图") {
-                        GlassScrollView(.horizontal) {
-                            LazyHStack(spacing: 12) {
-                                ForEach(Array(capture.recent.prefix(12)), id: \.self) { url in
-                                    Button { previewURL = nil; capture.openImage(url) } label: {
-                                        VStack {
-                                            RecentCaptureImage(url: url, width: 116, height: 72)
-                                            Text(url.lastPathComponent).font(.system(size: 9)).lineLimit(1).frame(width: 116)
-                                        }
-                                    }.buttonStyle(.plain)
-                                        .modifier(HoverNavigation(delay: 160) { previewURL = url })
-                                        .onHover { inside in if !inside && previewURL == url { previewURL = nil } }
-                                        .onDisappear { if previewURL == url { previewURL = nil } }
-                                }
-                            }
-                        }
-                    }.overlay(alignment: .top) {
-                        if let url = previewURL {
-                            RecentCaptureImage(url: url, width: 320, height: 184)
-                                .id(url).padding(8)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                                .shadow(color: .black.opacity(0.2), radius: 10, y: 3)
-                                .offset(y: -204).allowsHitTesting(false)
-                        }
-                    }
-                }
-            } else { RecordingPage(service: recorder) }
+            }
         }
     }
 }
 
-private struct RecentCaptureImage: View {
-    let url: URL
-    let width: CGFloat
-    let height: CGFloat
-    @State private var thumbnail: CGImage?
-
-    var body: some View {
-        Group {
-            if let thumbnail {
-                Image(decorative: thumbnail, scale: 2).resizable().scaledToFit()
-            } else { Image(systemName: "photo").foregroundColor(.secondary) }
-        }.frame(width: width, height: height)
-            .task(id: url) {
-                let image = await Task.detached(priority: .utility) { [url, width] () -> CGImage? in
-                    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-                    return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: Int(width * 2)
-                    ] as CFDictionary)
-                }.value
-                if !Task.isCancelled { thumbnail = image }
-            }
-    }
-}
 enum CaptureRecognitionPanel {
     static func setResult(_ result: CaptureTextResult, in panel: FloatingToolPanel, owner: NSWindow? = nil) {
         let previousFrame = panel.styleMask.contains(.resizable) ? panel.frame : nil
@@ -262,11 +220,10 @@ struct EditorView: View {
                                 if tool == .text { Text("T").font(.system(size: 17, weight: .semibold, design: .serif)) }
                                 else { Image(systemName: tool.icon) }
                             }.frame(width: 25, height: 23)
-                                .foregroundColor(document.interactionTool == tool ?
-                                    (colorScheme == .dark ? CaptureStyle.green : CaptureStyle.active) :
+                                .foregroundColor(document.interactionTool == tool ? accent :
                                     colorScheme == .dark ? .primary : CaptureStyle.tool)
                                 .overlay(RoundedRectangle(cornerRadius: 5)
-                                    .strokeBorder(document.interactionTool == tool ? Color.primary : .clear, lineWidth: 1))
+                                    .strokeBorder(document.interactionTool == tool ? accent : .clear, lineWidth: 1))
                         }.help(tool.rawValue).accessibilityLabel(tool.rawValue)
                             .modifier(HoverNavigation(delay: 125) { document.hoverTool(tool) })
                             .accessibilityAddTraits(document.interactionTool == tool ? .isSelected : [])
@@ -313,98 +270,12 @@ struct EditorView: View {
                 CaptureTextButtons(overlay: imageText).labelStyle(.titleOnly)
                 Button("文字与二维码") { capture.recognize() }.disabled(capture.busy)
                 Button("贴图") { capture.pin() }.help("图片画布获得焦点时，按空格贴图")
-                Button("完成并复制") { capture.copyImage() }.buttonStyle(.borderedProminent).disabled(capture.busy)
+                CaptureCopyButton { capture.copyImage() }.disabled(capture.busy)
                 Button("导出…") { capture.exportImage() }
             }
         }
     }
 }
-struct RecordingPage: View {
-    @ObservedObject var service: RecordingService
-    var body: some View {
-        VStack(alignment: .leading, spacing: 25) {
-            HStack(spacing: 16) {
-                Image(systemName: service.state == .recording ? "record.circle.fill" : "record.circle")
-                    .font(.system(size: 42)).foregroundColor(service.isActive ? .red : accent)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(service.state.rawValue).font(.system(size: 21, weight: .medium))
-                    Text(service.elapsedLabel)
-                        .font(.system(size: 15)).monospacedDigit().foregroundColor(.secondary)
-                }
-                Spacer()
-                if service.isActive {
-                    Button(service.state == .paused ? "继续" : "暂停") { service.pauseResume() }
-                        .disabled(service.state != .recording && service.state != .paused)
-                    Button(service.state == .preparing ? "取消准备" : "停止并保存") { service.stop() }
-                        .buttonStyle(.borderedProminent).disabled(service.state == .stopping)
-                }
-            }.padding(20).instrumentSurface()
-            VStack(alignment: .leading, spacing: 17) {
-                HStack {
-                    Picker("帧率", selection: $service.fps) { Text("15 fps · 省资源").tag(15); Text("30 fps · 日常").tag(30); Text("60 fps · 流畅").tag(60) }.frame(width: 255)
-                    Toggle("显示鼠标", isOn: $service.showCursor)
-                }
-                Toggle("同时录制音频输入", isOn: $service.microphone)
-                Picker("音频设备", selection: $service.deviceID) {
-                    Text("系统默认输入").tag("")
-                    ForEach(service.audioDevices, id: \.uniqueID) { device in Text(device.localizedName).tag(device.uniqueID) }
-                }.frame(maxWidth: 440)
-                Text("如需录制系统声音，可选择已安装的虚拟音频输入。此版本不会自动安装音频驱动。").font(.system(size: 12)).foregroundColor(.secondary)
-                HStack {
-                    Button("录制主屏幕…") { service.start() }.buttonStyle(.borderedProminent)
-                    Button("选择录屏区域…") { service.selectRegion() }
-                    Button("仅录音…") { service.start(audioOnly: true) }
-                }
-            }.disabled(service.isActive)
-            Divider()
-            SectionBlock(title: "视频处理", detail: "全部在本机处理") {
-                HStack {
-                    Button("视频转 GIF…") { service.convertGIF() }
-                    Button("裁剪视频时段…") { service.exportVideo(trim: true) }
-                    Button("压缩为 720p…") { service.exportVideo(trim: false) }
-                    if service.converting { ProgressView().controlSize(.small) }
-                }.disabled(service.converting)
-                Text("GIF 支持 30 秒以内视频，输出 10 fps、最长边 720px。").font(.system(size: 11)).foregroundColor(.secondary)
-            }
-            switch service.outcome {
-            case .saved(let url):
-                HStack {
-                    Image(systemName: "checkmark.circle").foregroundColor(.green)
-                    Text(url.lastPathComponent).lineLimit(1); Spacer()
-                    fileActions(url, playable: true)
-                }
-            case .retained(let url, let reason, let playable, _):
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(reason.rawValue, systemImage: "exclamationmark.triangle.fill").foregroundColor(.orange)
-                    Text(playable ? "原件已保留，请先播放检查，再另存副本。" : "原件已保留，但无法确认可播放。请在访达中检查文件。")
-                        .foregroundColor(.secondary).font(.system(size: 12))
-                    HStack {
-                        Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle).help(url.path)
-                        Spacer()
-                        if playable {
-                            Button("另存副本…") { service.saveRecoveryCopy() }.disabled(service.converting || service.isActive)
-                        }
-                        fileActions(url, playable: playable)
-                    }
-                }
-            case .failed:
-                Label("录制失败，未生成文件", systemImage: "exclamationmark.triangle.fill").foregroundColor(.orange)
-            case nil: EmptyView()
-            }
-        }
-    }
-
-    @ViewBuilder private func fileActions(_ url: URL, playable: Bool) -> some View {
-        if playable {
-            if url.pathExtension.lowercased() == "mov" {
-                Button("裁剪副本") { service.showTrim(url) }.disabled(service.converting || service.isActive)
-            }
-            Button("打开") { NSWorkspace.shared.open(url) }
-        }
-        Button("在访达显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-    }
-}
-
 struct PinGroupControls: View {
     @ObservedObject var capture: CaptureService
     let shortcut: String?

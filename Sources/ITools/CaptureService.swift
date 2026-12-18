@@ -35,7 +35,7 @@ final class CaptureService: ObservableObject {
     @Published var busy = false
     @Published var recent: [URL] = []
     @Published var pickedColor = ""
-    private(set) var scrollingController: ScrollingCaptureController?
+    var scrollingController: ScrollingCaptureController? { regionController?.scrollingController }
     private var regionController: RegionCaptureController?
     private var process: Process?
     @Published private(set) var pins: [PinnedImagePanel] = []
@@ -93,21 +93,16 @@ final class CaptureService: ObservableObject {
         recognitionPanel?.close()
         busy = true
         if !fullScreen {
-            let visiblePins = pins.filter(\.isVisible)
             let controller = RegionCaptureController(); regionController = controller
             controller.begin(delay: delay, allowScrolling: !ocr) { [weak self] result in
                 guard let self = self else { return }
                 self.regionController = nil
                 guard let result = result else { self.busy = false; NoticeCenter.shared.success("已取消截图，原图片和剪贴板保留"); return }
-                if case let .scrolling(displayID, pixels, document, disposition, target, initialWheel, releaseSelection) = result {
-                    self.startLongCapture(document: document, disposition: disposition, pasteboard: pasteboard, visiblePins: visiblePins, displayID: displayID,
-                                          pixels: pixels, target: target, initialWheel: initialWheel, releaseSelection: releaseSelection)
-                    return
-                }
-                guard case let .region(document, disposition, frame) = result else { return }
+                let document = result.document, disposition = result.disposition
                 self.busy = false
                 do {
-                    try self.acceptRegionCapture(document, disposition: disposition, pasteboard: pasteboard, sourceFrame: frame, showResult: !ocr)
+                    try self.acceptRegionCapture(document, scrollingFrames: result.scrollingFrames, disposition: disposition,
+                                                 pasteboard: pasteboard, sourceFrame: result.frame, showResult: !ocr)
                     if ocr && disposition != .recognitionOnly { self.recognize(presentResult: true, source: document) }
                 } catch {
                     if disposition != .temporaryPin, disposition != .recognitionOnly, self.document !== document { self.receiveCapture(document, saved: false) }
@@ -219,25 +214,6 @@ final class CaptureService: ObservableObject {
         receiveCapture(result, saved: true)
         return Self.copyImage(result.render(), to: pasteboard) ? result : nil
     }
-    private func startLongCapture(document: AnnotationDocument, disposition: CaptureDisposition, pasteboard: NSPasteboard, visiblePins: [PinnedImagePanel],
-                                  displayID: CGDirectDisplayID, pixels: CGRect,
-                                  target: ScrollingCaptureController.CaptureWindowTarget?, initialWheel: CGEvent?, releaseSelection: @escaping () -> Void) {
-        let controller = ScrollingCaptureController(document: document, disposition: disposition); scrollingController = controller
-        let completion: (ScrollingCaptureController.Output?) -> Void = { [weak self] result in
-            guard let self = self else { return }
-            self.busy = false; self.scrollingController = nil
-            visiblePins.forEach { $0.orderFrontRegardless() }
-            guard let result = result else { NoticeCenter.shared.success("已取消长截图，原图片和剪贴板保留"); return }
-            let frame = NSScreen.screens.compactMap(\.captureGeometry).first { $0.id == displayID }?.globalPoints(from: pixels)
-            do { try self.acceptRegionCapture(result.document, scrollingFrames: result.frames, disposition: result.disposition, pasteboard: pasteboard, sourceFrame: frame) }
-            catch {
-                if result.disposition != .temporaryPin, self.document !== result.document { self.receiveCapture(result.document, saved: false) }
-                NoticeCenter.shared.report(error)
-            }
-        }
-        controller.selectExisting(displayID: displayID, pixels: pixels,
-                                  preferredTarget: target, initialWheel: initialWheel, releaseSelection: releaseSelection, completion: completion)
-    }
     func cancelLongCapture() { scrollingController?.cancel() }
     func openImage(_ url: URL? = nil) {
         guard !busy else { return }
@@ -321,9 +297,17 @@ final class CaptureService: ObservableObject {
     func pin(temporary: Bool) {
         let disposition: CaptureDisposition = temporary ? .temporaryPin : .pin
         if let region = regionController { region.pinSelection(as: disposition); return }
-        if let scrolling = scrollingController { scrolling.pinSelection(as: disposition); return }
         guard let image = document.render() else { return }
         showPin(image, source: document, temporary: temporary)
+    }
+    @discardableResult
+    func pinRecentImage(_ url: URL, from frame: CGRect) -> Bool {
+        guard let image = NSImage(contentsOf: url), image.isValid else {
+            NoticeCenter.shared.report(UserFacingError("无法打开这张截图，文件可能已移动或删除。"))
+            return false
+        }
+        showPin(image, source: AnnotationDocument(image: image), from: frame)
+        return true
     }
     func pinClipboardImage(_ entry: ClipEntry, from frame: CGRect) -> Bool {
         guard entry.kind == .image, let data = entry.payload.first?.data, let original = NSImage(data: data),
@@ -347,12 +331,7 @@ final class CaptureService: ObservableObject {
         pinList?.close()
         let panel = PinnedImagePanel(image: image, source: source, pasteboard: pasteboard, sourceFrame: frame, temporary: temporary)
         panel.listNumber = (pins.last?.listNumber ?? 0) + 1
-        if overSource, let frame, let visible = panel.screen?.visibleFrame {
-            let size = panel.frame.size
-            panel.setFrameOrigin(CGPoint(x: min(visible.maxX - size.width, max(visible.minX, frame.midX - size.width / 2)),
-                                         y: min(visible.maxY - size.height, max(visible.minY, frame.midY - size.height / 2))))
-        }
-        panel.place(among: pins)
+        panel.place(among: pins, over: overSource ? frame : nil)
         panel.onClose = { [weak self, weak panel] in
             guard let self, let panel else { return }
             self.pinList?.close()

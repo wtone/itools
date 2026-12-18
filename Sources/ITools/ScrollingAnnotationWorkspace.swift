@@ -72,7 +72,8 @@ private struct ScrollingAnnotationToolbar: View {
 
     var body: some View {
         CaptureAnnotationTools(document: document, pixelScale: pixelScale, overlay: overlay,
-                               hint: hint, completeTitle: completeTitle, complete: complete, cancel: cancel) {
+                               hint: hint, completeTitle: completeTitle, returnsToSelection: isCapture,
+                               complete: complete, cancel: cancel) {
             switch mode {
             case .capture(_, _, let resume, _):
                 Text("长图标注").font(.system(size: 12, weight: .semibold))
@@ -95,25 +96,29 @@ private struct ScrollingAnnotationToolbar: View {
             case .result(let pin):
                 Button(action: pin) { CapturePinLabel() }.help("保存、复制并贴到屏幕（空格或 ⌘T）")
             case .pinned(let completeAndCopy):
-                Button(action: completeAndCopy) { Label("完成并复制", systemImage: "doc.on.doc") }
-                    .help("更新贴图并复制到剪贴板")
+                CaptureCopyButton(hint: "更新贴图并复制到剪贴板", action: completeAndCopy)
             }
         }
+    }
+
+    private var isCapture: Bool {
+        if case .capture = mode { return true }
+        return false
     }
 
     private var hint: String {
         switch mode {
         case .capture(let frames, let disposition, _, _):
             return disposition == .temporaryPin ? "已暂停 · \(frames) 段 · 不保存、不复制" :
-                "已暂停 · \(frames) 段 · \(Int(document.image?.size.height ?? 0)) px"
+                "\(frames) 段 · \(Int(document.image?.size.height ?? 0)) px · 回车完成 · Esc 继续"
         case .pinned: return "仅更新当前贴图 · Esc 放弃修改"
         case .result: return "保存副本 · 空格贴图 · Esc 取消"
         }
     }
-    private var completeTitle: String {
+    private var completeTitle: String? {
         if case .pinned = mode { return "完成" }
         if case .capture(_, .temporaryPin, _, _) = mode { return "仅贴图 空格" }
         if case .capture(_, .pin, _, _) = mode { return "完成并贴图 空格" }
-        return "完成并复制"
+        return nil
     }
 }

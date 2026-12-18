@@ -58,7 +58,7 @@ public enum ShortcutDirectory {
         if ["quick.screenshot", "quick.ocr", "quick.colorPicker", "capture.full", "capture.delay"].contains(id) { return (.capture, "截图与识别") }
         if id.hasPrefix("mark.") || id == "capture.undo" { return (.capture, "标注工具") }
         if id.hasPrefix("capture.") { return (.capture, "图片处理") }
-        if ["quick.recording", "record.full", "record.region", "record.audio"].contains(id) { return (.recording, "开始录制") }
+        if ["quick.recording", "record.full", "record.region", "record.window", "record.audio"].contains(id) { return (.recording, "开始录制") }
         if ["record.pause", "record.stop"].contains(id) { return (.recording, "录制控制") }
         if id.hasPrefix("record.") { return (.recording, "导出与转换") }
         if id.hasPrefix("file.") { return (.files, action.group.replacingOccurrences(of: "文件 · ", with: "")) }

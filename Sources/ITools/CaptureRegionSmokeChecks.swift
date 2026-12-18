@@ -12,7 +12,7 @@ enum CaptureRegionSmokeChecks {
             }
             return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
         }
-        let ratio = (luminance(CaptureStyle.green) + 0.05) / (luminance(CaptureStyle.ink) + 0.05)
+        let ratio = (luminance(.white) + 0.05) / (luminance(CaptureStyle.action) + 0.05)
         guard ratio >= 4.5 else { throw UserFacingError("Smoke: capture action contrast below 4.5") }
         print(String(format: "PASS: capture and recording action contrast %.2f:1", ratio))
         let displays = [

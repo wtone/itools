@@ -1,5 +1,37 @@
 import Foundation
 
+public enum FinderMenuVerification {
+    public static let duration: TimeInterval = 60
+    public static let notification = Notification.Name("app.itools.mac.finder-menu.verified")
+    private static let key = "menuVerification" as CFString
+    private static let domain = FinderMenuLayout.preferenceDomain as CFString
+
+    public static func begin() -> String? {
+        let token = UUID().uuidString
+        let challenge = ["token": token, "expires": Date().addingTimeInterval(duration)] as CFDictionary
+        CFPreferencesSetAppValue(key, challenge, domain)
+        guard CFPreferencesAppSynchronize(domain) else {
+            CFPreferencesSetAppValue(key, nil, domain)
+            return nil
+        }
+        return token
+    }
+
+    // FinderMenuLayout.load() already synchronizes this domain for each new menu.
+    public static var activeToken: String? {
+        guard let request = CFPreferencesCopyAppValue(key, domain) as? [String: Any],
+              let expiry = request["expires"] as? Date, expiry > Date() else { return nil }
+        return request["token"] as? String
+    }
+
+    public static func end(_ token: String) {
+        guard let request = CFPreferencesCopyAppValue(key, domain) as? [String: Any],
+              request["token"] as? String == token else { return }
+        CFPreferencesSetAppValue(key, nil, domain)
+        CFPreferencesAppSynchronize(domain)
+    }
+}
+
 public struct FinderMenuLayout: Equatable {
     public static let preferenceDomain = "app.itools.mac.finder-menu"
     public static let preferenceKey = "topLevelActionIDs"

@@ -17,6 +17,12 @@ struct HoverTraversal {
     static func canSwitch(firstResponder: NSResponder?, pressedButtons: Int) -> Bool {
         pressedButtons == 0 && (firstResponder as? NSTextView)?.hasMarkedText() != true
     }
+
+    static var activeWindow: NSWindow? {
+        guard let window = NSApp.keyWindow, window.isVisible, window.attachedSheet == nil,
+              canSwitch(firstResponder: window.firstResponder, pressedButtons: NSEvent.pressedMouseButtons) else { return nil }
+        return window
+    }
 }
 
 struct HoverNavigation: ViewModifier {
@@ -29,10 +35,8 @@ struct HoverNavigation: ViewModifier {
     @MainActor private static var lastExit: HoverTraversal?
 
     private var activeWindow: Int? {
-        guard allowed, enabled, activeState == .key,
-              let window = NSApp.keyWindow, window.isVisible, window.attachedSheet == nil,
-              HoverTraversal.canSwitch(firstResponder: window.firstResponder, pressedButtons: NSEvent.pressedMouseButtons) else { return nil }
-        return window.windowNumber
+        guard allowed, enabled, activeState == .key else { return nil }
+        return HoverTraversal.activeWindow?.windowNumber
     }
 
     func body(content: Content) -> some View {

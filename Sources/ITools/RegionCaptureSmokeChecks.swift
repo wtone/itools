@@ -3,12 +3,13 @@ import IToolsCore
 
 enum RegionCaptureSmokeChecks {
     static func wheel(in window: NSWindow, at point: CGPoint, units: CGScrollEventUnit = .pixel,
-                      y: Int32 = -120, x: Int32 = 0) -> NSEvent {
+                      y: Int32 = -120, x: Int32 = 0, flags: CGEventFlags = [], momentum: Bool = false) -> NSEvent {
         let screenPoint = window.convertPoint(toScreen: point)
         let wheel = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
                             wheel1: y, wheel2: x, wheel3: 0)!
         wheel.location = CGPoint(x: screenPoint.x, y: NSScreen.screens[0].frame.maxY - screenPoint.y)
-        wheel.flags = []
+        wheel.flags = flags
+        if momentum { wheel.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 1) }
         return NSEvent(cgEvent: wheel)!
     }
 
@@ -133,6 +134,7 @@ enum RegionCaptureSmokeChecks {
         }
         view.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 600, y: 450)))
         view.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 100, y: 200)))
+        guard view.scrollPrompt == nil else { throw UserFacingError("Smoke: scroll prompt covered an unfinished selection") }
         view.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 100, y: 200)))
         let initial = CGRect(x: 200, y: 400, width: 1000, height: 500)
         guard view.document.captureRegion == initial, !completed, view.acceptsFirstMouse(for: nil), !view.canvas.isHidden else {
@@ -143,13 +145,17 @@ enum RegionCaptureSmokeChecks {
                                    windowNumber: window.windowNumber, context: nil, characters: "\t",
                                    charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!
         let center = CGPoint(x: 350, y: 325)
+        guard let prompt = view.scrollPrompt, prompt.frame.midX == center.x, prompt.frame.midY == center.y,
+              view.hitTest(center) === view.canvas else {
+            throw UserFacingError("Smoke: scroll prompt is off center or intercepts the canvas")
+        }
         var handoff: (CGDirectDisplayID, CGRect, CGFloat)?
         view.onScroll = { id, pixels, _, disposition, event in
             if let event, let wheel = NSEvent(cgEvent: event), disposition == .saveAndCopy { handoff = (id, pixels, wheel.scrollingDeltaY) }
         }
-        view.canvas.scrollWheel(with: wheel(in: window, at: center))
-        guard handoff == nil else { throw UserFacingError("Smoke: wheel started long capture in region mode") }
-        guard view.handleCaptureShortcut(tab), view.mode.scrolling else { throw UserFacingError("Smoke: Tab did not switch to scrolling mode") }
+        guard !view.handleCaptureShortcut(tab), view.document.captureRegion == initial else {
+            throw UserFacingError("Smoke: Tab still toggled capture modes")
+        }
         try preview("region-scroll-tab")
         let localSelection = view.selection!
         let localToolbar = RegionCaptureWorkspace.toolbarFrame(selection: localSelection, bounds: view.bounds)
@@ -160,25 +166,54 @@ enum RegionCaptureSmokeChecks {
                 throw UserFacingError("Smoke: capture toolbar moved when starting on an extended display")
             }
         }
-        print("PASS: scrolling controls retain the selected toolbar position across multiple displays")
-        for width: CGFloat in [120, 185, 186, 240] {
+        print("PASS: unified capture toolbar retains the selected position across multiple displays")
+        for width: CGFloat in [80, 120, 175, 176, 240] {
             for x in [0, (view.bounds.width-width)/2, view.bounds.width-width] {
                 let rect = CGRect(x: x, y: 200, width: width, height: 150)
-                let hint = RegionCaptureWorkspace.scrollPromptFrame(selection: rect, bounds: view.bounds)
                 let bar = RegionCaptureWorkspace.toolbarFrame(selection: rect, bounds: view.bounds)
-                guard view.bounds.contains(hint), !bar.intersects(hint),
-                      width == 240 ? rect.contains(hint) : !rect.intersects(hint) else {
-                    throw UserFacingError("Smoke: scroll guidance covers the narrow selection or the toolbar")
+                view.document.captureRegion = CGRect(x: x * 2, y: 400, width: width * 2, height: 300)
+                view.refreshSelection()
+                guard view.bounds.contains(bar), !bar.intersects(rect), let hint = view.scrollPrompt?.frame,
+                      rect.contains(hint), hint.midX == rect.midX, hint.midY == rect.midY else {
+                    throw UserFacingError("Smoke: toolbar or centered prompt misplaced in a narrow selection")
                 }
             }
         }
-        print("PASS: scrolling guidance stays visible at 120, 185, 186 and 240 pt including screen edges")
+        view.document.tool = .arrow
+        view.refreshSelection()
+        guard view.scrollPrompt == nil else { throw UserFacingError("Smoke: scroll prompt covered annotations") }
+        view.document.tool = .select
+        print("PASS: scroll prompt centered in normal and narrow selections, passes through pointer events and hides during annotation")
+        // A toolbar can sit inside a very tall selection. Scrolling over it must not scroll the source.
+        view.document.captureRegion = CGRect(origin: .zero, size: view.document.image!.size)
+        view.refreshSelection()
+        let inside = RegionCaptureWorkspace.toolbarFrame(selection: view.selection!, bounds: view.bounds)
+        view.scrollWheel(with: wheel(in: window, at: CGPoint(x: inside.midX, y: inside.midY)))
+        view.document.captureRegion = initial
+        view.refreshSelection()
         view.scrollWheel(with: wheel(in: window, at: .zero))
         view.canvas.scrollWheel(with: wheel(in: window, at: center, y: 0, x: -120))
         view.canvas.scrollWheel(with: wheel(in: window, at: center, y: -10, x: 120))
-        guard handoff == nil else { throw UserFacingError("Smoke: outside or horizontal scroll started capture") }
+        for flags in [CGEventFlags.maskCommand, .maskControl, .maskAlternate, .maskShift] {
+            view.canvas.scrollWheel(with: wheel(in: window, at: center, flags: flags))
+        }
+        let inertial = wheel(in: window, at: center, momentum: true)
+        view.canvas.scrollWheel(with: inertial)
+        guard !inertial.momentumPhase.isEmpty, handoff == nil else {
+            throw UserFacingError("Smoke: toolbar, outside, horizontal, modified or momentum wheel started capture")
+        }
+        view.canvas.scrollWheel(with: wheel(in: window, at: center, y: -1))
+        view.canvas.scrollWheel(with: wheel(in: window, at: center, y: 1))
+        view.canvas.scrollWheel(with: wheel(in: window, at: center, y: -5))
+        view.canvas.scrollWheel(with: wheel(in: window, at: center, y: -6))
+        guard handoff == nil else { throw UserFacingError("Smoke: trackpad jitter or a reversed gesture started capture") }
+        view.canvas.scrollWheel(with: wheel(in: window, at: center, y: -1))
+        guard handoff?.1 == initial, handoff?.2 == -12, view.scrollPrompt == nil else {
+            throw UserFacingError("Smoke: precise wheel lost accumulated motion at the 12-point threshold")
+        }
+        handoff = nil
         for units in [CGScrollEventUnit.line, .pixel] {
-            let step: Int32 = units == .line ? 3 : 120
+            let step: Int32 = units == .line ? 1 : 120
             view.canvas.scrollWheel(with: wheel(in: window, at: center, units: units, y: step))
             guard handoff == nil else { throw UserFacingError("Smoke: upward scroll started capture") }
             let down = wheel(in: window, at: center, units: units, y: -step)
@@ -188,32 +223,31 @@ enum RegionCaptureSmokeChecks {
             }
             handoff = nil
         }
-        guard view.handleCaptureShortcut(tab), !view.mode.scrolling, view.document.captureRegion == initial else {
-            throw UserFacingError("Smoke: switching modes lost selection")
-        }
-        let ocr = RegionCaptureWorkspace(display: displays[0], snapshot: images[0], allowScrolling: false)
+        let ocrWindow = RegionCaptureController.makeWindows(displays: [displays[0]], snapshots: [images[0]], allowScrolling: false)[0]
+        defer { ocrWindow.close() }
+        let ocr = ocrWindow.contentView as! RegionCaptureWorkspace
         ocr.document.captureRegion = initial
-        guard !ocr.handleCaptureShortcut(tab), !ocr.mode.scrolling else { throw UserFacingError("Smoke: OCR switched into scrolling mode") }
-        print("PASS: only downward line and pixel events inside a long selection start capture and preserve the original delta; region and OCR stay isolated")
+        ocr.refreshSelection()
+        ocr.onScroll = view.onScroll
+        ocr.canvas.scrollWheel(with: wheel(in: ocrWindow, at: center))
+        guard !ocr.handleCaptureShortcut(tab), handoff == nil, ocr.scrollPrompt == nil else { throw UserFacingError("Smoke: OCR offered scrolling capture") }
+        print("PASS: wheel starts capture without Tab, preserves the first tick or accumulated 12-point gesture, skips jitter, momentum, modifiers, toolbar, horizontal motion and OCR")
 
         func arrow(_ key: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                              windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
                              isARepeat: false, keyCode: key)!
         }
-        for scrolling in [true, false] {
-            view.mode.scrolling = scrolling
-            guard view.handleCaptureShortcut(arrow(124)), view.document.captureRegion == initial.offsetBy(dx: 1, dy: 0),
-                  view.handleCaptureShortcut(arrow(126, .command)), view.document.captureRegion?.maxY == initial.maxY + 1,
-                  view.handleCaptureShortcut(arrow(123, .shift)), view.document.captureRegion?.minX == initial.minX + 2,
-                  view.document.captureRegion?.maxX == initial.maxX + 1 else {
-                throw UserFacingError("Smoke: selection nudge or resize didn't use native pixels")
-            }
-            for _ in 0..<3 { view.document.undo() }
-            view.refreshSelection()
-            guard view.document.captureRegion == initial else { throw UserFacingError("Smoke: nudge undo changed original selection") }
+        guard view.handleCaptureShortcut(arrow(124)), view.document.captureRegion == initial.offsetBy(dx: 1, dy: 0),
+              view.handleCaptureShortcut(arrow(126, .command)), view.document.captureRegion?.maxY == initial.maxY + 1,
+              view.handleCaptureShortcut(arrow(123, .shift)), view.document.captureRegion?.minX == initial.minX + 2,
+              view.document.captureRegion?.maxX == initial.maxX + 1 else {
+            throw UserFacingError("Smoke: selection nudge or resize didn't use native pixels")
         }
-        print("PASS: both modes nudge and expand/shrink individual edges by one Retina pixel, with undo")
+        for _ in 0..<3 { view.document.undo() }
+        view.refreshSelection()
+        guard view.document.captureRegion == initial else { throw UserFacingError("Smoke: nudge undo changed original selection") }
+        print("PASS: unified selection nudges and expands/shrinks individual edges by one Retina pixel, with undo")
 
         view.canvas.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 350, y: 320)))
         view.canvas.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 390, y: 350)))
@@ -242,6 +276,8 @@ enum RegionCaptureSmokeChecks {
             throw UserFacingError("Smoke: Space pinned before a possible drag")
         }
         view.canvas.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 350, y: 320)))
+        view.canvas.scrollWheel(with: wheel(in: window, at: center))
+        guard handoff == nil else { throw UserFacingError("Smoke: panning the selection triggered scrolling capture") }
         view.canvas.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: -400, y: -200)))
         guard view.selection!.minX == 0, view.selection!.minY == 0,
               view.selection!.width == 500, view.selection!.height == 250 else { throw UserFacingError("Smoke: moving selection spills outside its display") }
@@ -265,8 +301,10 @@ enum RegionCaptureSmokeChecks {
         view.canvas.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 410, y: 400)))
         guard let editor = view.canvas.subviews.compactMap({ $0 as? InlineAnnotationTextView }).first,
               window.firstResponder === editor else { throw UserFacingError("Smoke: overlay text requires a separate modal editor") }
-        guard !view.handleCaptureShortcut(space(.keyDown)), !view.handleCaptureShortcut(space(.keyUp)), !completed else {
-            throw UserFacingError("Smoke: Space interfered with inline text")
+        view.canvas.scrollWheel(with: wheel(in: window, at: center))
+        guard handoff == nil, window.firstResponder === editor,
+              !view.handleCaptureShortcut(space(.keyDown)), !view.handleCaptureShortcut(space(.keyUp)), !completed else {
+            throw UserFacingError("Smoke: wheel or Space interfered with inline text")
         }
         editor.insertText("图片内编辑\nNative inline text", replacementRange: NSRange(location: 0, length: 0))
         window.makeFirstResponder(view.canvas)
@@ -282,6 +320,8 @@ enum RegionCaptureSmokeChecks {
         guard view.selection == CGRect(x: 650, y: 490, width: 100, height: 60) else {
             throw UserFacingError("Smoke: dragging outside the selection should draw a replacement")
         }
+        view.canvas.scrollWheel(with: wheel(in: window, at: CGPoint(x: 700, y: 520)))
+        guard handoff == nil else { throw UserFacingError("Smoke: undersized selection started scrolling capture") }
         view.document.undo(); view.refreshSelection()
         guard view.document.captureRegion == regionBefore, view.document.marks.count == 2 else { throw UserFacingError("Smoke: undo reselect loses annotations") }
         print("PASS: clipped overlay canvas uses full-resolution coordinates; native multiline text edits in place; annotation and selection undo share history without flattening")
@@ -352,43 +392,43 @@ enum RegionCaptureSmokeChecks {
         let pinKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
                                       windowNumber: window.windowNumber, context: nil, characters: "t", charactersIgnoringModifiers: "t",
                                       isARepeat: false, keyCode: 17)!
-        var shouldPin = false
-        var temporary = false
-        view.onComplete = { disposition in
-            if view.mode.scrolling { view.startScrolling(disposition: disposition) }
-            else { shouldPin = disposition == .pin; temporary = disposition == .temporaryPin }
-        }
+        var requested: [CaptureDisposition] = []
+        view.onComplete = { requested.append($0) }
         view.pinSelection(as: .temporaryPin)
-        guard temporary, !shouldPin else { throw UserFacingError("Smoke: temporary pin shortcut requested a saved region") }
-        guard view.handleCaptureShortcut(pinKey), shouldPin, !ocr.handleCaptureShortcut(pinKey) else {
+        guard requested == [.temporaryPin] else { throw UserFacingError("Smoke: temporary pin shortcut requested a saved region") }
+        guard view.handleCaptureShortcut(pinKey), requested == [.temporaryPin, .pin], !ocr.handleCaptureShortcut(pinKey) else {
             throw UserFacingError("Smoke: region pin shortcut lost its destination or intercepted OCR")
         }
-        shouldPin = false
+        requested.removeAll()
         window.makeFirstResponder(view.canvas)
         guard !view.handleCaptureShortcut(space(.keyDown, .command)), !view.handleCaptureShortcut(space(.keyUp)),
               view.handleCaptureShortcut(space(.keyDown)), view.handleCaptureShortcut(space(.keyDown, repeating: true)),
-              view.handleCaptureShortcut(space(.keyUp)), !shouldPin, view.handleCaptureShortcut(space(.keyDown)), !shouldPin,
-              view.handleCaptureShortcut(space(.keyUp)), shouldPin, !view.handleCaptureShortcut(space(.keyUp)) else {
+              view.handleCaptureShortcut(space(.keyUp)), requested.isEmpty, view.handleCaptureShortcut(space(.keyDown)), requested.isEmpty,
+              view.handleCaptureShortcut(space(.keyUp)), requested == [.pin], !view.handleCaptureShortcut(space(.keyUp)) else {
             throw UserFacingError("Smoke: only an unmodified Space tap should pin the region once")
         }
+        view.keyDown(with: arrow(36))
+        guard requested == [.pin, .saveAndCopy], handoff == nil else {
+            throw UserFacingError("Smoke: region actions unexpectedly started a long capture")
+        }
+        print("PASS: Space picks windows before selection, pans without pinning and pins on release; ⌘T, temporary pin and Return complete directly")
         var initialLongDocument: AnnotationDocument?
-        var longDisposition: CaptureDisposition?
-        view.onScroll = { _, _, document, disposition, _ in
-            initialLongDocument = document; longDisposition = disposition; shouldPin = disposition == .pin
+        view.onScroll = { _, _, document, disposition, event in
+            if disposition == .saveAndCopy, event != nil { initialLongDocument = document }
         }
-        view.mode.scrolling = true; shouldPin = false
-        guard view.handleCaptureShortcut(pinKey), shouldPin, initialLongDocument?.marks == result.marks, initialLongDocument?.image?.size == result.image?.size,
-              initialLongDocument?.tool == result.tool else { throw UserFacingError("Smoke: switching to scrolling dropped the first viewport's annotations") }
-        print("PASS: ⌘T requests a pin for the selected region or the pending long screenshot, leaving OCR unchanged")
-        shouldPin = false
-        guard view.handleCaptureShortcut(space(.keyDown)), !shouldPin, view.handleCaptureShortcut(space(.keyUp)),
-              shouldPin, initialLongDocument?.marks == result.marks else {
-            throw UserFacingError("Smoke: Space did not preserve the pin request for scrolling capture")
+        view.canvas.scrollWheel(with: wheel(in: window, at: center))
+        guard let initialLongDocument, initialLongDocument.marks == result.marks, initialLongDocument.image?.size == result.image?.size,
+              initialLongDocument.tool == result.tool, initialLongDocument.canUndo else {
+            throw UserFacingError("Smoke: automatic scrolling dropped the first viewport's annotations or undo history")
         }
-        print("PASS: Space picks windows before selection, pans without pinning, and pins a region or pending long screenshot on release")
-        view.pinSelection(as: .temporaryPin)
-        guard longDisposition == .temporaryPin else { throw UserFacingError("Smoke: lost temporary pin choice before scrolling") }
-        print("PASS: switching to long capture carries cropped native coordinates, text and the selected drawing tool")
+        initialLongDocument.undo()
+        guard initialLongDocument.marks != result.marks, view.document.marks.count == 2,
+              view.document.captureRegion == initial, initialLongDocument.image?.size == result.image?.size else {
+            throw UserFacingError("Smoke: undo after scrolling changed the frozen region or restored uncropped pixels")
+        }
+        initialLongDocument.redo()
+        guard initialLongDocument.marks == result.marks else { throw UserFacingError("Smoke: lost redo after scrolling") }
+        print("PASS: scrolling inherits cropped native coordinates, text, drawing tool and independent undo/redo")
         view.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
                                            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!)

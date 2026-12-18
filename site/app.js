@@ -89,9 +89,19 @@ function setupPreview() {
   });
   controls.hidden = false;
 
-  const chapters = [...document.querySelectorAll('#guide details[id]')];
+  const chapters = [...document.querySelectorAll('details[id]')];
   for (const chapter of chapters) {
-    document.querySelector('a[href="#' + chapter.id + '"]').addEventListener('click', () => { chapter.open = true; });
+    for (const link of document.querySelectorAll('a[href="#' + chapter.id + '"]')) {
+      link.addEventListener('click', () => { chapter.open = true; });
+    }
+  }
+  for (const link of document.querySelectorAll('#assets .button')) {
+    link.addEventListener('click', event => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const guide = document.querySelector('#install');
+      guide.open = true;
+      guide.scrollIntoView({block: 'start'});
+    });
   }
   function followLink() {
     cancelHover();
@@ -124,17 +134,21 @@ function setupPreview() {
 
   const dialog = document.querySelector('dialog');
   if (!dialog.showModal) return;
-  for (const stage of document.querySelectorAll('.stage')) {
-    const screen = stage.querySelector('img');
-    stage.disabled = false;
-    stage.addEventListener('click', () => {
-      dialog.querySelector('img').src = screen.src;
-      dialog.querySelector('img').alt = screen.alt;
+  const preview = dialog.querySelector('img');
+  for (const stage of document.querySelectorAll('.stage, .instruction-shot, a[href^="./screenshots/"]')) {
+    const image = stage.querySelector('img');
+    if (image) stage.disabled = false;
+    else stage.setAttribute('aria-haspopup', 'dialog');
+    stage.addEventListener('click', event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      preview.src = image ? image.src : stage.href;
+      preview.alt = image ? image.alt : stage.textContent.trim();
       dialog.showModal();
     });
   }
   dialog.addEventListener('click', event => {
-    if (event.target !== dialog.querySelector('img')) dialog.close();
+    if (event.target !== preview) dialog.close();
   });
 }
 
@@ -176,10 +190,6 @@ async function showDownloads() {
     const res = await fetch('https://api.github.com/repos/wtone/itools/releases/latest', {
       signal: controller.signal, credentials: 'omit', redirect: 'error'
     });
-    if (res.status === 404) {
-      status.textContent = '首个正式版尚未发布';
-      return;
-    }
     if (!res.ok) throw new Error('Release API unavailable');
     const release = await res.json();
     const urls = assetsFor(release);

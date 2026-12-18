@@ -61,6 +61,38 @@ final class AnnotationDocument: ObservableObject {
             self.image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         } else { self.image = image }
     }
+    func selectedDocument(cropped: CGImage, region: CGRect, forScrolling: Bool) -> AnnotationDocument {
+        let result = AnnotationDocument(image: NSImage(cgImage: cropped, size: NSSize(width: cropped.width, height: cropped.height)))
+        func project(_ state: State) -> State {
+            let marks = state.marks.compactMap { mark -> Annotation? in
+                // Marks below a resized selection must not reappear as new rows are appended.
+                guard !forScrolling || region.intersects(mark.bounds) else { return nil }
+                var moved = mark
+                moved.points = mark.points.map { CGPoint(x: $0.x - region.minX, y: $0.y - region.minY) }
+                return moved
+            }
+            let selection = marks.first { $0.id == state.selectedID }?.id
+            return State(image: result.image, marks: marks, selectedID: selection, captureRegion: nil)
+        }
+        let current = project(state)
+        result.marks = current.marks
+        result.tool = tool; result.color = color; result.lineWidth = lineWidth
+        guard forScrolling else { return result }
+
+        // Walk each stack in pop order, skipping steps that only changed the boundary or invisible marks.
+        func history(_ states: [State]) -> [State] {
+            var kept: [State] = []
+            for previous in states.reversed() {
+                let next = project(previous)
+                if next.marks != (kept.last?.marks ?? current.marks) { kept.append(next) }
+            }
+            return kept.reversed()
+        }
+        result.selectedID = current.selectedID
+        result.undoStates = history(undoStates)
+        result.redoStates = history(redoStates)
+        return result
+    }
     func updateScrollingImage(_ image: NSImage, insertions: [(pixels: Int, footerHeight: Int)]) {
         // Keep the same fragment IDs in the live canvas and its undo/redo snapshots.
         var fragments = Array(repeating: [UUID: UUID](), count: insertions.count)

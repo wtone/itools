@@ -43,6 +43,25 @@ test('Only explicit macOS architecture hints trigger a recommendation', async ()
   assert.equal(await macChip(undefined), null);
 });
 
+test('Published version, downloads and notes all come from the same stable release', async () => {
+  const context = browser();
+  const elements = Object.fromEntries(['release-status', 'release-page', 'assets', 'arm64', 'x86_64', 'notes', 'checksums', 'history']
+    .map(id => [id, {hidden: id === 'assets' || id === 'history'}]));
+  context.document = {querySelector: id => elements[id.slice(1)], getElementById: id => elements[id]};
+  context.navigator = {};
+  context.fetch = async url => {
+    assert.equal(url, 'https://api.github.com/repos/wtone/itools/releases/latest');
+    return {ok: true, json: async () => release};
+  };
+  await context.showDownloads();
+  assert.equal(elements.assets.hidden, false);
+  assert.equal(elements['release-page'].hidden, true);
+  assert.equal(elements.history.hidden, false);
+  assert.match(elements['release-status'].textContent, /^最新正式版 v1\.2\.3/);
+  assert.equal(elements.notes.href, 'https://github.com/wtone/itools/releases/tag/v1.2.3');
+  for (const [id, url] of Object.entries(context.assetsFor(release))) assert.equal(elements[id].href, url);
+});
+
 test('Missing releases and API failures retain the GitHub fallback without broken download links', async () => {
   for (const status of [404, 403, 503, 0]) {
     const context = browser();
@@ -55,6 +74,6 @@ test('Missing releases and API failures retain the GitHub fallback without broke
     await context.showDownloads();
     assert.equal(elements['#assets'].hidden, true);
     assert.equal(elements['#release-page'].hidden, false);
-    assert.match(elements['#release-status'].textContent, status === 404 ? /尚未发布/ : /无法获取/);
+    assert.match(elements['#release-status'].textContent, /无法获取/);
   }
 });

@@ -149,7 +149,7 @@ enum ClipboardPanelPalette {
     static let cardFill = adaptive(0xFFFFFF, 0x535B65)
     static let headerInk = adaptive(0x24334A, 0xFFFFFF)
     static let all = adaptive(0x526EF2, 0xA6B7FF)
-    static let textCategory = adaptive(0x069E84, 0x69E3C7)
+    static let textCategory = adaptive(0xF36345, 0xFFAA8F)
     static let imageCategory = adaptive(0x935EE4, 0xCCABFF)
     static let fileCategory = adaptive(0x218AD4, 0x79D5FF)
     static let favoriteCategory = adaptive(0xE84672, 0xFF9EBA)
@@ -204,7 +204,7 @@ private struct ClipboardImagePreview: NSViewRepresentable {
 }
 
 /// Reuse small previews while scrolling; never repeatedly decode full-resolution clipboard images.
-private final class ClipboardCardAssets {
+final class ClipboardCardAssets {
     struct Source { let name: String; let icon: NSImage? }
     static let shared = ClipboardCardAssets()
     private let thumbnails = NSCache<NSString, CGImage>()

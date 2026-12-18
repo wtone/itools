@@ -10,7 +10,7 @@ private enum ShortcutPalette {
         case .capture: return Color(red: 0.55, green: 0.40, blue: 0.84)
         case .recording: return Color(red: 0.88, green: 0.34, blue: 0.36)
         case .files: return Color(red: 0.87, green: 0.58, blue: 0.17)
-        case .windows: return Color(red: 0.16, green: 0.61, blue: 0.66)
+        case .windows: return InterfaceStyle.cyan
         case .system: return Color(red: 0.22, green: 0.58, blue: 0.83)
         }
     }
@@ -321,6 +321,7 @@ final class ShortcutGuideController: NSObject, NSWindowDelegate {
     let editor: ShortcutEditor
     let panel = FloatingToolPanel(title: "iTools 快捷键与操作指南")
     private var monitor: Any?
+    private weak var sourceWindow: NSWindow?
     private var target: NSRunningApplication?
     init(model: AppModel) { self.model = model; editor = ShortcutEditor(manager: model.shortcuts); super.init(); panel.delegate = self }
     func showConflicts() {
@@ -332,9 +333,11 @@ final class ShortcutGuideController: NSObject, NSWindowDelegate {
     func show(toggle: Bool = false, category: ShortcutCategory? = nil) {
         if toggle && panel.isVisible { close(); return }
         if let category = category { editor.cancel(); state.category = category; state.query = "" }
+        if !panel.isKeyWindow {
+            sourceWindow = NSApp.isActive ? NSApp.keyWindow : nil
+            target = NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication
+        }
         if !panel.isVisible {
-            let front = NSWorkspace.shared.frontmostApplication
-            target = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? AppFocus.shared.previous : front
             panel.contentView = NSHostingView(rootView: content())
             panel.place(size: NSSize(width: 1080, height: 760))
         }
@@ -361,7 +364,12 @@ final class ShortcutGuideController: NSObject, NSWindowDelegate {
     func close(returnFocus: Bool = true) {
         editor.cancel(); let visible = panel.isVisible; panel.orderOut(nil)
         if let monitor = monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
-        if returnFocus && visible, let target = target, !target.isTerminated { target.activate(options: .activateIgnoringOtherApps) }
+        guard returnFocus && visible else { return }
+        if let sourceWindow, sourceWindow.isVisible, !sourceWindow.isMiniaturized {
+            sourceWindow.makeKeyAndOrderFront(nil)
+        } else if let target, !target.isTerminated {
+            target.activate(options: .activateIgnoringOtherApps)
+        }
     }
     func windowDidResignKey(_ notification: Notification) { editor.cancel() }
     func windowWillClose(_ notification: Notification) { close() }

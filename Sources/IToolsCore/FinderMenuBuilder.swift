@@ -69,11 +69,25 @@ public final class FinderMenuBuilder {
                   !id.hasPrefix("app.itools.mac"), seen.insert(id).inserted else { continue }
             let title = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? app.deletingPathExtension().lastPathComponent
             add(title, action: "open-with", paths: paths, application: app.path, to: submenu)
-            submenu.items.last?.image = NSWorkspace.shared.icon(forFile: app.path)
-            submenu.items.last?.image?.size = NSSize(width: 16, height: 16)
+            submenu.items.last?.image = menuIcon(for: app)
         }
         submenu.addItem(.separator())
         add("其他应用…", action: "open-with", paths: paths, to: submenu)
+    }
+    private func menuIcon(for app: URL) -> NSImage? {
+        // Finder archives the entire menu. Changing NSImage.size alone retains every full-size representation.
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        NSWorkspace.shared.icon(forFile: app.path).draw(in: NSRect(x: 0, y: 0, width: 32, height: 32),
+                                                       from: .zero, operation: .copy, fraction: 1)
+        guard let icon = bitmap.cgImage else { return nil }
+        return NSImage(cgImage: icon, size: NSSize(width: 16, height: 16))
     }
     private func add(_ title: String, action: String, paths: [URL], application: String? = nil, to menu: NSMenu) {
         let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")

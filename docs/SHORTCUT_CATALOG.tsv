@@ -21,7 +21,8 @@
 截图与标注	识别当前图片文字 / 二维码	未设置	capture.ocr
 截图与标注	纵向拼接多张图片	未设置	capture.stitch
 截图与标注	撤销上次标注	未设置	capture.undo
-录屏与录音	开始全屏录制	未设置	record.full
+录屏与录音	录制主屏幕	未设置	record.full
+录屏与录音	选择应用窗口录制	未设置	record.window
 录屏与录音	开始区域录制	未设置	record.region
 录屏与录音	开始录音	未设置	record.audio
 录屏与录音	暂停 / 继续录制	未设置	record.pause
@@ -53,16 +54,17 @@
 快捷操作	最大化窗口	⌃⌥↑	quick.maximize
 快捷操作	还原窗口	⌃⌥↓	quick.restoreWindow
 快捷操作	屏幕取色	未设置	quick.colorPicker
-快捷操作	录屏与录音	未设置	quick.recording
+快捷操作	录屏与录音	⌃⌥R	quick.recording
 快捷操作	清空废纸篓	未设置	quick.emptyTrash
 快捷操作	Dock 设置	未设置	quick.dockSettings
-快捷操作	窗口分屏	未设置	quick.splitScreen
+快捷操作	窗口分屏	⌃⌥W	quick.splitScreen
 功能页面	打开总览	未设置	page.总览
-功能页面	打开截图与录制	未设置	page.截图与录制
-功能页面	打开剪贴板与短语	未设置	page.剪贴板与短语
-功能页面	打开访达与文件	未设置	page.访达与文件
+功能页面	打开截图	未设置	page.截图与录制
+功能页面	打开录屏	未设置	page.录屏与录音
+功能页面	打开剪贴板	未设置	page.剪贴板与短语
+功能页面	打开超级右键	未设置	page.访达与文件
+功能页面	打开分屏	未设置	page.窗口与效率
 功能页面	打开系统状态	未设置	page.系统状态
-功能页面	打开窗口与效率	未设置	page.窗口与效率
 功能页面	打开设置	未设置	page.设置
 窗口布局	左上角	未设置	window.topLeft
 窗口布局	右上角	未设置	window.topRight

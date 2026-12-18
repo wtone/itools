@@ -6,8 +6,7 @@ import AVFoundation
 
 let accent = Color(NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        ? NSColor(srgbRed: 0.43, green: 0.64, blue: 1, alpha: 1)
-        : NSColor(srgbRed: 0.15, green: 0.36, blue: 0.80, alpha: 1)
+        ? InterfaceStyle.skyBlue : InterfaceStyle.actionBlue
 })
 struct ToolButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
@@ -40,6 +39,24 @@ struct ShortcutBadge: View {
         }
     }
 }
+private struct PageShortcut: View {
+    let action: QuickAction
+    @ObservedObject var shortcuts: ShortcutManager
+
+    var body: some View {
+        let id = "quick." + action.rawValue
+        let keys = shortcuts.display(id)
+        let tint = shortcuts.failures[id] != nil ? Color.orange : shortcuts.hint(id) == nil ? InterfaceStyle.secondary : accent
+        Text(keys)
+            .font(.system(size: 15, weight: .bold))
+            .foregroundColor(tint)
+            .padding(.horizontal, 9).padding(.vertical, 3)
+            .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 7))
+            .fixedSize()
+            .accessibilityLabel(action.title + "快捷键")
+            .accessibilityValue(keys)
+    }
+}
 struct RootView: View {
     @ObservedObject var model: AppModel
     @State private var utilityDraft = UtilitiesDraft()
@@ -49,7 +66,12 @@ struct RootView: View {
             MainSidebar(model: model, shortcuts: model.shortcuts)
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(model.page.rawValue).font(.system(size: 22, weight: .semibold))
+                    HStack(spacing: 10) {
+                        Text(model.page.title).font(.system(size: 22, weight: .semibold))
+                        if let action = model.page.overviewAction {
+                            PageShortcut(action: action, shortcuts: model.shortcuts)
+                        }
+                    }
                     Text(model.page.subtitle).font(.system(size: 12)).foregroundColor(InterfaceStyle.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 30).padding(.top, 42).padding(.bottom, 18)
@@ -76,7 +98,7 @@ struct RootView: View {
 
     @ViewBuilder private var workspace: some View {
         if model.page == .settings {
-            SettingsPage(model: model, clipboard: model.clipboard, monitor: model.monitor, shortcuts: model.shortcuts)
+            SettingsPage(model: model, clipboard: model.clipboard, monitor: model.monitor, shortcuts: model.shortcuts, recorder: model.recorder)
         } else {
             ScrollViewReader { proxy in
                 GlassScrollView(softIndicators: true) {
@@ -84,8 +106,15 @@ struct RootView: View {
                         switch model.page {
                         case .overview: OverviewView(model: model, clipboard: model.clipboard, shortcuts: model.shortcuts)
                         case .capture:
-                            if model.captureEnabled { CapturePage(capture: model.capture, recorder: model.recorder, shortcuts: model.shortcuts, recording: $model.recordingTab) }
+                            if model.captureEnabled { CapturePage(capture: model.capture, shortcuts: model.shortcuts) }
                             else { DisabledView(title: "截图模块已关闭") }
+                        case .recording:
+                            if model.recordingEnabled {
+                                RecordingPage(service: model.recorder, shortcuts: model.shortcuts,
+                                              togglePanel: { model.toggleRecordingPanel?() },
+                                              editShortcuts: { model.showShortcutSettings?(.recording) })
+                            }
+                            else { DisabledView(title: "录制模块已关闭") }
                         case .clipboard: ClipboardPage(service: model.clipboard, shortcuts: model.shortcuts, showPanel: { model.showClipboard?(false) }, showRules: model.showHistoryRules)
                         case .files:
                             if model.filesEnabled { FilesPage(service: model.files, menuPreferences: model.finderMenu) }
@@ -109,13 +138,38 @@ struct RootView: View {
 private struct MainSidebar: View {
     @ObservedObject var model: AppModel
     @ObservedObject var shortcuts: ShortcutManager
+    @Environment(\.controlActiveState) private var activeState
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var highlight
+    @State private var pendingPage: ToolPage?
+
+    private var hoverWindow: NSWindow? {
+        guard enabled, activeState == .key,
+              model.page != .capture || model.capture.document.editingTextID == nil else { return nil }
+        return HoverTraversal.activeWindow
+    }
 
     private func select(_ page: ToolPage) {
+        pendingPage = nil
         guard model.page != page else { return }
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { model.page = page }
+    }
+
+    @MainActor private func commitHover() async {
+        guard let page = pendingPage, !Task.isCancelled else { return }
+        guard let window = hoverWindow else { pendingPage = nil; return }
+        // Highlight immediately. Only vertical travel can cross another sidebar row.
+        for _ in 0..<10 {
+            let start = window.mouseLocationOutsideOfEventStream.y
+            do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return }
+            guard !Task.isCancelled, pendingPage == page else { return }
+            guard hoverWindow === window else { pendingPage = nil; return }
+            if abs(window.mouseLocationOutsideOfEventStream.y - start) < 6 { break }
+        }
+        pendingPage = nil
+        if model.page != page { model.page = page }
     }
 
     var body: some View {
@@ -129,30 +183,35 @@ private struct MainSidebar: View {
                 }
                 Spacer()
             }.foregroundColor(.white).padding(.horizontal, 22).padding(.top, 42).padding(.bottom, 16)
-            ForEach(ToolPage.allCases) { page in
-                Button { select(page) } label: {
-                    HStack(spacing: 12) {
-                        InstrumentIcon(name: page.icon, color: InterfaceStyle.color(for: page), size: 32)
-                        Text(page.rawValue).font(.system(size: 15, weight: model.page == page ? .semibold : .medium)).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }.foregroundColor(.white)
-                        .padding(.horizontal, 13).padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background {
-                            if model.page == page {
-                                RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.16))
-                                    .matchedGeometryEffect(id: "selection", in: highlight)
+            // Keep the visual gaps inside the hit areas so the highlight never jumps back between rows.
+            VStack(spacing: 0) {
+                ForEach(ToolPage.allCases) { page in
+                    let highlighted = (pendingPage ?? model.page) == page
+                    Button { select(page) } label: {
+                        HStack(spacing: 12) {
+                            InstrumentIcon(name: page.icon, color: InterfaceStyle.color(for: page), size: 32)
+                            Text(page.title).font(.system(size: 15, weight: highlighted ? .semibold : .medium)).lineLimit(1)
+                            Spacer(minLength: 0)
+                        }.foregroundColor(.white)
+                            .padding(.horizontal, 13).padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background {
+                                if highlighted {
+                                    RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.16))
+                                        .matchedGeometryEffect(id: "selection", in: highlight)
+                                }
                             }
+                            .padding(.vertical, 3.5).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .onHover { inside in
+                            if inside {
+                                pendingPage = hoverWindow != nil && model.page != page ? page : nil
+                            } else if pendingPage == page { pendingPage = nil }
                         }
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .modifier(HoverNavigation(delay: 35) {
-                        guard model.page != .capture || model.capture.document.editingTextID == nil else { return }
-                        select(page)
-                    })
-                    .padding(.horizontal, 13).accessibilityLabel(page.rawValue)
-                    .accessibilityAddTraits(model.page == page ? [.isSelected] : [])
-            }
+                        .padding(.horizontal, 13).accessibilityLabel(page.title)
+                        .accessibilityAddTraits(model.page == page ? [.isSelected] : [])
+                }
+            }.padding(.vertical, -3.5)
             Spacer(minLength: 15)
             Button { model.showShortcutSettings?(nil) } label: {
                 HStack(spacing: 6) {
@@ -164,6 +223,10 @@ private struct MainSidebar: View {
             Text("macOS 12+").font(.system(size: 10)).foregroundColor(.white.opacity(0.6))
                 .padding(.top, 9).padding(.bottom, 18)
         }.frame(width: 218)
+            .task(id: pendingPage) { await commitHover() }
+            .onChange(of: activeState) { _ in pendingPage = nil }
+            .onChange(of: enabled) { if !$0 { pendingPage = nil } }
+            .onDisappear { pendingPage = nil }
             .background {
                 if reduceTransparency { InterfaceStyle.graphite }
                 else {

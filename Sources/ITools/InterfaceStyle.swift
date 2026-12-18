@@ -9,7 +9,10 @@ enum InterfaceStyle {
     static let text = adaptive(0x302E32, 0xF5F3F6)
     static let secondary = adaptive(0x636369, 0xC2C2C7)
     static let border = adaptive(0xD8D8DE, 0x636369)
-    static let cyan = adaptive(0x1BA9C0, 0x42BED2)
+    static let actionBlue = rgb(0x225DEB)
+    static let selectionBlue = rgb(0x2591FF)
+    static let skyBlue = rgb(0x79C4FF)
+    static let cyan = adaptive(0x179AF3, 0x61BEFF)
     static let violet = adaptive(0x9861D5, 0xAB7DDF)
     static let amber = adaptive(0xE8A032, 0xE8AE56)
     static let pink = Color(hex: 0xD652A5)
@@ -19,6 +22,7 @@ enum InterfaceStyle {
         switch page {
         case .overview: return cyan
         case .capture: return violet
+        case .recording: return adaptive(0xEA515D, 0xFF6571)
         case .clipboard: return pink
         case .files: return amber
         case .monitor: return green
@@ -44,11 +48,14 @@ enum InterfaceStyle {
         default: return ("square.grid.2x2", cyan)
         }
     }
+    private static func rgb(_ value: UInt32) -> NSColor {
+        NSColor(srgbRed: Double((value >> 16) & 255) / 255,
+                green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255, alpha: 1)
+    }
     static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(NSColor(name: nil) { appearance in
             let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: Double((value >> 16) & 255) / 255,
-                           green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255, alpha: 1)
+            return rgb(value)
         })
     }
 }

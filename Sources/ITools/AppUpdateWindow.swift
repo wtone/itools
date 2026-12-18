@@ -144,12 +144,15 @@ private struct AppUpdateView: View {
                     Text(verbatim: update.notes.isEmpty ? "可在 GitHub 查看此版本的更新说明。" : update.notes)
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }
-                Text("下载后会校验 SHA‑256。此版本未经 Apple 公证。").font(.caption).foregroundColor(.secondary)
+                Text("下载后校验 SHA‑256。发布包使用临时签名，未经 Apple 公证，覆盖后可能需要重新授权。").font(.caption).foregroundColor(.secondary)
             case .downloading(let update):
                 progress("正在下载并校验 " + update.fileName + "…")
             case .ready(let url):
-                message("已下载并通过 SHA‑256 校验", detail: "打开安装包后，退出 iTools，将新版本拖入 Applications 并确认替换，然后重新打开 iTools。")
-                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.link)
+                message("已下载并通过 SHA‑256 校验", detail: "发布包使用临时签名，替换后可能需要重新授权。退出旧版，再将 iTools 拖到「应用程序」替换并重新打开。若提示 Apple 无法验证，先点「完成」。")
+                HStack(spacing: 16) {
+                    Link("首次打开与授权图解 ↗", destination: URL(string: "https://wtone.github.io/itools/#install")!)
+                    Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.link)
+                }
             }
             Spacer(minLength: 0)
             HStack {

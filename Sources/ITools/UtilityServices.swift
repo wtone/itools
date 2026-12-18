@@ -8,12 +8,71 @@ final class WindowService {
     private let application: () -> NSRunningApplication?
     private(set) lazy var landing = WindowLayoutPreview(application: application)
     private(set) lazy var undo = WindowLayoutUndoPanel()
+    private(set) var picker: WindowLayoutPicker?
+    var layoutShortcut: (WindowLayout) -> String? = { _ in nil }
+    private var pendingPicker: UUID?
     init(application: @escaping () -> NSRunningApplication? = { AppFocus.shared.captureFrontmost() }) {
         self.application = application
     }
 
     func preview(_ layout: WindowLayout?) { landing.request(layout) }
     func cancelPreview() { landing.cancel() }
+
+    func showLayoutPicker() {
+        cancelPreview()
+        if picker != nil || pendingPicker != nil { dismissPicker(); return }
+        guard Permissions.requireAccessibility() else { return }
+        guard let app = application(), !app.isTerminated, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            showLayoutProblem("请先选中要分屏的应用窗口。")
+            return
+        }
+        undo.dismiss()
+        let token = UUID(), pid = app.processIdentifier
+        pendingPicker = token
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result {
+                let window = try Self.current(pid: pid, timeout: 0.35)
+                let frame = try Self.frame(window)
+                var title: CFTypeRef?
+                AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title)
+                return (window, frame, WindowLayoutSnapshot.image(pid: pid, frame: frame, title: title as? String))
+            }
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                guard let self, self.pendingPicker == token else { return }
+                self.pendingPicker = nil
+                guard !app.isTerminated, self.application()?.processIdentifier == pid else { return }
+                do {
+                    let (target, frame, image) = try result.get()
+                    guard let display = WindowLayoutDisplay(containing: frame), !frame.isEmpty else {
+                        throw UserFacingError("请先选中要分屏的应用窗口。")
+                    }
+                    let panel = WindowLayoutPicker(app: app, display: display, original: frame, snapshot: image,
+                                                   shortcut: self.layoutShortcut)
+                    self.picker = panel
+                    panel.onFinish = { [weak self, weak panel] layout in
+                        guard let self, self.picker === panel else { return }
+                        self.dismissPicker()
+                        if let layout { self.apply(layout, selection: (target, display.visible)) }
+                    }
+                    panel.present()
+                } catch is WindowPermissionPending {
+                    PermissionCenter.shared.show(.accessibility, operation: "窗口分屏", next: .layout)
+                } catch { self.showLayoutProblem(error.localizedDescription) }
+            }
+        }
+    }
+
+    private func dismissPicker() {
+        pendingPicker = nil
+        picker?.onFinish = nil
+        picker?.close()
+        picker = nil
+    }
+
+    private func showLayoutProblem(_ message: String, in frame: CGRect? = nil) {
+        if let visible = frame ?? NSScreen.main?.visibleFrame { undo.show(message, in: visible) }
+        NoticeCenter.shared.success(message)
+    }
 
     static func check(_ result: AXError, fallback: String) throws {
         guard result != .success else { return }
@@ -75,8 +134,10 @@ final class WindowService {
         try Self.check(finalSize, fallback: "该窗口不支持调整尺寸，可能有固定大小限制")
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
     }
-    func apply(_ layout: WindowLayout) {
-        let previewed = landing.target
+    func apply(_ layout: WindowLayout, selection: (target: AXUIElement, display: CGRect)? = nil) {
+        if selection == nil, let picker { picker.onFinish?(layout); return }
+        let previewed = selection?.target ?? landing.target
+        dismissPicker()
         cancelPreview()
         guard Permissions.requireAccessibility() else { return }
         do {
@@ -87,6 +148,9 @@ final class WindowService {
             if let previewed, !CFEqual(previewed, window) { throw UserFacingError("目标窗口已切换，请重新选择布局。") }
             let old = try Self.frame(window)
             guard let display = WindowLayoutDisplay(containing: old) else { return }
+            if let selection, selection.display != display.visible {
+                throw UserFacingError("目标窗口已换到其他显示器，请重新选择布局。")
+            }
             let proposed = display.frame(for: layout)
             // Even a failed resize can leave the position changed, or vice versa.
             let write = Result { try Self.set(window, frame: proposed) }
@@ -96,6 +160,7 @@ final class WindowService {
                 history = Array(history.suffix(20))
             }
             try write.get()
+            if selection != nil && !app.isActive { app.activate(options: .activateIgnoringOtherApps) }
             let message: String
             switch Self.placement(actual, expected: proposed) {
             case .matched: message = "窗口已调整为" + layout.title
@@ -106,7 +171,10 @@ final class WindowService {
             if actual != old { undo.show(message, in: display.visible) { [weak self] in self?.restore() } }
             else { undo.dismiss() }
         } catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局", next: .layout) }
-        catch { NoticeCenter.shared.report(error) }
+        catch {
+            if let selection { showLayoutProblem(error.localizedDescription, in: selection.display) }
+            else { NoticeCenter.shared.report(error) }
+        }
     }
     static func restoreLast(_ history: inout [(AXUIElement, CGRect)],
                             apply: (AXUIElement, CGRect) throws -> Placement) throws -> Placement? {
@@ -122,6 +190,7 @@ final class WindowService {
         return nil
     }
     func restore() {
+        dismissPicker()
         cancelPreview()
         guard !history.isEmpty else { NoticeCenter.shared.success("还没有可还原的窗口布局"); return }
         guard Permissions.requireAccessibility() else { return }

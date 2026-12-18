@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 import IToolsCore
-import FinderSync
 import AVFoundation
 import CoreImage
 
@@ -14,11 +13,15 @@ struct FilesPage: View {
                 Button { service.choose() } label: { Label("选择文件或文件夹…", systemImage: "folder") }.buttonStyle(ToolButtonStyle()).disabled(service.working)
                 Spacer()
                 FinderMenuSettingsButton(preferences: menuPreferences)
-                Button("启用访达扩展…") { FIFinderSyncController.showExtensionManagementInterface() }
                 if service.working { ProgressView().controlSize(.small) }
             }
+            FinderExtensionRow(preferences: menuPreferences)
+                .onAppear { menuPreferences.refreshExtension() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    menuPreferences.refreshExtension()
+                }
             if service.selection.isEmpty {
-                EmptyState(icon: "folder.badge.gearshape", title: "让文件少绕路", detail: "选择文件后使用下方工具。启用 iTools Finder 扩展后，也能从访达右键菜单进入。")
+                EmptyState(icon: "folder.badge.gearshape", title: "让文件少绕路", detail: "选择文件或文件夹后，就能在这里使用下方工具。")
             } else {
                 VStack(alignment: .leading, spacing: 7) {
                     ForEach(Array(service.selection.prefix(12)), id: \.self) { url in
@@ -216,6 +219,14 @@ struct UtilitiesPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             SectionBlock(title: "窗口布局", detail: "悬停预览，单击调整上一个应用窗口，Esc 取消预览") {
+                HStack(spacing: 10) {
+                    Button { model.windows.showLayoutPicker() } label: {
+                        Label("窗口分屏", systemImage: "rectangle.split.2x1")
+                    }.buttonStyle(.borderedProminent)
+                    ShortcutBadge(keys: model.shortcuts.hint("quick.splitScreen"))
+                    Text("悬停或用方向键预览，点击或按回车确认，也可按数字直接分屏。")
+                        .font(.system(size: 12)).foregroundColor(.secondary)
+                }
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                     ForEach(WindowLayout.allCases) { layout in
                         WindowLayoutButton(layout: layout, service: model.windows) { model.windows.apply(layout) }
@@ -279,7 +290,7 @@ struct UtilitiesPage: View {
         }
     }
 }
-private enum SettingsTopic: String, CaseIterable {
+enum SettingsTopic: String, CaseIterable {
     case general = "启动与外观", shortcuts = "快捷操作", modules = "功能模块"
     case clipboard = "剪贴板面板", history = "历史与隐私", finder = "访达菜单"
     case access = "系统权限", guide = "功能说明"
@@ -320,11 +331,13 @@ struct SettingsPage: View {
     @ObservedObject var clipboard: ClipboardService
     @ObservedObject var monitor: MonitorService
     @ObservedObject var shortcuts: ShortcutManager
+    @ObservedObject var recorder: RecordingService
     @ObservedObject private var permissions = PermissionCenter.shared
     @AppStorage("appearance") private var appearance = "system"
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var activeState
+    @Environment(\.isEnabled) private var enabled
     @State private var current = SettingsTopic.general
-    @State private var finderEnabled: Bool?
+    @State private var finderVisible = false
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -347,43 +360,47 @@ struct SettingsPage: View {
                     .coordinateSpace(name: "settings")
                     .onPreferenceChange(SettingsPositions.self) { positions in
                         current = SettingsTopic.allCases.last { (positions[$0] ?? .infinity) <= 16 } ?? .general
-                        if finderEnabled == nil, let y = positions[.access], y < viewport.size.height {
-                            refreshPermissions()
+                        if !finderVisible, let y = positions[.finder], y < viewport.size.height {
+                            finderVisible = true
                         }
                     }
                 }
-                VStack(spacing: 3) {
+                VStack(spacing: 0) {
                     ForEach(SettingsTopic.allCases, id: \.self) { topic in
                         indexButton(topic, proxy: proxy)
                     }
                 }
-                .padding(6).frame(width: 123).instrumentSurface(radius: 13)
+                .padding(.horizontal, 6).padding(.vertical, 4.5)
+                .frame(width: 123).instrumentSurface(radius: 13)
                 .padding(.trailing, 18).padding(.top, 8)
             }
-            .task(id: model.historyRulesRequested) {
-                guard model.historyRulesRequested else { return }
+            .task(id: model.requestedSettingsTopic) {
+                guard let topic = model.requestedSettingsTopic else { return }
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                proxy.scrollTo(SettingsTopic.history, anchor: .top)
-                model.historyRulesRequested = false
+                proxy.scrollTo(topic, anchor: .top)
+                current = topic
+                model.requestedSettingsTopic = nil
             }
         }
+        .task(id: finderVisible) {
+            if finderVisible { await model.finderMenu.refreshExtensionForDisplay() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if finderEnabled != nil { finderEnabled = FIFinderSyncController.isExtensionEnabled }
+            if finderVisible { model.finderMenu.refreshExtension() }
         }
     }
 
     private func refreshPermissions() {
         permissions.refresh()
-        finderEnabled = FIFinderSyncController.isExtensionEnabled
+        model.finderMenu.refreshExtension()
     }
 
     private func indexButton(_ topic: SettingsTopic, proxy: ScrollViewProxy) -> some View {
         let active = current == topic
         let locate = {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-                proxy.scrollTo(topic, anchor: .top)
-            }
+            current = topic
+            proxy.scrollTo(topic, anchor: .top)
         }
         return Button(action: locate) {
             HStack(spacing: 7) {
@@ -394,12 +411,15 @@ struct SettingsPage: View {
             .foregroundColor(active ? accent : InterfaceStyle.text)
             .padding(.horizontal, 9).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 8).fill(active ? accent.opacity(0.13) : .clear))
+            .padding(.vertical, 1.5)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(HoverNavigation(delay: 145, select: locate))
+        .onHover { inside in
+            guard inside, enabled, activeState == .key, HoverTraversal.activeWindow != nil else { return }
+            locate()
+        }
         .accessibilityAddTraits(active ? [.isSelected] : [])
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)
     }
 
     private func card(_ topic: SettingsTopic) -> some View {
@@ -409,7 +429,9 @@ struct SettingsPage: View {
                 Text(topic.rawValue).font(.system(size: 15, weight: .semibold))
                 Spacer()
                 if topic == .access {
-                    Button("刷新状态", action: refreshPermissions).controlSize(.small)
+                    Button { refreshPermissions() } label: {
+                        Label("重新检测", systemImage: "arrow.clockwise")
+                    }.controlSize(.small)
                 }
             }
             switch topic {
@@ -441,6 +463,8 @@ struct SettingsPage: View {
                     open: { model.showClipboard?($0) })
             case .history: historyOptions
             case .finder:
+                finderAccess
+                Divider()
                 HStack {
                     FinderMenuSelectionSummary(preferences: model.finderMenu)
                     Spacer()
@@ -482,8 +506,10 @@ struct SettingsPage: View {
 
     private var moduleOptions: some View {
         VStack(spacing: 10) {
-            module("截图与录制", enabled: $model.captureEnabled, action: "区域截图", command: "quick.screenshot")
-                .disabled(model.recorder.isActive || model.capture.busy)
+            module("截图与标注", enabled: $model.captureEnabled, action: "区域截图", command: "quick.screenshot")
+                .disabled(model.capture.busy)
+            module("录屏与录音", enabled: $model.recordingEnabled, action: "打开录制", command: "quick.recording")
+                .disabled(recorder.isActive || recorder.converting)
             module("剪贴板历史", enabled: $clipboard.enabled, action: "记录开关", command: "clipboard.record")
             module("访达与文件工具", enabled: $model.filesEnabled, action: "打开访达工具", command: "quick.files")
             module("系统状态监控", enabled: $monitor.enabled, action: "监控开关", command: "monitor.toggle")
@@ -538,14 +564,37 @@ struct SettingsPage: View {
         }
     }
 
+    private var finderAccess: some View {
+        FinderExtensionRow(preferences: model.finderMenu, showDisabledModule: model.filesEnabled ? nil : {
+            model.requestedSettingsTopic = .modules
+        })
+    }
+
     private var permissionOptions: some View {
-        VStack(spacing: 13) {
-            PermissionRow(title: "屏幕录制", detail: "截图、屏幕文字识别与录屏，授权后可能需要重启应用。", allowed: permissions.screen) { permissions.show(.screen) }
-            PermissionRow(title: "辅助功能", detail: "移动窗口、调整大小与分屏。", allowed: permissions.accessibility) { permissions.show(.accessibility) }
-            PermissionRow(title: "粘贴与模拟按键", detail: "从剪贴板面板直接粘贴到之前的应用。", allowed: permissions.accessibility && permissions.eventPosting) { permissions.show(.accessibility, operation: PermissionReturn.clipboard.operation, next: .clipboard) }
-            PermissionRow(title: "麦克风", detail: "选择录音时申请。", allowed: permissions.microphone == .authorized) { permissions.show(.microphone) }
-            PermissionRow(title: "自动化", detail: "切换外观、Dock 或操作访达时分别申请。", allowed: nil) { permissions.show(.automation) }
-            PermissionRow(title: "访达扩展", detail: "将 iTools 操作加入访达右键菜单。", allowed: finderEnabled) { FIFinderSyncController.showExtensionManagementInterface() }
+        VStack(alignment: .leading, spacing: 12) {
+            SigningStatusView(diagnostics: permissions.signing, application: Bundle.main.bundleURL, restart: permissions.relaunch)
+            PermissionRow(title: "截图、屏幕取字与录屏", detail: "「\(PermissionKind.screen.systemTitle)」允许读取画面。截图无需麦克风。", allowed: permissions.screen, actionTitle: permissions.screen ? nil : "去开启") {
+                permissions.show(.screen, openIfNeeded: true)
+            }
+            PermissionRow(title: "分屏与窗口布局", detail: "「辅助功能」允许移动窗口、调整大小和识别控件。", allowed: permissions.accessibility, actionTitle: permissions.accessibility ? nil : "去开启") {
+                permissions.show(.accessibility, openIfNeeded: true)
+            }
+            PermissionRow(title: "双击直接粘贴", detail: permissions.accessibility && !permissions.eventPosting
+                          ? "窗口控制已开启，发送按键尚未生效。可先单击复制，再按 ⌘V。"
+                          : "需要「辅助功能」和发送按键权限。也可单击复制后手动按 ⌘V。",
+                          allowed: permissions.accessibility && permissions.eventPosting, actionTitle: permissions.accessibility ? nil : "去开启") {
+                permissions.show(.accessibility, operation: PermissionReturn.clipboard.operation, next: .clipboard, openIfNeeded: true)
+            }
+            PermissionRow(title: "录音与录制旁白", detail: "「麦克风」用于音频输入。只录画面可关闭音频。",
+                          allowed: permissions.microphone == .authorized,
+                          status: permissions.microphone == .restricted ? "受限制" : permissions.microphone == .notDetermined ? "未请求" : nil) {
+                permissions.show(.microphone)
+            }
+            PermissionRow(title: "切换外观、Dock 或清空废纸篓", detail: "「自动化」在第一次操作时询问，只允许对应的应用。", allowed: nil) { permissions.show(.automation) }
+            finderAccess
+            Divider()
+            Text("从系统设置返回后会自动检测。若开关已打开仍未生效，请核对应用路径并重启。仍有问题时，点对应行查看授权指引。")
+                .font(.system(size: 11)).foregroundColor(InterfaceStyle.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -569,14 +618,21 @@ struct SettingLabel: View {
 }
 
 private struct PermissionRow: View {
-    let title: String; let detail: String; let allowed: Bool?; let action: () -> Void
+    let title: String; let detail: String; let allowed: Bool?
+    var status: String? = nil
+    var actionTitle: String? = nil
+    let action: () -> Void
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: allowed == nil ? "info.circle" : allowed == true ? "checkmark.circle.fill" : "circle")
                 .foregroundColor(allowed == true ? .green : .secondary)
             SettingLabel(title: title, detail: detail)
             Spacer()
-            Button(allowed == nil ? "授权说明" : allowed == true ? "管理权限" : "前往设置", action: action)
+            Text(status ?? (allowed == nil ? "按操作询问" : allowed == true ? "已开启" : "未开启"))
+                .font(.system(size: 11)).foregroundColor(allowed == true ? InterfaceStyle.green : InterfaceStyle.secondary)
+                .fixedSize()
+            Button(actionTitle ?? (allowed == nil ? "授权说明" : allowed == true ? "查看详情" : "如何开启"), action: action)
+                .fixedSize()
         }
     }
 }

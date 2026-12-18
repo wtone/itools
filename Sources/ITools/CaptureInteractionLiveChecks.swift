@@ -86,10 +86,9 @@ enum CaptureInteractionLiveChecks {
             guard let pixels = view.document.captureRegion, pixels == display.localPixels(from: hit) else {
                 throw UserFacingError("Smoke: clicking the AX highlight did not select its native pixel bounds")
             }
-            if scrolling { key(48, "\t", window) }
             key(124, "\u{f703}", window)
             let moved = pixels.offsetBy(dx: 1, dy: 0)
-            guard view.mode.scrolling == scrolling, view.document.captureRegion == moved else {
+            guard view.document.captureRegion == moved else {
                 throw UserFacingError("Smoke: Right did not move the selected control one pixel")
             }
             key(124, "\u{f703}", window, .command)
@@ -136,12 +135,12 @@ enum CaptureInteractionLiveChecks {
         let previousSize = firstPin.frame.size, previousAlpha = firstPin.alphaValue
         print("PASS: live native button → single-click selection → pixel adjustments → Space → zoom and opacity on an independent pin")
 
-        func startLongCapture(size: CGSize? = nil) throws -> (ScrollingCaptureController, CGRect) {
+        func startLongCapture(size: CGSize? = nil, markFirstScreen: Bool = false) throws -> (ScrollingCaptureController, CGRect, NSWindow) {
             let (window, fullViewport) = try selectControl(scrolling: true)
             guard !firstPin.isVisible else { throw UserFacingError("Smoke: previous pin covers the long capture") }
+            guard let view = window.contentView as? RegionCaptureWorkspace else { throw UserFacingError("Smoke: missing region") }
             var viewport = fullViewport
             if let size {
-                guard let view = window.contentView as? RegionCaptureWorkspace else { throw UserFacingError("Smoke: missing region") }
                 // Place a native-pixel selection inside the fixture with fractional Retina edges.
                 viewport = CGRect(x: fullViewport.minX + 12, y: fullViewport.minY + 15,
                                   width: min(size.width, fullViewport.width - 25), height: min(size.height, fullViewport.height - 31))
@@ -152,18 +151,65 @@ enum CaptureInteractionLiveChecks {
             guard let originalPointer = CGEvent(source: nil)?.location, CGPreflightPostEventAccess() else {
                 throw UserFacingError("Smoke: first wheel forwarding requires Accessibility permission")
             }
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            if markFirstScreen {
+                view.canvas.imageText.showText(translate: false)
+                window.sendEvent(RegionCaptureSmokeChecks.wheel(in: window, at: point))
+                guard service.scrollingController == nil, window.isVisible, view.canvas.imageText.dismiss() else {
+                    throw UserFacingError("Smoke: scrolling dismissed an open OCR result or started capture")
+                }
+                try wait("selection focus after OCR") { window.isKeyWindow }
+                view.document.add(.init(tool: .rectangle, points: [.init(x: viewport.midX, y: viewport.midY),
+                    .init(x: viewport.midX + 80, y: viewport.midY + 40)], color: .red, width: 3))
+            }
             let fixtureCenter = CGPoint(x: fixture.bounds.midX.rounded(), y: fixture.bounds.midY.rounded())
             guard CGWarpMouseCursorPosition(fixtureCenter) == .success else { throw UserFacingError("Smoke: cannot point at the fixture") }
             defer { if CGEvent(source: nil)?.location == fixtureCenter { CGWarpMouseCursorPosition(originalPointer) } }
-            window.sendEvent(RegionCaptureSmokeChecks.wheel(in: window, at: CGPoint(x: frame.midX, y: frame.midY)))
+            window.sendEvent(RegionCaptureSmokeChecks.wheel(in: window, at: point))
             guard let capture = service.scrollingController else { throw UserFacingError("Smoke: wheel did not start long capture") }
             try wait("stitching \(viewport.size) after a single wheel event", seconds: 12) { capture.started && capture.count > 1 }
-            return (capture, viewport)
+            return (capture, viewport, window)
         }
+
+        let priorBoard = board.changeCount, priorFiles = service.recent
+        let (reversible, originalRegion, originalWindow) = try startLongCapture(markFirstScreen: true)
+        reversible.annotate()
+        try wait("long editor before returning to selection") { reversible.editorWindow?.isKeyWindow == true }
+        guard let longEditor = reversible.editorWindow, let draft = (longEditor.contentView as? ScrollingAnnotationWorkspace)?.canvas.document,
+              !originalWindow.isVisible, draft.marks.count == 1, draft.canUndo else {
+            throw UserFacingError("Smoke: first-screen annotation or undo was lost on the first wheel tick")
+        }
+        draft.undo()
+        guard draft.marks.isEmpty, draft.image?.size.height == CGFloat(reversible.height) else {
+            throw UserFacingError("Smoke: undo restored an earlier viewport instead of keeping the long image")
+        }
+        let stitchedHeight = reversible.height
+        key(53, "\u{1b}", longEditor)
+        try wait("Esc from editor to scrolling") { reversible.editorWindow == nil }
+        guard service.scrollingController === reversible, reversible.hasVisibleCaptureMask,
+              !originalWindow.isVisible, reversible.height == stitchedHeight, draft.marks.isEmpty else {
+            throw UserFacingError("Smoke: Esc from annotation discarded the stitched image or returned too far")
+        }
+        // Use the in-app return action while the fixture owns keyboard focus.
+        reversible.returnToSelection()
+        try wait("return to the frozen region") { service.scrollingController == nil && originalWindow.isKeyWindow }
+        guard let original = originalWindow.contentView as? RegionCaptureWorkspace,
+              original.document.captureRegion == originalRegion, original.document.marks.count == 1, original.document.canUndo,
+              service.busy, !firstPin.isVisible, !reversible.hasVisibleCaptureMask, reversible.editorWindow == nil,
+              board.changeCount == priorBoard, service.recent == priorFiles else {
+            throw UserFacingError("Smoke: Esc lost the editable region or published the unfinished long capture")
+        }
+        original.document.undo()
+        guard original.document.marks.isEmpty, original.document.captureRegion == originalRegion else {
+            throw UserFacingError("Smoke: the restored region did not keep its independent undo history")
+        }
+        key(53, "\u{1b}", originalWindow)
+        try wait("Esc to cancel restored selection") { !service.busy && firstPin.isVisible }
+        print("PASS: OCR blocks wheel capture; automatic scrolling preserves undo; Esc keeps the long image, Return to Selection restores the editable region, Esc cancels without output")
 
         for (size, steps) in [(CGSize(width: 1303, height: 994), 1), (CGSize(width: 1465, height: 1122), 3),
                               (CGSize(width: 1304, height: 995), 1)] {
-            let (capture, selection) = try startLongCapture(size: size)
+            let (capture, selection, _) = try startLongCapture(size: size)
             for step in 1..<steps {
                 ScrollingCaptureSmokeChecks.scrollFixture(pid: fixture.pid)
                 try wait("appending scroll \(step + 1)") { capture.count == step + 2 }
@@ -180,7 +226,7 @@ enum CaptureInteractionLiveChecks {
             print("PASS: wheel capture \(selection.size) → PNG \(expected) with exact native width and scroll distance")
         }
 
-        let (controller, viewport) = try startLongCapture()
+        let (controller, viewport, _) = try startLongCapture()
         controller.annotate()
         try wait("long editor focus") { controller.editorWindow?.isKeyWindow == true }
         guard let editor = controller.editorWindow, let workspace = editor.contentView as? ScrollingAnnotationWorkspace,
@@ -210,7 +256,7 @@ enum CaptureInteractionLiveChecks {
             throw UserFacingError("Smoke: pin reset expected \(initialSize) after zoom to \(zoomed), got \(secondPin.frame.size) at opacity \(secondPin.alphaValue)")
         }
         print("PASS: dragging from a highlighted control still manually selects; double-click resets only the chosen pin")
-        print("PASS: live scroll area → Tab and pixel adjustments → one wheel tick → \(controller.count) frames → annotation → Space → zoom and opacity; first pin restored, main panel hidden")
+        print("PASS: live scroll area → pixel adjustments → one wheel tick without Tab → \(controller.count) frames → annotation → Space → zoom and opacity; first pin restored, main panel hidden")
 
         let originalMarks = service.document.marks
         for pin in [firstPin, secondPin] {
