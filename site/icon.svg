@@ -1,8 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs><linearGradient id="blue" x2=".4" y2="1"><stop stop-color="#4584ff"/><stop offset="1" stop-color="#154acf"/></linearGradient></defs>
-  <rect width="64" height="64" rx="15" fill="url(#blue)"/>
-  <rect x="24" y="17" width="16" height="9" rx="3" fill="none" stroke="white" stroke-width="3"/>
-  <rect x="12" y="23" width="40" height="24" rx="5" fill="white"/>
-  <path stroke="#265be8" stroke-width="2" d="M12 34h40"/>
-  <rect x="29" y="31" width="6" height="6" rx="1" fill="white"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>iTools</title>
+  <path fill="#000000" d="M64 0H79C96 0 104.5 0 111.5 4.2A31 31 0 0 1 123.8 16.5C128 23.5 128 32 128 49V79C128 96 128 104.5 123.8 111.5A31 31 0 0 1 111.5 123.8C104.5 128 96 128 79 128H49C32 128 23.5 128 16.5 123.8A31 31 0 0 1 4.2 111.5C0 104.5 0 96 0 79V49C0 32 0 23.5 4.2 16.5A31 31 0 0 1 16.5 4.2C23.5 0 32 0 49 0Z"/>
+  <circle cx="64" cy="32" r="16" fill="#FFFFFF"/>
+  <rect x="50" y="56" width="28" height="55" rx="14" fill="#FFFFFF"/>
 </svg>

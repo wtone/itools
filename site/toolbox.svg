@@ -16,9 +16,6 @@
       <stop stop-color="#fff" stop-opacity=".4"/><stop offset=".075" stop-color="#fff" stop-opacity="0"/>
       <stop offset=".88" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#082887" stop-opacity=".3"/>
     </linearGradient>
-    <linearGradient id="metal" x2=".1" y2="1">
-      <stop stop-color="#fff"/><stop offset=".42" stop-color="#e4eeff"/><stop offset="1" stop-color="#bbd2ff"/>
-    </linearGradient>
     <linearGradient id="cyan" x2=".32" y2="1">
       <stop stop-color="#47e1eb"/><stop offset="1" stop-color="#00a1b8"/>
     </linearGradient>
@@ -106,12 +103,10 @@
       <use xlink:href="#top" fill="url(#reflection)" stroke="url(#gloss)" stroke-width="2"/>
     </g>
     <path d="M138 250H454" stroke="#aacfef" stroke-opacity=".7" stroke-width="2" stroke-linecap="round"/>
-    <g filter="url(#shade)">
-      <rect x="267" y="285" width="62" height="62" rx="14" fill="#163db4"/>
-      <rect x="270" y="285" width="56" height="56" rx="11" fill="#7b9fe6"/>
-      <rect x="270" y="283" width="56" height="54" rx="11" fill="url(#metal)" stroke="#eef5ff" stroke-width="2"/>
-      <rect x="279" y="288" width="38" height="35" rx="7" fill="white" fill-opacity=".7"/>
-      <path d="M288 315H308" stroke="#a7bcea" stroke-width="4" stroke-linecap="round"/>
+    <g transform="translate(258 274) scale(.625)" filter="url(#shade)">
+      <path fill="#000000" d="M64 0H79C96 0 104.5 0 111.5 4.2A31 31 0 0 1 123.8 16.5C128 23.5 128 32 128 49V79C128 96 128 104.5 123.8 111.5A31 31 0 0 1 111.5 123.8C104.5 128 96 128 79 128H49C32 128 23.5 128 16.5 123.8A31 31 0 0 1 4.2 111.5C0 104.5 0 96 0 79V49C0 32 0 23.5 4.2 16.5A31 31 0 0 1 16.5 4.2C23.5 0 32 0 49 0Z"/>
+      <circle cx="64" cy="32" r="16" fill="#FFFFFF"/>
+      <rect x="50" y="56" width="28" height="55" rx="14" fill="#FFFFFF"/>
     </g>
   </g>
   <g fill="#4b7cf8"><use xlink:href="#spark" x="136" y="83"/><use xlink:href="#spark" x="527" y="250"/></g>
