@@ -3,7 +3,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 CONFIG="${CONFIGURATION:-release}"
-ARCH="$("$ROOT/scripts/target-arch.sh")"
+if [[ "${1:-}" == --open ]]; then
+  ARCH="$("$ROOT/scripts/target-arch.sh" --native)"
+else
+  ARCH="$("$ROOT/scripts/target-arch.sh")"
+fi
 SIGN_COMMAND=(python3 "$ROOT/scripts/sign.py")
 BUILD="$ROOT/.build/$ARCH"
 mkdir -p "$BUILD/module-cache" "$ROOT/.build/cache"
@@ -92,9 +96,6 @@ cp "$APP/Contents/Resources/AppIcon.icns" "$LOGIN_APP/Contents/Resources/AppIcon
 "${SIGN_COMMAND[@]}" --entitlements Extensions/FinderSync/Finder.entitlements "$APP/Contents/PlugIns/IToolsFinder.appex"
 "${SIGN_COMMAND[@]}" --entitlements Resources/ITools.entitlements "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
-for binary in "$APP/Contents/MacOS/ITools" "$EXTENSION" "$APP/Contents/Helpers/7zz" \
-    "$WORKER/Contents/MacOS/IToolsFinderActions" "$LOGIN_APP/Contents/MacOS/IToolsLogin"; do
-  [[ "$(lipo -archs "$binary")" == "$ARCH" ]] || { echo "Expected $ARCH: $binary" >&2; exit 1; }
-done
+ARCH="$ARCH" ./scripts/target-arch.sh "$APP" >/dev/null
 echo "Built: $APP"
 if [[ "${1:-}" == "--open" ]]; then open "$APP"; fi

@@ -51,7 +51,17 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
     private func show(at placement: MenuPanelPlacement) {
         presentation = placement
         model.quickSystem.refresh()
-        panel.contentView = NSHostingView(rootView: StatusPanelChrome(placement: placement, content: view(includesBackground: false)))
+        let chrome = StatusPanelChrome(placement: placement, content: view(includesBackground: false))
+        let host = NSHostingView(rootView: chrome.onPreferenceChange(QuickPanelHeight.self) { [weak self] height in
+            guard height > 0 else { return }
+            DispatchQueue.main.async {
+                guard let self = self, self.presentation == placement else { return }
+                let frame = placement.frame(fittingContentHeight: height)
+                if self.panel.frame != frame { self.panel.setFrame(frame, display: true) }
+            }
+        })
+        if #available(macOS 13, *) { host.sizingOptions = [] }
+        panel.contentView = host
         panel.setFrame(placement.frame, display: false)
         panel.makeKeyAndOrderFront(nil)
         installEventMonitors()
@@ -163,12 +173,17 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
             }
             self.show(at: placement)
             var ticks = 0
+            var settledFrame: CGRect?
             func check() {
                 do {
                     let screenID = (self.panel.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
-                    guard self.isShown, self.panel.frame == placement.frame, screenID == screen.id,
+                    let frame = self.panel.frame
+                    if settledFrame == nil { settledFrame = frame }
+                    guard self.isShown, frame == settledFrame, screenID == screen.id,
+                          frame.minX == placement.frame.minX, frame.maxY == placement.frame.maxY,
+                          frame.width == placement.frame.width, screen.visibleFrame.contains(frame),
                           self.presentation == placement, self.panel.isKeyWindow else {
-                        throw UserFacingError("Smoke: quick panel moved/closed on display \(screen.id); frame=\(self.panel.frame), expected=\(placement.frame), key=\(self.panel.isKeyWindow)")
+                        throw UserFacingError("Smoke: quick panel moved/closed on display \(screen.id); frame=\(frame), initial=\(String(describing: settledFrame)), key=\(self.panel.isKeyWindow)")
                     }
                     guard self.panel.styleMask.contains(.nonactivatingPanel), !self.panel.canBecomeMain,
                           NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmost,
@@ -180,7 +195,7 @@ final class QuickPanelController: NSObject, NSWindowDelegate {
                             content.cacheDisplay(in: content.bounds, to: bitmap)
                             try bitmap.representation(using: .png, properties: [:])?.write(to: destination.appendingPathComponent("quick-panel-display-\(screenIndex).png"))
                         }
-                        print("PASS: display \(screen.id) \(screen.frame) pinned at \(placement.frame) for 36 refresh checks")
+                        print("PASS: display \(screen.id) \(screen.frame) pinned at \(frame) for 36 refresh checks")
                         self.close(); screenIndex += 1
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: nextScreen)
                         return

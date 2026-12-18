@@ -39,6 +39,23 @@ final class MenuPanelPlacementTests: XCTestCase {
         XCTAssertTrue(small.visibleFrame.contains(placement.frame))
         XCTAssertLessThan(placement.frame.height, 360)
         XCTAssertLessThan(placement.frame.width, 480)
+        XCTAssertEqual(placement.frame(fittingContentHeight: 1200), placement.frame)
+    }
+    func testFittingContentGrowsAndShrinksBelowSameMenuItemOnExternalScreen() throws {
+        let other = external(x: -1440, y: -1080, width: 1440)
+        let placement = try XCTUnwrap(MenuPanelPlacement.resolve(pointer: CGPoint(x: -20, y: -12), screens: [main, other]))
+        let short = placement.frame(fittingContentHeight: 310.5)
+        let tall = placement.frame(fittingContentHeight: 680)
+        let capped = placement.frame(fittingContentHeight: 1400)
+        XCTAssertEqual(short.height, 311 + MenuPanelPlacement.arrowHeight)
+        XCTAssertEqual(tall.height, 680 + MenuPanelPlacement.arrowHeight)
+        XCTAssertEqual(capped.minY, other.visibleFrame.minY + 8)
+        for frame in [short, tall, capped] {
+            XCTAssertEqual(frame.maxY, placement.frame.maxY)
+            XCTAssertEqual(frame.minX, placement.frame.minX)
+            XCTAssertEqual(frame.width, placement.frame.width)
+            XCTAssertTrue(other.visibleFrame.contains(frame))
+        }
     }
     func testShortcutUsesPointerDisplayAndFallbackHandlesMissingScreens() throws {
         let other = external(x: 1440, y: 0)

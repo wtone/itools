@@ -56,10 +56,10 @@ git tag -a "$tag" -m "iTools $tag" && git push origin "refs/tags/$tag"
 
 在 Mac 安装 Xcode 和 Python 3.11 或更新版本。工作流使用 Xcode 16.4 和 Python 3.13。每种芯片的首次打包会在 `.build/dmg-release/<架构>` 创建独立 Python 环境，安装锁定版本和哈希的 DMG 构建依赖。
 
-不传 `ARCH` 时默认按本机芯片构建。下面的命令只生成一种架构的安装包。要复现另一份，切换到对应的 Mac，并把 `arm64` 改成 `x86_64`。M 系列 Mac 可以交叉编译 Intel 版，在本机执行 Intel 测试需要 Rosetta。
+默认按本机芯片构建。M 系列 Mac 只运行 `arm64`，Intel Mac 只运行 `x86_64`，包括临时测试副本、界面测试和更新验证。两种安装包的运行测试分别交给对应的 Mac 或 GitHub Actions。手动核验另一种芯片的 DMG 时，只做校验和、只读挂载、签名和架构检查。跨架构启动临时副本也可能触发 [macOS 的 Rosetta 兼容性提醒](https://developer.apple.com/news/?id=w5ngl9k2)。
 
 ```bash
-arch=arm64
+arch="$(./scripts/target-arch.sh --native)"
 ARCH="$arch" ./scripts/test.sh
 ARCH="$arch" ./scripts/release/build.sh v0.18.0
 ./scripts/release/notes.sh > "dist/release/v0.18.0/$arch/notes.md"

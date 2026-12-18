@@ -1,6 +1,21 @@
 import SwiftUI
 import AppKit
 import IToolsCore
+import UniformTypeIdentifiers
+
+// Measure the scroll document and the fixed bars, independently of the current viewport.
+struct QuickPanelHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
+}
+
+private extension View {
+    func measurePanelHeight() -> some View {
+        background(GeometryReader { proxy in
+            Color.clear.preference(key: QuickPanelHeight.self, value: proxy.size.height)
+        })
+    }
+}
 
 struct QuickPanelView: View {
     @ObservedObject var model: AppModel
@@ -19,7 +34,6 @@ struct QuickPanelView: View {
     let stopRecording: () -> Void
     var includesBackground = true
     @State private var editing = false
-    private var compactGrid: Bool { !editing && preferences.actions.count > 15 }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
@@ -43,13 +57,13 @@ struct QuickPanelView: View {
                 }
                 HoverTabs(first: "面板", second: "编辑", selection: $editing, delay: 140).frame(width: 90)
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 11)) }.help("关闭")
-            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 12)
-            Rectangle().fill(InterfaceStyle.border.opacity(0.6)).frame(height: 0.5)
+            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 12).measurePanelHeight()
+            Rectangle().fill(InterfaceStyle.border.opacity(0.6)).frame(height: 0.5).measurePanelHeight()
             if recorder.isActive {
-                recordingBar.padding(.horizontal, 12).padding(.top, 10)
+                recordingBar.padding(.horizontal, 12).padding(.top, 10).measurePanelHeight()
             }
             GlassScrollView(showsIndicators: false) {
-                VStack(spacing: compactGrid ? 7 : 12) {
+                VStack(spacing: 12) {
                     if editing {
                         QuickPanelSettingsView(preferences: preferences, shortcuts: shortcuts)
                     } else {
@@ -76,9 +90,9 @@ struct QuickPanelView: View {
                         }
                         systemShortcuts
                     }
-                }.padding(.horizontal, 12).padding(.vertical, compactGrid ? 7 : 12)
-            }
-            Rectangle().fill(InterfaceStyle.border.opacity(0.6)).frame(height: 0.5)
+                }.padding(12).measurePanelHeight()
+            }.id(editing)
+            Rectangle().fill(InterfaceStyle.border.opacity(0.6)).frame(height: 0.5).measurePanelHeight()
             HStack {
                 Label("开机 " + uptime, systemImage: "clock").font(.system(size: 10)).foregroundColor(InterfaceStyle.secondary)
                 Spacer()
@@ -104,7 +118,7 @@ struct QuickPanelView: View {
                     Button("退出 iTools") { quit() }
                 } label: { Image(systemName: "ellipsis").frame(width: 28, height: 24).contentShape(Rectangle()) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 28).help("更多操作")
-            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 10)
+            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 10).measurePanelHeight()
         }.background(Group { if includesBackground { FrostedBackground() } })
             .foregroundColor(InterfaceStyle.text).accentColor(accent).buttonStyle(ToolButtonStyle())
     }
@@ -116,7 +130,7 @@ struct QuickPanelView: View {
     private func actions(_ items: [QuickAction], title: String, prominent: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(title).font(.system(size: 12, weight: .semibold)).padding(.leading, 2)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7, alignment: .top), count: 5), spacing: compactGrid ? 4 : 7) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7, alignment: .top), count: 5), spacing: 7) {
                 ForEach(items) { action in
                     QuickActionButton(action: action, prominent: prominent, active: isActive(action), enabled: isEnabled(action),
                                       shortcut: shortcuts.badge("quick." + action.rawValue)) { run(action) }
@@ -351,24 +365,89 @@ private struct QuickStatusCards: View {
 struct QuickPanelSettingsView: View {
     @ObservedObject var preferences: QuickPanelPreferences
     @ObservedObject var shortcuts: ShortcutManager
+    @State private var dragType = UTType(mimeType: "application/x-itools-quick-action-" + UUID().uuidString.lowercased())!
+    @State private var source: QuickAction?
+    @State private var target: QuickAction?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle("显示实时状态", isOn: $preferences.showMetrics).toggleStyle(.switch).controlSize(.small)
             HStack { Text("快捷入口").font(.system(size: 14, weight: .semibold)); Spacer(); Button("恢复默认") { preferences.reset() }.font(.system(size: 11)) }
-            Text("前五项显示在面板顶部。用箭头调整顺序，修改自动保存。").font(.system(size: 11)).foregroundColor(.secondary)
-            ForEach(preferences.actions + QuickAction.allCases.filter { !preferences.actions.contains($0) }) { action in
-                HStack(spacing: 10) {
-                    Toggle(isOn: Binding(get: { preferences.actions.contains(action) }, set: { preferences.set(action, enabled: $0) })) {
-                        Label(action.title, systemImage: action.icon).font(.system(size: 12))
-                    }
-                    ShortcutBadge(keys: shortcuts.badge("quick." + action.rawValue))
-                    Spacer()
-                    if let index = preferences.actions.firstIndex(of: action) {
-                        Button { preferences.move(action, by: -1) } label: { Image(systemName: "arrow.up") }.disabled(index == 0).help("向前移动")
-                        Button { preferences.move(action, by: 1) } label: { Image(systemName: "arrow.down") }.disabled(index == preferences.actions.count-1).help("向后移动")
-                    }
-                }.help(action.detail)
+            Text("拖动右侧手柄调整顺序，前五项显示在面板顶部。修改自动保存。").font(.system(size: 11)).foregroundColor(.secondary)
+            VStack(spacing: 0) {
+                ForEach(preferences.actions) { action in
+                    enabledRow(action)
+                }
+                ForEach(QuickAction.allCases.filter { !preferences.actions.contains($0) }) { action in
+                    entry(action).frame(height: 32)
+                }
             }
         }.buttonStyle(ToolButtonStyle())
+    }
+
+    private func entry(_ action: QuickAction) -> some View {
+        HStack(spacing: 10) {
+            Toggle(isOn: Binding(get: { preferences.actions.contains(action) }, set: { preferences.set(action, enabled: $0) })) {
+                Label(action.title, systemImage: action.icon).font(.system(size: 12))
+            }.help(action.detail)
+            ShortcutBadge(keys: shortcuts.badge("quick." + action.rawValue))
+            Spacer()
+        }
+    }
+
+    private func enabledRow(_ action: QuickAction) -> some View {
+        let index = preferences.actions.firstIndex(of: action) ?? 0
+        let from = source.flatMap { preferences.actions.firstIndex(of: $0) }
+        return HStack(spacing: 0) {
+            entry(action)
+            Image(systemName: "line.3.horizontal").foregroundColor(.secondary)
+                .frame(width: 36, height: 32).contentShape(Rectangle())
+                .help("拖动调整顺序")
+                .accessibilityLabel("\(action.title)排序")
+                .accessibilityValue("第 \(index + 1) 项")
+                .accessibilityAdjustableAction { direction in
+                    preferences.move(action, to: index + (direction == .increment ? 1 : -1))
+                }
+                .onDrag {
+                    source = action
+                    target = nil
+                    let provider = NSItemProvider()
+                    provider.registerDataRepresentation(forTypeIdentifier: dragType.identifier, visibility: .ownProcess) { reply in
+                        reply(Data(action.rawValue.utf8), nil)
+                        return nil
+                    }
+                    return provider
+                } preview: {
+                    Label(action.title, systemImage: action.icon).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                }
+        }
+        .contentShape(Rectangle())
+        .overlay(alignment: (from ?? index) < index ? .bottom : .top) {
+            if target == action, let from, from != index {
+                Capsule().fill(accent).frame(height: 2).allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [dragType], delegate: QuickActionDrop(action: action, source: $source, target: $target) { item in
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { preferences.move(item, to: index) }
+        })
+    }
+}
+
+private struct QuickActionDrop: DropDelegate {
+    let action: QuickAction
+    @Binding var source: QuickAction?
+    @Binding var target: QuickAction?
+    let move: (QuickAction) -> Void
+
+    func dropEntered(info: DropInfo) { target = action }
+    func dropExited(info: DropInfo) { if target == action { target = nil } }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool {
+        guard let item = source else { return false }
+        source = nil
+        target = nil
+        move(item)
+        return true
     }
 }

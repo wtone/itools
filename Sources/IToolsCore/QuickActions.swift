@@ -54,24 +54,39 @@ public enum QuickAction: String, CaseIterable, Identifiable {
         }
     }
     public static let defaults: [QuickAction] = [
-        .screenshot, .clipboard, .ocr, .recording, .splitScreen,
+        .screenshot, .recording, .clipboard, .splitScreen, .ocr,
         .awake, .darkMode, .lockScreen, .keepDisplay, .screenSaver,
         .cleanScreen, .cleanKeyboard, .desktopCover, .files, .displaySettings
     ]
 }
 public final class QuickPanelPreferences: ObservableObject {
     public static let key = "quickPanel.actions"
+    private static let orderUpdatedKey = "quickPanel.overviewOrderApplied"
+    private static let previousDefaults: [[QuickAction]] = [
+        [.awake, .darkMode, .lockScreen, .keepDisplay, .screenSaver,
+         .cleanScreen, .cleanKeyboard, .desktopCover, .dockAutoHide, .menuBarAutoHide,
+         .screenshot, .ocr, .clipboard, .files, .displaySettings],
+        [.screenshot, .clipboard, .ocr, .recording, .splitScreen,
+         .awake, .darkMode, .lockScreen, .keepDisplay, .screenSaver,
+         .cleanScreen, .cleanKeyboard, .desktopCover, .files, .displaySettings]
+    ]
     @Published public private(set) var actions: [QuickAction]
     @Published public var showMetrics: Bool { didSet { if persist { defaults.set(showMetrics, forKey: "quickPanel.showMetrics") } } }
     private let defaults: UserDefaults
     private let persist: Bool
     public init(defaults: UserDefaults = .standard, persist: Bool = true) {
         self.defaults = defaults; self.persist = persist
+        showMetrics = defaults.object(forKey: "quickPanel.showMetrics") as? Bool ?? true
         if let values = defaults.stringArray(forKey: Self.key) {
             var seen = Set<QuickAction>()
             actions = values.compactMap(QuickAction.init(rawValue:)).filter { seen.insert($0).inserted }
+            if !defaults.bool(forKey: Self.orderUpdatedKey),
+               Self.previousDefaults.contains(where: { $0.map(\.rawValue) == values }) {
+                let top = QuickAction.defaults.prefix(5)
+                actions = Array(top) + actions.filter { !top.contains($0) }
+                save()
+            }
         } else { actions = QuickAction.defaults }
-        showMetrics = defaults.object(forKey: "quickPanel.showMetrics") as? Bool ?? true
     }
     public func set(_ action: QuickAction, enabled: Bool) {
         if enabled { if !actions.contains(action) { actions.append(action) } }
@@ -79,11 +94,23 @@ public final class QuickPanelPreferences: ObservableObject {
         save()
     }
     public func move(_ action: QuickAction, by offset: Int) {
-        guard let index = actions.firstIndex(of: action), actions.indices.contains(index+offset) else { return }
-        actions.swapAt(index, index+offset); save()
+        guard let index = actions.firstIndex(of: action) else { return }
+        move(action, to: index + offset)
+    }
+    public func move(_ action: QuickAction, to index: Int) {
+        guard let source = actions.firstIndex(of: action), source != index, actions.indices.contains(index) else { return }
+        var next = actions
+        next.remove(at: source)
+        next.insert(action, at: index)
+        actions = next
+        save()
     }
     public func reset() { actions = QuickAction.defaults; showMetrics = true; save() }
-    private func save() { if persist { defaults.set(actions.map(\.rawValue), forKey: Self.key) } }
+    private func save() {
+        guard persist else { return }
+        defaults.set(actions.map(\.rawValue), forKey: Self.key)
+        defaults.set(true, forKey: Self.orderUpdatedKey)
+    }
 }
 public struct CleaningEscapePolicy {
     public private(set) var escapeDownAt: TimeInterval?

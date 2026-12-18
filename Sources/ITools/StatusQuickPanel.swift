@@ -21,7 +21,7 @@ struct StatusPanelChrome<Content: View>: View {
     let content: Content
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        content.frame(width: placement.frame.width, height: placement.frame.height - MenuPanelPlacement.arrowHeight)
+        content.frame(width: placement.frame.width)
             .padding(.top, MenuPanelPlacement.arrowHeight)
             .background(FrostedBackground())
             .clipShape(StatusPanelOutline(arrowX: placement.arrowX))

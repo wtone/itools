@@ -16,6 +16,13 @@ public struct MenuPanelPlacement: Equatable {
     public let screenID: UInt32
     public let frame: CGRect
     public let arrowX: CGFloat
+    private let availableHeight: CGFloat
+
+    /// Keep the arrow under the original menu item as the content below it changes.
+    public func frame(fittingContentHeight height: CGFloat) -> CGRect {
+        let fitted = min(ceil(height) + Self.arrowHeight, availableHeight)
+        return CGRect(x: frame.minX, y: frame.maxY - fitted, width: frame.width, height: fitted)
+    }
 
     public static func resolve(pointer: CGPoint, screens: [MenuPanelScreen], buttonRect: CGRect? = nil) -> Self? {
         guard let screen = screens.first(where: { $0.frame.contains(pointer) })
@@ -36,6 +43,7 @@ public struct MenuPanelPlacement: Equatable {
                              y: max(available.minY, top - size.height))
         let inset = min(24, size.width / 2)
         return Self(screenID: screen.id, frame: CGRect(origin: origin, size: size),
-                    arrowX: max(inset, min(x - origin.x, size.width - inset)))
+                    arrowX: max(inset, min(x - origin.x, size.width - inset)),
+                    availableHeight: origin.y + size.height - available.minY)
     }
 }

@@ -8,6 +8,12 @@ let args = CommandLine.arguments
 guard (3...4).contains(args.count) else { fatalError("Usage: test-finder-direct.swift /path/iTools.app /path/new-output [sandbox-sender-executable]") }
 let sandboxSender = args.count == 4 ? URL(fileURLWithPath: args[3]) : nil
 let host = URL(fileURLWithPath: args[1])
+let checkArch = Process()
+checkArch.executableURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("target-arch.sh")
+checkArch.arguments = ["--native", host.path] + (sandboxSender.map { [$0.path] } ?? [])
+try checkArch.run()
+checkArch.waitUntilExit()
+guard checkArch.terminationStatus == 0 else { exit(2) }
 let worker = host.appendingPathComponent("Contents/Helpers/iTools Finder Actions.app")
 let output = URL(fileURLWithPath: args[2], isDirectory: true)
 let fm = FileManager.default

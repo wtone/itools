@@ -3,6 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source_app="${1:?Usage: scripts/test-ui.sh /path/iTools.app [smoke options]}"
 shift
+"$ROOT/scripts/target-arch.sh" --native "$source_app" >/dev/null
 src="$source_app/Contents"
 [[ "$(plutil -extract CFBundleIdentifier raw "$src/Info.plist")" == app.itools.mac ]] || {
   echo "Expected an iTools app bundle" >&2

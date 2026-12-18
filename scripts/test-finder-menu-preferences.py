@@ -4,12 +4,15 @@ Only a UUID test key is written; the user's actual menu layout stays untouched.
 from pathlib import Path
 import json
 import plistlib
-import platform
 import shutil
 import subprocess
 import uuid
 
 root = Path(__file__).resolve().parent.parent
+try:
+    arch = subprocess.check_output([root / 'scripts/target-arch.sh', '--native'], text=True).strip()
+except subprocess.CalledProcessError as error:
+    raise SystemExit(error.returncode)
 app = root / '.build/FinderMenuPreferencesProbe.app'
 binary = app / 'Contents/MacOS/FinderMenuPreferencesProbe'
 binary.parent.mkdir(parents=True, exist_ok=True)
@@ -19,7 +22,7 @@ binary.parent.mkdir(parents=True, exist_ok=True)
     LSMinimumSystemVersion='12.0')))
 host = root / '.build/finder-menu-preference-writer'
 subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(root / '.build/module-cache'),
-                '-target', platform.machine() + '-apple-macosx12.0',
+                '-target', arch + '-apple-macosx12.0',
                 str(root / 'scripts/finder-menu-preferences-probe.swift'),
                 str(root / 'Sources/IToolsCore/FinderMenuLayout.swift'),
                 str(root / 'Sources/IToolsCore/FinderActions.swift'), '-o', str(host)], check=True)

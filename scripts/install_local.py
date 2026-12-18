@@ -113,8 +113,7 @@ def build(source, tag, stage, old):
     new = inspect(app)
     if not new or new.build != int(number) or (tag and new.version != tag[1:]):
         raise ValueError("构建版本与预期不符。")
-    if output("lipo", "-archs", app / "Contents/MacOS/ITools") != arch:
-        raise ValueError("构建结果与本机架构不匹配。")
+    output(ROOT / "scripts/target-arch.sh", "--native", app, env=env)
     return new
 
 

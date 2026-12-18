@@ -7,7 +7,7 @@ case "$scenario" in
   panel|stitch|record) source=Scenarios ;;
   *) echo "Usage: $0 [idle|panel|stitch|record]" >&2; exit 2 ;;
 esac
-arch="$(scripts/target-arch.sh)"
+arch="$(scripts/target-arch.sh --native)"
 scratch="$PWD/.build/$arch/debug"
 [[ -f "$scratch/ITools.product/Objects.LinkFileList" ]] || { echo 'Run scripts/test.sh first.' >&2; exit 1; }
 dir="$(mktemp -d "$PWD/.build/performance.XXXXXXXX")"

@@ -2,8 +2,14 @@
 import AppKit
 
 let args = CommandLine.arguments
- guard args.count == 3 else { fatalError("Usage: test-finder-launch.swift /path/iTools.app /path/output") }
+guard args.count == 3 else { fatalError("Usage: test-finder-launch.swift /path/iTools.app /path/output") }
 let appURL = URL(fileURLWithPath: args[1]).standardizedFileURL
+let checkArch = Process()
+checkArch.executableURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("target-arch.sh")
+checkArch.arguments = ["--native", appURL.path]
+try checkArch.run()
+checkArch.waitUntilExit()
+guard checkArch.terminationStatus == 0 else { exit(2) }
 let output = URL(fileURLWithPath: args[2], isDirectory: true)
 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 guard NSRunningApplication.runningApplications(withBundleIdentifier: "app.itools.mac").isEmpty else {

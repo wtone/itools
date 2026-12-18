@@ -12,10 +12,33 @@ final class QuickPanelTests: XCTestCase {
     func testFreshDefaultsAndExplicitEmptyPersist() {
         let prefs = QuickPanelPreferences(defaults: defaults)
         XCTAssertEqual(prefs.actions, QuickAction.defaults)
-        XCTAssertEqual(Array(prefs.actions.prefix(5)), [.screenshot, .clipboard, .ocr, .recording, .splitScreen])
+        XCTAssertEqual(Array(prefs.actions.prefix(5)), [.screenshot, .recording, .clipboard, .splitScreen, .ocr])
         XCTAssertEqual(Set(prefs.actions).count, prefs.actions.count)
         for action in QuickAction.defaults { prefs.set(action, enabled: false) }
         XCTAssertTrue(QuickPanelPreferences(defaults: defaults).actions.isEmpty)
+    }
+    func testOriginalDefaultsPromoteOverviewActionsAndKeepSystemTools() {
+        let original: [QuickAction] = [
+            .awake, .darkMode, .lockScreen, .keepDisplay, .screenSaver,
+            .cleanScreen, .cleanKeyboard, .desktopCover, .dockAutoHide, .menuBarAutoHide,
+            .screenshot, .ocr, .clipboard, .files, .displaySettings
+        ]
+        defaults.set(original.map(\.rawValue), forKey: QuickPanelPreferences.key)
+        defaults.set(false, forKey: "quickPanel.showMetrics")
+        let prefs = QuickPanelPreferences(defaults: defaults)
+        let expected = Array(QuickAction.defaults.prefix(5)) + Array(original.prefix(10)) + [.files, .displaySettings]
+        XCTAssertEqual(prefs.actions, expected)
+        XCTAssertEqual(defaults.stringArray(forKey: QuickPanelPreferences.key), expected.map(\.rawValue))
+        XCTAssertFalse(prefs.showMetrics)
+    }
+    func testPreviousDefaultsUpgradeOnceAndCanBeRecreatedByDragging() {
+        let previous: [QuickAction] = [.screenshot, .clipboard, .ocr, .recording, .splitScreen] + Array(QuickAction.defaults.dropFirst(5))
+        defaults.set(previous.map(\.rawValue), forKey: QuickPanelPreferences.key)
+        let prefs = QuickPanelPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.actions, QuickAction.defaults)
+        prefs.move(.clipboard, to: 1)
+        prefs.move(.ocr, to: 2)
+        XCTAssertEqual(QuickPanelPreferences(defaults: defaults).actions, previous)
     }
     func testOldActionsStayInPlaceUntilReset() {
         let selected: [QuickAction] = [.dockAutoHide, .screenSaver, .screenshot, .menuBarAutoHide, .clipboard, .files]
@@ -35,6 +58,19 @@ final class QuickPanelTests: XCTestCase {
         XCTAssertEqual(prefs.actions, next.actions); XCTAssertFalse(next.showMetrics)
         XCTAssertFalse(next.actions.contains(.lockScreen))
         XCTAssertEqual(next.actions[next.actions.count-2], .emptyTrash)
+    }
+    func testDragAcrossTopRowInsertsAtFinalIndexAndPreservesOtherPositions() {
+        let prefs = QuickPanelPreferences(defaults: defaults)
+        let original = prefs.actions
+        prefs.move(.displaySettings, to: 0)
+        XCTAssertEqual(prefs.actions, [.displaySettings] + Array(original.dropLast()))
+        prefs.move(.screenshot, to: original.count - 1)
+        let expected: [QuickAction] = [.displaySettings] + Array(original.dropFirst().dropLast()) + [.screenshot]
+        prefs.move(.files, to: -1)
+        prefs.move(.clipboard, to: original.count)
+        prefs.move(.emptyTrash, to: 0)
+        XCTAssertEqual(prefs.actions, expected)
+        XCTAssertEqual(QuickPanelPreferences(defaults: defaults).actions, expected)
     }
     func testUnknownAndDuplicateActionsDoNotResetChoice() {
         defaults.set(["future","ocr","ocr","files"], forKey: QuickPanelPreferences.key)
