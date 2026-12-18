@@ -32,9 +32,10 @@ function setupShare(tab, panel) {
 }
 
 function setupPreview() {
-  const controls = document.querySelector('#tools');
-  const tabs = [...controls.querySelectorAll('[role=tab]')];
+  const groups = [...document.querySelectorAll('.tool-tabs')];
+  const tabs = [...document.querySelectorAll('.tool-tabs [role=tab]')];
   const panelFor = tab => document.getElementById(tab.getAttribute('aria-controls'));
+  const playTour = typeof setupTours === 'function' && setupTours();
   let timer;
   const cancelHover = () => clearTimeout(timer);
   document.addEventListener('keydown', cancelHover);
@@ -57,15 +58,17 @@ function setupPreview() {
   }
 
   function activate(target) {
-    for (const tab of tabs) {
+    for (const tab of target.parentElement.children) {
       const selected = tab === target;
       tab.tabIndex = selected ? 0 : -1;
       tab.setAttribute('aria-selected', String(selected));
       panelFor(tab).hidden = !selected;
     }
+    if (playTour && target.parentElement.id === 'tools') playTour(target.id, panelFor(target));
   }
 
-  tabs.forEach((tab, index) => {
+  tabs.forEach(tab => {
+    const controls = tab.parentElement;
     setupShare(tab, panelFor(tab));
     onHover(tab, 65, () => activate(tab));
     tab.addEventListener('click', () => {
@@ -74,20 +77,25 @@ function setupPreview() {
       if (location.hash !== hash) history.pushState(null, '', hash);
     });
     tab.addEventListener('keydown', event => {
+      const siblings = [...controls.children];
+      const index = siblings.indexOf(tab);
       const columns = Number(getComputedStyle(controls).getPropertyValue('--columns'));
       const next = {
         ArrowLeft: index - 1, ArrowRight: index + 1,
         ArrowUp: index - columns, ArrowDown: index + columns,
-        Home: 0, End: tabs.length - 1
+        Home: 0, End: siblings.length - 1
       }[event.key];
       if (next === undefined) return;
       event.preventDefault();
-      const target = tabs[(next + tabs.length) % tabs.length];
+      const target = siblings[(next + siblings.length) % siblings.length];
       target.focus();
       activate(target);
     });
   });
-  controls.hidden = false;
+  for (const group of groups) {
+    group.hidden = false;
+    activate(group.firstElementChild);
+  }
 
   const chapters = [...document.querySelectorAll('details[id]')];
   for (const chapter of chapters) {
@@ -111,7 +119,7 @@ function setupPreview() {
     const target = tabs.find(tab => location.hash === '#tool-' + tab.id);
     if (!target) return;
     activate(target);
-    controls.scrollIntoView({behavior: 'instant'});
+    target.parentElement.scrollIntoView({behavior: 'instant'});
   }
   window.addEventListener('hashchange', followLink);
   followLink();

@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#ffffff">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
+  <script defer src="./tours.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body id="top">
@@ -17,13 +18,16 @@
     <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3q0 2 2 2h12q2 0 2-2v-3"/></symbol>
     <symbol id="code" viewBox="0 0 24 24"><path d="m7 6-6 6 6 6M17 6l6 6-6 6M14 3l-4 18"/></symbol>
     <symbol id="zoom" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6M10 7v6"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4 20 12 6 20Z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="replay" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 4v7h7"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
   </svg>
   <header>
     <nav class="wrap" aria-label="网站导航">
       <a class="brand" href="#top"><img src="./icon.svg" width="34" height="34" alt=""><img src="./logo.svg" width="79" height="24" alt="iTools"></a>
       <a href="#releases">版本下载</a>
-      <a href="#features">功能</a>
+      <a href="#features">功能演示</a>
       <a href="#guide">使用指南</a>
       <a class="source" href="https://github.com/wtone/itools"><svg aria-hidden="true"><use href="#code"/></svg>GitHub <svg aria-hidden="true"><use href="#out"/></svg></a>
     </nav>
@@ -34,7 +38,7 @@
       <div class="intro">
         <p class="eyebrow"><span></span>开源的 macOS 原生应用 · macOS 12+</p>
         <h1>Mac 菜单栏里的<br><strong>随身工具箱</strong></h1>
-        <p class="summary">截图、录屏、剪贴板、分屏，随时用快捷键打开。<br>选「仅贴图」把截图留在屏幕上，刚复制的文字照样粘。</p>
+        <p class="summary">随手截图、录屏，找回剪贴板历史。<br>用超级右键整理文件，分屏时也能看系统状态。</p>
         <div class="downloads">
           <div class="release-heading">
             <h2>版本下载</h2>
@@ -63,7 +67,10 @@
           </div>
         </div>
       </div>
-      <div class="art" aria-hidden="true"><img src="./toolbox.svg" alt="" width="600" height="486" fetchpriority="high"></div>
+      <div class="art">
+        <img src="./toolbox.svg" alt="" width="600" height="486" fetchpriority="high">
+        <a href="#features" class="tour-link"><svg aria-hidden="true"><use href="#play"/></svg>看六个工具怎么用</a>
+      </div>
     </section>
 
     <section class="start wrap" aria-label="首次使用">
@@ -148,215 +155,340 @@
     </section>
     <section class="showcase" id="features">
       <div class="wrap">
-        <h2>常用工具，随时切换</h2>
-        <p class="version-note">这里展示当前开发版的界面。下载版的功能请查看<a href="https://github.com/wtone/itools/releases/latest">正式版更新说明</a>。</p>
-        <div id="tools" role="tablist" aria-label="预览功能界面" hidden>
-          <button role="tab" id="overview" aria-controls="overview-panel" aria-selected="true"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>总览</button>
-          <button role="tab" id="capture" aria-controls="capture-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3m-8 0H5q-2 0-2-2v-3M9 12h6m-3-3v6"/></svg>截图</button>
-          <button role="tab" id="scrolling" aria-controls="scrolling-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M9 6h6m-3 4v8m-3-3 3 3 3-3"/></svg>长截图</button>
-          <button role="tab" id="pin" aria-controls="pin-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 3 7 7-3 1-5 5v4l-9-9h4l5-5 1-3ZM9 15l-6 6"/></svg>贴图翻译</button>
+        <h2>常用功能演示</h2>
+        <p class="tour-intro">用六个工具准备一次海岛旅行。<span hidden>每段 12 秒，点击步骤跳转。</span></p>
+        <div id="tools" class="tool-tabs" role="tablist" aria-label="六项常用功能演示" hidden>
+          <button role="tab" id="capture" aria-controls="capture-panel" aria-selected="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3m-8 0H5q-2 0-2-2v-3M9 12h6m-3-3v6"/></svg>截图</button>
           <button role="tab" id="record" aria-controls="record-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3"/></svg>录屏</button>
           <button role="tab" id="clipboard" aria-controls="clipboard-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 5H6q-2 0-2 2v13q0 2 2 2h12q2 0 2-2V7q0-2-2-2h-2M8 12h8m-8 4h5"/></svg>剪贴板</button>
-          <button role="tab" id="snippets" aria-controls="snippets-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4h12q3 0 3 3v8q0 3-3 3h-8l-6 4v-4q-2-1-2-3V7q0-3 4-3Z"/><path d="M7 9h10M7 13h6"/></svg>快捷短语</button>
           <button role="tab" id="files" aria-controls="files-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 20V6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H3Zm0-10h18"/></svg>超级右键</button>
           <button role="tab" id="windows" aria-controls="windows-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M12 4v16m0-8h10"/></svg>分屏</button>
           <button role="tab" id="monitor" aria-controls="monitor-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="15" rx="3"/><path d="M8 21h8m-4-3v3m-6-9h3l2-5 3 7 2-4h2"/></svg>系统状态</button>
-          <button role="tab" id="quick" aria-controls="quick-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>快捷面板</button>
-          <button role="tab" id="settings" aria-controls="settings-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h3m6 0h9M3 18h9m6 0h3"/><circle cx="9" cy="6" r="3"/><circle cx="15" cy="18" r="3"/></svg>设置</button>
         </div>
-        <div class="preview" role="tabpanel" id="overview-panel" aria-labelledby="overview" tabindex="0">
-          <button class="stage" aria-label="放大「总览」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/overview-current.png" alt="总览中显示截图、录屏、剪贴板和分屏四张操作卡片及各自的快捷键">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
+        <div class="lesson" role="tabpanel" id="capture-panel" aria-labelledby="capture" tabindex="0">
           <div class="caption">
-            <h3>从菜单栏开始</h3>
+            <h3>把整份行程贴在桌面上</h3>
+            <p>网页一屏放不下？框一次就能向下接着截，贴在旁边，边看行程边订票。</p>
             <ol>
-              <li>点击菜单栏的 iTools 图标或监控数字，在面板右上角选「打开主窗口」。</li>
-              <li>首次打开「总览」时按空格贴出示例行程单。练习无需录屏权限，不存图也不改变剪贴板。之后可点「练习空格贴图」再试。</li>
-              <li>点卡片直接截图、唤起录屏面板、查看剪贴板或预览分屏。卡片上显示你设置的快捷键，按 <kbd>⌥⌘/</kbd> 可以修改。</li>
-            </ol>
-            <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/QUICK_START.md">查看使用速览 <svg aria-hidden="true"><use href="#out"/></svg></a>
-          </div>
-        </div>
-        <div class="preview" role="tabpanel" id="capture-panel" aria-labelledby="capture" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「截图」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/region-workspace-light.png" alt="区域选框中添加箭头、文字和矩形标注">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
-          <div class="caption">
-            <h3>框选后直接标注</h3>
-            <ol>
-              <li>按 <kbd>⌥⇧4</kbd> 拖动框选。授权「辅助功能」后，也可以单击高亮的按钮或输入框。</li>
-              <li>用方向键逐像素微调，按住空格拖动可移动整块选区。用箭头指向重点，选「遮盖」隐藏敏感信息。</li>
-              <li>点绿色对勾或按 <kbd>回车</kbd> 保存并复制，按空格贴图。还想截下面的内容？在同一选区内向下滚动即可。</li>
-              <li>在「最近截图」中指向缩略图，预览时按 <kbd>空格</kbd> 贴出原图，保留当前标注。</li>
+              <li><b>框住行程</b><span>按 <kbd>⌥⇧4</kbd> 拖出选区，避开固定导航栏。用方向键微调选区位置。</span></li>
+              <li><b>向下滚动，接成长图</b><span>在选区内向下滚动，留意新增高度。点「标注」暂停，圈出发船时间。</span></li>
+              <li><b>按空格置顶</b><span>轻按 <kbd>空格</kbd> 保存、复制并贴图。想保留剪贴板里的文字，改点「仅贴图」。</span></li>
             </ol>
             <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/CAPTURE-WORKFLOW.md#区域截图工作区">查看截图与标注操作 <svg aria-hidden="true"><use href="#out"/></svg></a>
           </div>
-        </div>
-        <div class="preview" role="tabpanel" id="scrolling-panel" aria-labelledby="scrolling" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「长截图」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/region-scroll-tab.png" alt="选区中央短暂显示「向下滚动截长图」，工具栏提供「长截图」按钮">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
-          <div class="caption">
-            <h3>框选一次，向下滚动截长图</h3>
-            <ol>
-              <li>按 <kbd>⌥⇧4</kbd> 框住网页或聊天记录的正文，选区至少 80 × 100 点。在里面向下滚动，首屏和标注都会保留。</li>
-              <li>看段数和新增高度确认拼接进度。点「标注」暂停编辑，点「继续捕获」接着截。页面无法滚动时可保存首屏。</li>
-              <li>滚动中点绿色对勾保存并复制长图，或按空格贴图。若要放弃追加部分，点「返回选区」。</li>
-            </ol>
-            <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/CAPTURE-WORKFLOW.md#连续长截图">查看拼接与标注说明 <svg aria-hidden="true"><use href="#out"/></svg></a>
+          <div class="examples">
+            <figure>
+              <button class="stage" aria-label="放大「标注与遮盖」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/region-workspace-light.png" alt="区域选框内用箭头和文字标注，底部工具栏可选择颜色和笔触">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>标注与遮盖</b>用箭头标出重点，用「遮盖」挡住订单号，按回车保存并复制。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「接着截下一段」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/scrolling-annotation.png" alt="长截图拼接后暂停编辑，在同一张图上添加矩形和箭头">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>接着截下一段</b>选区至少要有 80 × 100 点。标完一段，点「继续捕获」再滚动。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「直接编辑贴图」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/pinned-editor.png" alt="贴图编辑器的标注工具和提取文字入口">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>直接编辑贴图</b>右键点贴图，可以补标注、提取文字或翻译。识别有误时先改原文。</figcaption>
+            </figure>
           </div>
         </div>
-        <div class="preview" role="tabpanel" id="pin-panel" aria-labelledby="pin" tabindex="0" hidden>
-          <div class="pin-demo" data-state="start" role="group" aria-label="仅贴图练习，不读取或修改你的剪贴板">
-            <div class="demo-sheet">
-              <div class="demo-ticket">
-                <small>行程单　/　示例</small>
-                <strong>上海虹桥　→　杭州东</strong>
-                <span>09:30　　　 06 车　　 12 A</span>
-              </div>
-              <p>示例剪贴板　<strong>出站口见</strong></p>
-            </div>
-            <button type="button" class="demo-edge" aria-label="右侧第 1 张，展开" hidden>1</button>
-            <div class="demo-control">
-              <span role="status">备注已复制</span>
-              <button type="button" class="button">试试仅贴图</button>
-            </div>
-          </div>
+        <div class="lesson" role="tabpanel" id="record-panel" aria-labelledby="record" tabindex="0">
           <div class="caption">
-            <h3>贴出行程单，备注照样粘</h3>
+            <h3>只录想分享的那个窗口</h3>
+            <p>把订票过程录给同行的朋友。选好应用窗口，再剪掉开头和结尾的等待时间。</p>
             <ol>
-              <li>先复制一句备注，按 <kbd>⌥⇧4</kbd> 框选图片，点「仅贴图」。回到聊天框按 <kbd>⌘V</kbd>，粘贴的还是原备注。</li>
-              <li>把贴图标题栏拖到屏幕左边或右边，看到「松开收纳」再松手。悬停编号预览，点击展开。</li>
-              <li>想同时保存并复制图片？框选后轻按 <kbd>空格</kbd>。右键点贴图可编辑、提取文字或翻译。文字识别有误时，可先改原文再翻译。</li>
-            </ol>
-            <a class="text-link" href="./screenshots/pinned-editor.png">查看贴图编辑界面 <svg aria-hidden="true"><use href="#out"/></svg></a>
-          </div>
-        </div>
-        <div class="preview" role="tabpanel" id="record-panel" aria-labelledby="record" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「录屏」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/recording-settings.png" alt="录屏页的快捷键、屏幕、自定义区域、应用窗口、仅录音四种模式与视频处理工具">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
-          <div class="caption">
-            <h3>录一段操作演示</h3>
-            <ol>
-              <li>按 <kbd>⌃⌥R</kbd> 打开<a href="./screenshots/recording-panel.png">独立录制面板</a>，选择一块屏幕、自定义区域或仅录音。macOS 12.3 起还可横向滚动或搜索「应用窗口」，只录选中的窗口。</li>
-              <li>录屏前选好保存位置，核对范围和麦克风电平。按 <kbd>回车</kbd> 开始。倒计时可关闭，或选 3 秒、5 秒。</li>
-              <li>录制时再按 <kbd>⌃⌥R</kbd> 调出控制条，暂停或继续。按 <kbd>⌃⌥S</kbd> 停止并保存。用面板顶部的键盘按钮修改快捷键。</li>
-              <li>点「裁剪」打开<a href="./screenshots/recording-trim.png">视频时间轴</a>，拖动两端选片段，按空格预览，再导出副本。主窗口「录屏」页还可压缩视频或导出 GIF。</li>
+              <li><b>选一个窗口</b><span>按 <kbd>⌃⌥R</kbd> 打开独立面板，在「应用窗口」里搜索或横向浏览，选好窗口和保存位置。</span></li>
+              <li><b>开始录制，随时暂停</b><span>准备好后按 <kbd>回车</kbd> 开始。录制中按 <kbd>⌃⌥R</kbd> 调出控制条，按 <kbd>⌃⌥S</kbd> 停止并保存。</span></li>
+              <li><b>剪出关键几秒</b><span>点「裁剪」，拖动时间轴两端。按 <kbd>空格</kbd> 预览，点「导出副本」保留原片。</span></li>
             </ol>
             <a class="text-link" href="https://github.com/wtone/itools/blob/master/README.md#录屏与录音">了解录音与视频处理 <svg aria-hidden="true"><use href="#out"/></svg></a>
           </div>
+          <div class="examples">
+            <figure>
+              <button class="stage" aria-label="放大「选择录制范围」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/recording-panel.png" alt="独立录制面板列出两台显示器，可切换到区域、应用窗口或仅录音">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>选择录制范围</b>多屏时每次选一块，也能框选区域或仅录音。录应用窗口需要 macOS 12.3 或更新版本。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「精确到一帧」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/recording-trim.png" alt="裁剪窗口中的时间轴、起止时间与导出副本按钮">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>精确到一帧</b>用左右键逐帧查看，按 <kbd>I</kbd> 和 <kbd>O</kbd> 设起点和终点，导出 MP4 副本。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「分享前再处理」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/recording-settings.png" alt="录屏页的录制选项和视频处理工具">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>分享前再处理</b>录制前可以检查麦克风或关闭音频。录完回到「录屏」页，还能压缩视频或转成 GIF。</figcaption>
+            </figure>
+          </div>
         </div>
-        <div class="preview" role="tabpanel" id="clipboard-panel" aria-labelledby="clipboard" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「剪贴板」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/clipboard-horizontal.png" alt="剪贴板悬浮卡片中的类型筛选、收藏和连续粘贴队列">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
+        <div class="lesson" role="tabpanel" id="clipboard-panel" aria-labelledby="clipboard" tabindex="0">
           <div class="caption">
-            <h3>找回刚才复制的内容</h3>
+            <h3>找回刚才复制的那张图</h3>
+            <p>地址还在剪贴板里，又想看前面复制的风景照？把照片贴出来，地址照样粘。</p>
             <ol>
-              <li>在「剪贴板」打开「记录剪贴板」，之后复制的内容才会在本机留存。悬停<a href="./screenshots/clipboard-main.png">历史列表</a>中的记录可预览图片、文字和文件名。</li>
-              <li>按 <kbd>⌥⌘V</kbd> 打开浮动面板。悬停类型筛选，点爱心收藏，单击卡片复制。列表和面板都支持指向图片按 <kbd>空格</kbd> 贴图，面板保持打开。</li>
-              <li>连续填表时，按顺序点记录旁的「＋」。回到表单，每选好一个输入框就按 <kbd>⌥⌘B</kbd> 粘贴下一项。</li>
+              <li><b>开启历史记录</b><span>在「剪贴板」打开「记录剪贴板」。只有之后复制的内容才会记在本机。</span></li>
+              <li><b>只看图片</b><span>按 <kbd>⌥⌘V</kbd> 呼出浮动面板，指向「图片」筛选。把鼠标移到想看的卡片上。</span></li>
+              <li><b>悬停时按空格</b><span>按 <kbd>空格</kbd> 贴出原图，面板会留在屏幕上。按 <kbd>Esc</kbd> 收起面板，贴图仍然保留。</span></li>
             </ol>
             <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/SHORTCUTS.md#独立剪贴板">查看筛选与连续粘贴 <svg aria-hidden="true"><use href="#out"/></svg></a>
           </div>
-        </div>
-        <div class="preview" role="tabpanel" id="snippets-panel" aria-labelledby="snippets" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「快捷短语」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/clipboard-snippets.png" alt="快捷短语面板中的分组、搜索框和带日期变量的会议提醒">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
-          <div class="caption">
-            <h3>把常用回复存成短语</h3>
-            <ol>
-              <li>在「剪贴板 → 快捷短语」添加常用回复。点铅笔可原地编辑，误删后可在 8 秒内撤销。</li>
-              <li>例如保存「会议日期为 <code>{{date}}</code>」。使用时会自动填入当天日期，<code>{{time}}</code> 可填入当前时间。</li>
-              <li>在聊天输入框按 <kbd>⌥⇧⌘V</kbd> 查找短语。双击直接粘贴需要辅助功能权限，也可单击复制后按 <kbd>⌘V</kbd>。</li>
-            </ol>
-            <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/SHORTCUTS.md#独立剪贴板">查看短语与粘贴设置 <svg aria-hidden="true"><use href="#out"/></svg></a>
+          <div class="examples">
+            <figure>
+              <button class="stage" aria-label="放大「搜索和收藏」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/clipboard-main.png" alt="剪贴板历史按类型筛选，图片显示缩略图，右侧可点爱心收藏">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>搜索和收藏</b>在历史列表中搜索记录，点爱心加入收藏。单击复制，双击粘贴需要辅助功能权限。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「按顺序连续粘贴」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/clipboard-horizontal.png" alt="横向剪贴板浮动面板和加入队列按钮">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>按顺序连续粘贴</b>按顺序点记录旁的「＋」，每选好一个输入框就按 <kbd>⌥⌘B</kbd> 粘贴下一项。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「换成竖向列表」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/clipboard-vertical.png" alt="在竖向列表中浏览文本、图片和文件">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>换成竖向列表</b>在齿轮菜单里切换排列方式。竖向列表在指针附近打开，还可以拖到顺手的位置。</figcaption>
+            </figure>
           </div>
         </div>
-        <div class="preview" role="tabpanel" id="files-panel" aria-labelledby="files" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「超级右键」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/finder-menu-settings.png" alt="访达右键菜单设置中的常用操作及一级菜单预览">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
+        <div class="lesson" role="tabpanel" id="files-panel" aria-labelledby="files" tabindex="0">
           <div class="caption">
-            <h3>把常用操作放进右键菜单</h3>
+            <h3>在访达右键拷贝文件路径</h3>
+            <p>把常用命令放在右键菜单第一层。整理照片时，直接把原图的位置记进笔记。</p>
             <ol>
-              <li>在「超级右键」点「打开扩展」，按提示开启 iTools 访达扩展。也可以直接在本页「选择文件或文件夹」进行批量操作。</li>
-              <li>进入「设置 → 访达菜单」，勾选要放在第一级的操作，例如新建 TXT、复制路径。</li>
-              <li>在访达文件夹空白处右键新建文件。选中多个文件后再右键，还能批量改名或打包压缩。</li>
+              <li><b>把「拷贝路径」放到第一层</b><span>在「超级右键」点「打开扩展」，启用 iTools 访达扩展。再进「自定义右键菜单…」勾选「拷贝路径」。</span></li>
+              <li><b>右键点照片</b><span>回到访达，右键点要引用的文件。菜单里会直接出现「iTools · 拷贝路径」。</span></li>
+              <li><b>粘贴到笔记</b><span>点这条命令，切回笔记按 <kbd>⌘V</kbd>，就能粘贴文件在这台 Mac 上的完整路径。</span></li>
             </ol>
             <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/FINDER_MENU.md">查看访达菜单说明 <svg aria-hidden="true"><use href="#out"/></svg></a>
           </div>
+          <div class="examples">
+            <figure>
+              <button class="stage" aria-label="放大「先确认扩展可用」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/finder-tools.png" alt="超级右键页面的访达扩展入口和文件工具">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>先确认扩展可用</b>点「打开访达验证」，60 秒内右键点个人文件夹里的文件，选择「iTools · 验证右键菜单」。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「按习惯精简菜单」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/finder-menu-settings.png" alt="勾选常用操作时，右侧同步预览一级菜单">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>按习惯精简菜单</b>设置会自动保存。取消勾选的命令移回「iTools 访达工具」子菜单，下次右键即可看到。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「直接在目录里新建」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/finder-menu-live.png" alt="访达一级菜单中显示 iTools 新建文档等操作">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>直接在目录里新建</b>将新建 TXT 设为常用操作。右键点文件夹空白处，选这条命令就能在原地新建文档。</figcaption>
+            </figure>
+          </div>
         </div>
-        <div class="preview" role="tabpanel" id="windows-panel" aria-labelledby="windows" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「分屏」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/utilities.png" alt="独立分屏面板左侧显示目标窗口缩略图，右侧提供 11 种布局">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
+        <div class="lesson" role="tabpanel" id="windows-panel" aria-labelledby="windows" tabindex="0">
           <div class="caption">
-            <h3>先预览，再移动窗口</h3>
+            <h3>先看布局，再把窗口移过去</h3>
+            <p>一边查路线，一边写攻略。先用缩略图试位置，满意后再移动当前窗口。</p>
             <ol>
-              <li>选中要移动的窗口，按 <kbd>⌃⌥W</kbd> 或点总览的「分屏」打开独立预览。移动窗口需要「辅助功能」权限。</li>
-              <li>悬停右侧布局或用方向键切换，左侧即时预览。未开启录屏权限时，用应用图标和窗口轮廓示意。点击或按回车确认，按 <kbd>Esc</kbd> 或点面板外取消。</li>
-              <li>面板内按数字直接应用，<kbd>1</kbd> / <kbd>2</kbd> 左右半屏，<kbd>3</kbd> 至 <kbd>6</kbd> 四角，<kbd>7</kbd> 至 <kbd>9</kbd> 三等分，<kbd>0</kbd> 最大化，<kbd>⇧0</kbd> 居中。移动后可点「撤回」。</li>
+              <li><b>选中要移动的窗口</b><span>点一下攻略窗口，按 <kbd>⌃⌥W</kbd> 打开分屏预览。首次移动窗口需要开启「辅助功能」。</span></li>
+              <li><b>悬停预览左右半屏</b><span>鼠标移到右侧的布局上，左侧预览跟着变。也能用方向键切换，按 <kbd>Esc</kbd> 取消。</span></li>
+              <li><b>点击确认位置</b><span>点右半屏或按 <kbd>回车</kbd> 确认。选中另一个窗口，再按 <kbd>⌃⌥W</kbd> 和 <kbd>1</kbd> 把它放在左边。</span></li>
             </ol>
             <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/SHORTCUTS.md#分屏面板内的按键">查看分屏按键表 <svg aria-hidden="true"><use href="#out"/></svg></a>
           </div>
+          <div class="examples">
+            <figure>
+              <button class="stage" aria-label="放大「按数字直接分屏」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/utilities.png" alt="分屏面板中，左侧预览右半屏效果，右侧展示 11 个布局按键">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>按数字直接分屏</b>面板内按 1 / 2 选左右，3–6 选四角，7–9 选三等分，0 最大化，⇧0 居中。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「从菜单栏打开」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/quick-panel.png" alt="菜单栏快捷面板首行的分屏按钮">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>从菜单栏打开</b>按 <kbd>⌃⌥空格</kbd> 打开快捷面板，点「分屏」。如果放错位置，移动后可以点「撤回」。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「换一组顺手的按键」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/shortcut-editing.png" alt="在快捷键与操作指南中修改按键组合">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>换一组顺手的按键</b>按 <kbd>⌥⌘/</kbd> 在指南中搜索「窗口分屏」改键。没开录屏权限时，预览会显示窗口轮廓。</figcaption>
+            </figure>
+          </div>
         </div>
-        <div class="preview" role="tabpanel" id="monitor-panel" aria-labelledby="monitor" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「系统状态」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/monitor.png" alt="系统状态页中的菜单栏指标开关与 CPU、内存读数">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
+        <div class="lesson" role="tabpanel" id="monitor-panel" aria-labelledby="monitor" tabindex="0">
           <div class="caption">
-            <h3>在菜单栏查看资源占用</h3>
+            <h3>不用切走，就能看电脑忙不忙</h3>
+            <p>导出旅行视频时，看一眼菜单栏里的 CPU 和内存，再展开曲线看看刚才的变化。</p>
             <ol>
-              <li>在「系统状态」查看 CPU、内存、磁盘和网速。温度、风扇等读数取决于机型。</li>
-              <li>在「菜单栏显示」中选择指标，拖动可调整顺序。开启任一指标时，「i」图标会隐藏。全部关闭后图标恢复。</li>
-              <li>单击任一指标打开快捷面板，查看实时状态。多屏使用时，可用的显示范围取决于系统和屏幕设置。</li>
+              <li><b>选出想看的指标</b><span>在「系统状态 → 菜单栏显示」打开 CPU 和内存。菜单栏里的「i」会换成数字。</span></li>
+              <li><b>点数字打开快捷面板</b><span>单击菜单栏的任一指标，或按 <kbd>⌃⌥空格</kbd>。先看面板里的实时读数。</span></li>
+              <li><b>展开曲线看趋势</b><span>悬停或点「查看曲线」，对照 CPU 和内存的变化。收起曲线，面板会自动缩短。</span></li>
             </ol>
             <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/MENU_BAR_DISPLAYS.md">查看多屏显示说明 <svg aria-hidden="true"><use href="#out"/></svg></a>
           </div>
-        </div>
-        <div class="preview" role="tabpanel" id="quick-panel" aria-labelledby="quick" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「快捷面板」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/quick-panel.png" alt="快捷面板首行的截图、录屏、剪贴板、分屏和提取文字，以及各自的快捷键">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
-          <div class="caption">
-            <h3>把常用操作放在第一排</h3>
-            <ol>
-              <li>点击菜单栏图标或按 <kbd>⌃⌥空格</kbd> 打开面板。默认首行是截图、录屏、剪贴板、分屏和提取文字，图标下方显示快捷键。</li>
-              <li>点「编辑」勾选要显示的操作。拖动右侧的三条横线，看到蓝色插入线后松手，顺序自动保存。前五项会出现在首行。</li>
-              <li>面板会随操作行数和状态曲线的展开或收起调整高度。录制时，顶部可以暂停、继续或停止并保存。按 <kbd>Esc</kbd> 收起面板。</li>
-            </ol>
-            <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/QUICK_PANEL.md#打开与自定义">查看面板自定义说明 <svg aria-hidden="true"><use href="#out"/></svg></a>
+          <div class="examples">
+            <figure>
+              <button class="stage" aria-label="放大「只显示常用指标」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/monitor.png" alt="系统状态页的菜单栏指标开关和 CPU、内存用量">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>只显示常用指标</b>拖动菜单栏指标调整位置，关掉全部指标就会恢复「i」图标。网速中 ↑ 表示上传，↓ 表示下载。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「找回实时状态」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/quick-panel.png" alt="快捷面板顶部的编辑入口与查看曲线按钮">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>找回实时状态</b>如果只看到操作按钮，点右上角「编辑」并打开「显示实时状态」。</figcaption>
+            </figure>
+            <figure>
+              <button class="stage" aria-label="放大「查看其他读数」界面" aria-haspopup="dialog" disabled>
+                <img loading="lazy" src="./screenshots/monitor-quick-panel.png" alt="菜单栏实时指标与展开的快捷面板">
+                <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+              </button>
+              <figcaption><b>查看其他读数</b>展开后还能查看磁盘、网速等信息。温度、风扇等读数取决于机型，无法获取时显示「—」。</figcaption>
+            </figure>
           </div>
         </div>
-        <div class="preview" role="tabpanel" id="settings-panel" aria-labelledby="settings" tabindex="0" hidden>
-          <button class="stage" aria-label="放大「设置」界面" aria-haspopup="dialog" disabled>
-            <img loading="lazy" src="./screenshots/settings-navigation.png" alt="设置页右侧目录和启动与外观、快捷操作设置">
-            <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
-          </button>
-          <div class="caption">
-            <h3>按自己的习惯调整工具</h3>
-            <ol>
-              <li>悬停右侧目录，跳到对应分区。在「启动与外观」设置开机自启动、Dock 图标和界面主题。</li>
-              <li>按 <kbd>⌥⌘/</kbd> 打开指南，点功能旁的按键框，录入新组合后点「保存」。如有冲突，换一组再试。</li>
-              <li>在「历史与隐私」调整剪贴板保留期限、条数和排除应用。核对待清理条数后点「保存规则」。</li>
-              <li>在「系统权限」核对运行路径、签名身份和各项授权。更新后发现某项功能不可用，可先看<a href="#signing">签名变化说明</a>。</li>
-            </ol>
-            <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/SHORTCUTS.md#分类与就地编辑">查看按键修改方法 <svg aria-hidden="true"><use href="#out"/></svg></a>
+      </div>
+    </section>
+
+    <section class="extras wrap" id="more">
+      <h2>更多用法</h2>
+      <p class="version-note">图中使用默认快捷键，自定义后以应用内设置为准。<a href="https://github.com/wtone/itools/releases/latest">查看版本说明</a></p>
+      <div id="more-tools" class="tool-tabs" role="tablist" aria-label="更多操作说明" hidden>
+          <button role="tab" id="overview" aria-controls="overview-panel" aria-selected="true"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>总览</button>
+          <button role="tab" id="scrolling" aria-controls="scrolling-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M9 6h6m-3 4v8m-3-3 3 3 3-3"/></svg>长截图</button>
+          <button role="tab" id="pin" aria-controls="pin-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 3 7 7-3 1-5 5v4l-9-9h4l5-5 1-3ZM9 15l-6 6"/></svg>贴图翻译</button>
+          <button role="tab" id="snippets" aria-controls="snippets-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4h12q3 0 3 3v8q0 3-3 3h-8l-6 4v-4q-2-1-2-3V7q0-3 4-3Z"/><path d="M7 9h10M7 13h6"/></svg>快捷短语</button>
+          <button role="tab" id="quick" aria-controls="quick-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>快捷面板</button>
+          <button role="tab" id="settings" aria-controls="settings-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h3m6 0h9M3 18h9m6 0h3"/><circle cx="9" cy="6" r="3"/><circle cx="15" cy="18" r="3"/></svg>设置</button>
+      </div>
+      <div class="preview" role="tabpanel" id="overview-panel" aria-labelledby="overview" tabindex="0">
+        <button class="stage" aria-label="放大「总览」界面" aria-haspopup="dialog" disabled>
+          <img loading="lazy" src="./screenshots/overview-current.png" alt="总览中显示截图、录屏、剪贴板和分屏四张操作卡片及各自的快捷键">
+          <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+        </button>
+        <div class="caption">
+          <h3>从菜单栏开始</h3>
+          <ol>
+            <li>点击菜单栏的 iTools 图标或监控数字，在面板右上角选「打开主窗口」。</li>
+            <li>首次打开「总览」时按空格贴出示例行程单。练习无需录屏权限，不存图也不改变剪贴板。之后可点「练习空格贴图」再试。</li>
+            <li>点卡片直接截图、唤起录屏面板、查看剪贴板或预览分屏。卡片上显示你设置的快捷键，按 <kbd>⌥⌘/</kbd> 可以修改。</li>
+          </ol>
+          <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/QUICK_START.md">查看使用速览 <svg aria-hidden="true"><use href="#out"/></svg></a>
+        </div>
+      </div>
+      <div class="preview" role="tabpanel" id="scrolling-panel" aria-labelledby="scrolling" tabindex="0" hidden>
+        <button class="stage" aria-label="放大「长截图」界面" aria-haspopup="dialog" disabled>
+          <img loading="lazy" src="./screenshots/region-scroll-tab.png" alt="选区中央短暂显示「向下滚动截长图」，工具栏提供「长截图」按钮">
+          <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+        </button>
+        <div class="caption">
+          <h3>框选一次，向下滚动截长图</h3>
+          <ol>
+            <li>按 <kbd>⌥⇧4</kbd> 框住网页或聊天记录的正文，选区至少 80 × 100 点。在里面向下滚动，首屏和标注都会保留。</li>
+            <li>看段数和新增高度确认拼接进度。点「标注」暂停编辑，点「继续捕获」接着截。页面无法滚动时可保存首屏。</li>
+            <li>滚动中点绿色对勾保存并复制长图，或按空格贴图。若要放弃追加部分，点「返回选区」。</li>
+          </ol>
+          <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/CAPTURE-WORKFLOW.md#连续长截图">查看拼接与标注说明 <svg aria-hidden="true"><use href="#out"/></svg></a>
+        </div>
+      </div>
+      <div class="preview" role="tabpanel" id="pin-panel" aria-labelledby="pin" tabindex="0" hidden>
+        <div class="pin-demo" data-state="start" role="group" aria-label="仅贴图练习，不读取或修改你的剪贴板">
+          <div class="demo-sheet">
+            <div class="demo-ticket">
+              <small>行程单　/　示例</small>
+              <strong>上海虹桥　→　杭州东</strong>
+              <span>09:30　　　 06 车　　 12 A</span>
+            </div>
+            <p>示例剪贴板　<strong>出站口见</strong></p>
           </div>
+          <button type="button" class="demo-edge" aria-label="右侧第 1 张，展开" hidden>1</button>
+          <div class="demo-control">
+            <span role="status">备注已复制</span>
+            <button type="button" class="button">试试仅贴图</button>
+          </div>
+        </div>
+        <div class="caption">
+          <h3>贴出行程单，备注照样粘</h3>
+          <ol>
+            <li>先复制一句备注，按 <kbd>⌥⇧4</kbd> 框选图片，点「仅贴图」。回到聊天框按 <kbd>⌘V</kbd>，粘贴的还是原备注。</li>
+            <li>把贴图标题栏拖到屏幕左边或右边，看到「松开收纳」再松手。悬停编号预览，点击展开。</li>
+            <li>想同时保存并复制图片？框选后轻按 <kbd>空格</kbd>。右键点贴图可编辑、提取文字或翻译。文字识别有误时，可先改原文再翻译。</li>
+          </ol>
+          <a class="text-link" href="./screenshots/pinned-editor.png">查看贴图编辑界面 <svg aria-hidden="true"><use href="#out"/></svg></a>
+        </div>
+      </div>
+      <div class="preview" role="tabpanel" id="snippets-panel" aria-labelledby="snippets" tabindex="0" hidden>
+        <button class="stage" aria-label="放大「快捷短语」界面" aria-haspopup="dialog" disabled>
+          <img loading="lazy" src="./screenshots/clipboard-snippets.png" alt="快捷短语面板中的分组、搜索框和带日期变量的会议提醒">
+          <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+        </button>
+        <div class="caption">
+          <h3>把常用回复存成短语</h3>
+          <ol>
+            <li>在「剪贴板 → 快捷短语」添加常用回复。点铅笔可原地编辑，误删后可在 8 秒内撤销。</li>
+            <li>例如保存「会议日期为 <code>{{date}}</code>」。使用时会自动填入当天日期，<code>{{time}}</code> 可填入当前时间。</li>
+            <li>在聊天输入框按 <kbd>⌥⇧⌘V</kbd> 查找短语。双击直接粘贴需要辅助功能权限，也可单击复制后按 <kbd>⌘V</kbd>。</li>
+          </ol>
+          <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/SHORTCUTS.md#独立剪贴板">查看短语与粘贴设置 <svg aria-hidden="true"><use href="#out"/></svg></a>
+        </div>
+      </div>
+      <div class="preview" role="tabpanel" id="quick-panel" aria-labelledby="quick" tabindex="0" hidden>
+        <button class="stage" aria-label="放大「快捷面板」界面" aria-haspopup="dialog" disabled>
+          <img loading="lazy" src="./screenshots/quick-panel.png" alt="快捷面板首行的截图、录屏、剪贴板、分屏和提取文字，以及各自的快捷键">
+          <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+        </button>
+        <div class="caption">
+          <h3>把常用操作放在第一排</h3>
+          <ol>
+            <li>点击菜单栏图标或按 <kbd>⌃⌥空格</kbd> 打开面板。默认首行是截图、录屏、剪贴板、分屏和提取文字，图标下方显示快捷键。</li>
+            <li>点「编辑」勾选要显示的操作。拖动右侧的三条横线，看到蓝色插入线后松手，顺序自动保存。前五项会出现在首行。</li>
+            <li>面板会随操作行数和状态曲线的展开或收起调整高度。录制时，顶部可以暂停、继续或停止并保存。按 <kbd>Esc</kbd> 收起面板。</li>
+          </ol>
+          <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/QUICK_PANEL.md#打开与自定义">查看面板自定义说明 <svg aria-hidden="true"><use href="#out"/></svg></a>
+        </div>
+      </div>
+      <div class="preview" role="tabpanel" id="settings-panel" aria-labelledby="settings" tabindex="0" hidden>
+        <button class="stage" aria-label="放大「设置」界面" aria-haspopup="dialog" disabled>
+          <img loading="lazy" src="./screenshots/settings-navigation.png" alt="设置页右侧目录和启动与外观、快捷操作设置">
+          <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
+        </button>
+        <div class="caption">
+          <h3>按自己的习惯调整工具</h3>
+          <ol>
+            <li>悬停右侧目录，跳到对应分区。在「启动与外观」设置开机自启动、Dock 图标和界面主题。</li>
+            <li>按 <kbd>⌥⌘/</kbd> 打开指南，点功能旁的按键框，录入新组合后点「保存」。如有冲突，换一组再试。</li>
+            <li>在「历史与隐私」调整剪贴板保留期限、条数和排除应用。核对待清理条数后点「保存规则」。</li>
+            <li>在「系统权限」核对运行路径、签名身份和各项授权。更新后发现某项功能不可用，可先看<a href="#signing">签名变化说明</a>。</li>
+          </ol>
+          <a class="text-link" href="https://github.com/wtone/itools/blob/master/docs/SHORTCUTS.md#分类与就地编辑">查看按键修改方法 <svg aria-hidden="true"><use href="#out"/></svg></a>
         </div>
       </div>
     </section>
@@ -428,6 +560,17 @@
     <a href="https://github.com/wtone/itools/blob/master/LICENSE">MIT 许可</a>
   </footer>
 
+  <template id="player">
+    <div class="player" role="group" aria-label="操作演示">
+      <svg class="scene" aria-hidden="true" viewBox="0 0 720 440"></svg>
+      <div class="transport">
+        <button type="button" aria-label="播放演示"><svg aria-hidden="true"><use href="#play"/></svg></button>
+        <span class="step-name"></span>
+        <input type="range" min="0" max="12" step="0.1" value="0" aria-label="演示进度">
+        <span class="time" aria-hidden="true"></span>
+      </div>
+    </div>
+  </template>
   <template id="tool-share">
     <button class="copy-tool" type="button">
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 13 4-4m-3 9-1 1a5 5 0 0 1-7-7l4-4a5 5 0 0 1 7 0m-4 8a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-1 1"/></svg>
