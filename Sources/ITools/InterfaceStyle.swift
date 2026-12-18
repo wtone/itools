@@ -101,6 +101,19 @@ extension View {
     }
 }
 
+struct AppBrandIcon: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(nsImage: NSImage(named: "AppIcon") ?? NSApp.applicationIconImage)
+            .resizable().interpolation(.high).scaledToFit()
+            // Compensate for the transparent Dock margins without moving the adjacent title.
+            .frame(width: size * 1.2, height: size * 1.2)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
 struct InstrumentIcon: View {
     let name: String
     var color: Color = accent

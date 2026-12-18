@@ -67,8 +67,7 @@ struct ShortcutGuideView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "keyboard").font(.system(size: 23)).foregroundColor(.white)
-                    .frame(width: 42, height: 42).background(accent).cornerRadius(12)
+                AppBrandIcon(size: 42)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("iTools").font(.system(size: 18, weight: .semibold))
                     Text("快捷键与操作指南").font(.system(size: 10)).foregroundColor(InterfaceStyle.secondary)

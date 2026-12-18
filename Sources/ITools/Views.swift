@@ -121,7 +121,7 @@ private struct MainSidebar: View {
     var body: some View {
         VStack(spacing: 7) {
             HStack(spacing: 11) {
-                InstrumentIcon(name: "square.stack.3d.up.fill", color: InterfaceStyle.cyan, size: 40)
+                AppBrandIcon(size: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("iTools").font(.system(size: 20, weight: .semibold))
                     Text(AppBuild.title)

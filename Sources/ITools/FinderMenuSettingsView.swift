@@ -97,8 +97,12 @@ struct FinderMenuSettingsView: View {
                             }
                             if !preferences.layout.remainingGroups.isEmpty {
                                 Divider()
-                                HStack { Label("iTools 访达工具", systemImage: "folder.badge.gearshape"); Spacer(); Image(systemName: "chevron.right") }
-                                    .font(.system(size: 12))
+                                HStack {
+                                    Image(nsImage: .iToolsTemplate).accessibilityHidden(true)
+                                    Text("iTools 访达工具")
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                }.font(.system(size: 12))
                                 Text("其余 \(FinderActions.all.count - preferences.layout.topLevelActions.count) 项保留在子菜单")
                                     .font(.system(size: 11)).foregroundColor(.secondary)
                             }

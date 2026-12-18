@@ -334,7 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         initializeMenuBarOnLeft = MenuBarDisplayScope.prepareAutosave(name)
         status = MenuBarDisplayScope.makeStatusItem(length: NSStatusItem.variableLength)
         status.autosaveName = name
-        status.button?.image = NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: "iTools 工具箱")
+        status.button?.image = .iToolsTemplate
         status.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         traditionalMenu.delegate = self
         status.button?.target = self; status.button?.action = #selector(statusClicked(_:))

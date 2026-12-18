@@ -11,7 +11,7 @@ final class IToolsFinderSync: FIFinderSync {
     override var toolbarItemName: String { "iTools" }
     override var toolbarItemToolTip: String { "iTools 访达工具" }
     override var toolbarItemImage: NSImage {
-        NSImage(systemSymbolName: "folder.badge.gearshape", accessibilityDescription: "iTools") ?? NSImage()
+        .iToolsTemplate
     }
     override func menu(for menuKind: FIMenuKind) -> NSMenu? {
         let controller = FIFinderSyncController.default()

@@ -5,6 +5,7 @@
 <key>CFBundleName</key><string>IToolsFinder</string>
 <key>CFBundleIdentifier</key><string>app.itools.mac.finder</string>
 <key>CFBundleExecutable</key><string>IToolsFinder</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
 <key>CFBundleShortVersionString</key><string>0.13.20</string>
 <key>CFBundleVersion</key><string>41</string>

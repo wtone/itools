@@ -69,7 +69,10 @@ struct MenuBarSettingsView: View {
                 }
             }
             if preferences.enabledMetrics.isEmpty {
-                Text("全部指标已关闭，菜单栏显示 iTools 工具箱图标。").font(.system(size: 11)).foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    Image(nsImage: .iToolsTemplate).accessibilityHidden(true)
+                    Text("全部指标已关闭，菜单栏显示 iTools 的「i」图标。").font(.system(size: 11)).foregroundColor(.secondary)
+                }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: MenuBarMonitor.metricGap) {
@@ -98,7 +101,7 @@ struct MenuBarSettingsView: View {
                     Button("开启监控") { monitor.enabled = true }
                 }
             }
-            Text("开启任意指标时隐藏主图标，全部关闭时显示工具箱图标。指标始终相邻，可直接拖动或按住 ⌘ 拖动调整内部顺序；开关和重启保留排序。显示范围和目标屏幕自动保存，热插拔不改变指标选择。网速两行左对齐，点击打开快捷面板，右键打开菜单。指标区宽度随开关变化，邻近应用图标只随原生布局平移，排列顺序保持不变。")
+            Text("开启任意指标时隐藏「i」图标，全部关闭后恢复显示。指标始终相邻，可直接拖动或按住 ⌘ 拖动调整内部顺序；开关和重启保留排序。显示范围和目标屏幕自动保存，热插拔不改变指标选择。网速两行左对齐，点击打开快捷面板，右键打开菜单。指标区宽度随开关变化，邻近应用图标只随原生布局平移，排列顺序保持不变。")
                 .font(.system(size: 11)).foregroundColor(.secondary)
         }
     }

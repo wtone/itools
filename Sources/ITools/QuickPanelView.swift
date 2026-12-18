@@ -22,7 +22,7 @@ struct QuickPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
-                InstrumentIcon(name: "square.stack.3d.up.fill", size: 30)
+                AppBrandIcon(size: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(editing ? "自定义快捷入口" : "iTools").font(.system(size: 16, weight: .semibold))
                     if !editing {

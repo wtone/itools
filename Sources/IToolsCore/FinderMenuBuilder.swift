@@ -1,5 +1,13 @@
 import AppKit
 
+public extension NSImage {
+    static var iToolsTemplate: NSImage {
+        NSImage(named: "MenuBarTemplate")
+            ?? NSImage(systemSymbolName: "info.square.fill", accessibilityDescription: "iTools")
+            ?? NSImage()
+    }
+}
+
 /// Shared by the extension and native verification, so changing menu placement
 /// cannot accidentally change selected paths or the tag-based callback route.
 public final class FinderMenuBuilder {
@@ -22,7 +30,7 @@ public final class FinderMenuBuilder {
         if !remaining.isEmpty {
             if !layout.topLevelActions.isEmpty { menu.addItem(.separator()) }
             let root = NSMenuItem(title: "iTools 访达工具", action: nil, keyEquivalent: "")
-            root.image = NSImage(systemSymbolName: "folder.badge.gearshape", accessibilityDescription: "iTools")
+            root.image = .iToolsTemplate
             let submenu = NSMenu(title: root.title); root.submenu = submenu; menu.addItem(root)
             submenu.autoenablesItems = false
             for group in remaining {

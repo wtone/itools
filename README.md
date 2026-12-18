@@ -1,4 +1,4 @@
-# iTools · macOS 工具箱
+# <img src="site/icon.svg" width="32" height="32" align="center" alt=""> iTools · macOS 工具箱
 
 一款使用 SwiftUI 和 AppKit 开发的 macOS 菜单栏工具箱，将截图、录屏、剪贴板、访达工具、系统监控和窗口管理集中在一个应用中。界面为中文，功能按需启用，常用操作主要在本机完成。
 
@@ -83,7 +83,7 @@ open "$app"
 - 还可使用压缩、校验及隐藏文件切换等工具，并在应用中调整右键菜单。
 - 首次使用需在系统设置中启用扩展；主程序中的文件工具可独立使用。
 
-![Finder 右键菜单配置与实际菜单](docs/screenshots/finder-menu-live.png)
+![Finder 右键菜单配置与菜单预览](docs/screenshots/finder-menu-live.png)
 
 *配置常用操作，并在 Finder 右键菜单中直接使用。*
 
@@ -93,7 +93,7 @@ open "$app"
 
 ![菜单栏系统监控与快捷操作面板](docs/screenshots/monitor-quick-panel.png)
 
-*菜单栏指标与系统状态、快捷操作面板。*
+*菜单栏指标和快捷面板预览，使用示例数据。关闭全部指标后，菜单栏显示「i」图标。*
 
 ### 分屏与窗口管理
 
