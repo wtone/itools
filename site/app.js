@@ -6,6 +6,10 @@ function toolLink(id, page) {
   return base + '#tool-' + id;
 }
 
+function originalScreenshot(url) {
+  return url.replace(/\.webp$/, '.png');
+}
+
 function setupShare(tab, panel) {
   const share = document.querySelector('#tool-share').content.cloneNode(true);
   const copy = share.querySelector('button');
@@ -142,7 +146,17 @@ function setupPreview() {
 
   const dialog = document.querySelector('dialog');
   if (!dialog.showModal) return;
-  const preview = dialog.querySelector('img');
+  const status = dialog.querySelector('[role=status]');
+  let pending;
+  function clearPreview() {
+    if (pending) {
+      pending.onload = pending.onerror = null;
+      pending.removeAttribute('src');
+      pending = null;
+    }
+    dialog.querySelector('img')?.remove();
+    status.textContent = '';
+  }
   for (const stage of document.querySelectorAll('.stage, .instruction-shot, a[href^="./screenshots/"]')) {
     const image = stage.querySelector('img');
     if (image) stage.disabled = false;
@@ -150,13 +164,37 @@ function setupPreview() {
     stage.addEventListener('click', event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      preview.src = image ? image.src : stage.href;
-      preview.alt = image ? image.alt : stage.textContent.trim();
+      clearPreview();
+      if (image?.naturalWidth) {
+        const thumbnail = image.cloneNode();
+        thumbnail.loading = 'eager';
+        thumbnail.style.width = 86 * image.naturalWidth / image.naturalHeight + 'vh';
+        thumbnail.style.height = 'auto';
+        dialog.append(thumbnail);
+      }
+      status.textContent = '正在加载原图…';
       dialog.showModal();
+      const full = new Image();
+      pending = full;
+      full.alt = image ? image.alt : stage.textContent.trim();
+      full.onload = () => {
+        pending = null;
+        dialog.querySelector('img')?.remove();
+        dialog.append(full);
+        status.textContent = '';
+      };
+      full.onerror = () => {
+        pending = null;
+        status.textContent = '原图加载失败，请关闭后重试';
+      };
+      full.src = image ? originalScreenshot(image.src) : stage.href;
     });
   }
   dialog.addEventListener('click', event => {
-    if (event.target !== preview) dialog.close();
+    if (!event.target.matches('img')) dialog.close();
+  });
+  dialog.addEventListener('close', () => {
+    if (!dialog.open) clearPreview();
   });
 }
 

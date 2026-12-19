@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const site = name => fs.readFileSync(require.resolve('../' + name), 'utf8');
-const {toolLink} = vm.runInNewContext(site('app.js') + '\n({toolLink})');
+const {toolLink, originalScreenshot} = vm.runInNewContext(site('app.js') + '\n({toolLink, originalScreenshot})');
 
 test('Download section links to install, privacy and English instructions without the release API', () => {
   const html = site('index.html');
@@ -41,8 +41,10 @@ test('Screenshots and linked repository instructions exist at the referenced pat
     if (ref.startsWith('#')) {
       assert.ok(html.includes('id="' + ref.slice(1) + '"'), ref);
     } else if (ref.startsWith('./screenshots/')) {
-      assert.match(ref, /^\.\/screenshots\/[\w-]+\.png$/);
-      assert.ok(fs.statSync(path.join(repo, 'docs', ref)).size > 0, ref);
+      assert.match(ref, /^\.\/screenshots\/[\w-]+\.(webp|png)$/);
+      const original = originalScreenshot(ref);
+      assert.match(original, /\.png$/);
+      assert.ok(fs.statSync(path.join(repo, 'docs', original)).size > 0, ref);
     } else if (ref.startsWith('https://github.com/wtone/itools/blob/master/') || ref.startsWith('https://github.com/wtone/itools#')) {
       const [file, section] = ref.replace(/^https:\/\/github\.com\/wtone\/itools(?:\/blob\/master\/)?/, '').split('#');
       const source = fs.readFileSync(path.join(repo, file || 'README.md'), 'utf8');
@@ -53,6 +55,21 @@ test('Screenshots and linked repository instructions exist at the referenced pat
       }
     }
   }
+});
+
+test('Gallery and installation images use lazy thumbnails and keep PNGs for explicit zoom', () => {
+  const html = site('index.html');
+  const images = [...html.matchAll(/<img [^>]*src="(\.\/screenshots\/[^"]+)"[^>]*>/g)];
+  assert.equal(images.length, 25);
+  for (const [tag, src] of images) {
+    assert.match(tag, /loading="lazy"/);
+    assert.match(src, /\.webp$/);
+    assert.equal(originalScreenshot(src), src.replace('.webp', '.png'));
+  }
+  assert.doesNotMatch(html, /(?:src|srcset)="[^"]*\.png/);
+  const openPanels = [...html.matchAll(/<div class="lesson"[^>]*>/g)].filter(([tag]) => !tag.includes('hidden'));
+  assert.equal(openPanels.length, 1);
+  assert.match(openPanels[0][0], /id="capture-panel"/);
 });
 
 test('First launch help covers both dialogs and task-specific permissions', () => {

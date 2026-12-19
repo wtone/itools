@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#ffffff">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
+  <noscript><style>.lesson[hidden] { display: grid !important; }</style></noscript>
   <script defer src="./tours.js"></script>
   <script defer src="./app.js"></script>
 </head>
@@ -86,7 +87,7 @@
               <h4>先点「完成」</h4>
               <p>在「未打开」提示里选左侧的「完成」，保留应用。</p>
               <button class="instruction-shot" aria-haspopup="dialog" aria-label="放大未打开提示" disabled>
-                <span class="first-alert"><img loading="lazy" src="./screenshots/install-blocked.png" alt="未打开 iTools.app 提示，左下角是完成按钮" width="820" height="770"></span>
+                <span class="first-alert"><img loading="lazy" decoding="async" src="./screenshots/install-blocked.webp" alt="未打开 iTools.app 提示，左下角是完成按钮" width="820" height="770"></span>
               </button>
             </li>
             <li>
@@ -103,7 +104,7 @@
               <h4>再次确认打开</h4>
               <p>核对名称是 iTools.app，再点「仍要打开」或「打开」，按系统提示验证身份。</p>
               <button class="instruction-shot" aria-haspopup="dialog" aria-label="放大再次确认提示" disabled>
-                <img loading="lazy" src="./screenshots/install-confirm.png" alt="确认打开 iTools.app，选择中间的仍要打开" width="674" height="726">
+                <img loading="lazy" decoding="async" src="./screenshots/install-confirm.webp" alt="确认打开 iTools.app，选择中间的仍要打开" width="674" height="726">
               </button>
             </li>
           </ol>
@@ -179,28 +180,28 @@
           <div class="examples">
             <figure>
               <button class="stage" aria-label="放大「标注与遮盖」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/region-workspace-light.png" alt="区域选框内用箭头和文字标注，底部工具栏可选择颜色和笔触">
+                <img loading="lazy" decoding="async" src="./screenshots/region-workspace-light.webp" alt="区域选框内用箭头和文字标注，底部工具栏可选择颜色和笔触">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>标注与遮盖</b>用箭头标出重点，用「遮盖」挡住订单号，按回车保存并复制。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「接着截下一段」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/scrolling-annotation.png" alt="长截图拼接后暂停编辑，在同一张图上添加矩形和箭头">
+                <img loading="lazy" decoding="async" src="./screenshots/scrolling-annotation.webp" alt="长截图拼接后暂停编辑，在同一张图上添加矩形和箭头">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>接着截下一段</b>选区至少要有 80 × 100 点。标完一段，点「继续捕获」再滚动。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「直接编辑贴图」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/pinned-editor.png" alt="贴图编辑器的标注工具和提取文字入口">
+                <img loading="lazy" decoding="async" src="./screenshots/pinned-editor.webp" alt="贴图编辑器的标注工具和提取文字入口">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>直接编辑贴图</b>右键点贴图，可以补标注、提取文字或翻译。识别有误时先改原文。</figcaption>
             </figure>
           </div>
         </div>
-        <div class="lesson" role="tabpanel" id="record-panel" aria-labelledby="record" tabindex="0">
+        <div class="lesson" role="tabpanel" id="record-panel" aria-labelledby="record" tabindex="0" hidden>
           <div class="caption">
             <h3>只录想分享的那个窗口</h3>
             <p>把订票过程录给同行的朋友。选好应用窗口，再剪掉开头和结尾的等待时间。</p>
@@ -214,28 +215,28 @@
           <div class="examples">
             <figure>
               <button class="stage" aria-label="放大「选择录制范围」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/recording-panel.png" alt="独立录制面板列出两台显示器，可切换到区域、应用窗口或仅录音">
+                <img loading="lazy" decoding="async" src="./screenshots/recording-panel.webp" alt="独立录制面板列出两台显示器，可切换到区域、应用窗口或仅录音">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>选择录制范围</b>多屏时每次选一块，也能框选区域或仅录音。录应用窗口需要 macOS 12.3 或更新版本。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「精确到一帧」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/recording-trim.png" alt="裁剪窗口中的时间轴、起止时间与导出副本按钮">
+                <img loading="lazy" decoding="async" src="./screenshots/recording-trim.webp" alt="裁剪窗口中的时间轴、起止时间与导出副本按钮">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>精确到一帧</b>用左右键逐帧查看，按 <kbd>I</kbd> 和 <kbd>O</kbd> 设起点和终点，导出 MP4 副本。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「分享前再处理」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/recording-settings.png" alt="录屏页的录制选项和视频处理工具">
+                <img loading="lazy" decoding="async" src="./screenshots/recording-settings.webp" alt="录屏页的录制选项和视频处理工具">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>分享前再处理</b>录制前可以检查麦克风或关闭音频。录完回到「录屏」页，还能压缩视频或转成 GIF。</figcaption>
             </figure>
           </div>
         </div>
-        <div class="lesson" role="tabpanel" id="clipboard-panel" aria-labelledby="clipboard" tabindex="0">
+        <div class="lesson" role="tabpanel" id="clipboard-panel" aria-labelledby="clipboard" tabindex="0" hidden>
           <div class="caption">
             <h3>找回刚才复制的那张图</h3>
             <p>地址还在剪贴板里，又想看前面复制的风景照？把照片贴出来，地址照样粘。</p>
@@ -249,28 +250,28 @@
           <div class="examples">
             <figure>
               <button class="stage" aria-label="放大「搜索和收藏」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/clipboard-main.png" alt="剪贴板历史按类型筛选，图片显示缩略图，右侧可点爱心收藏">
+                <img loading="lazy" decoding="async" src="./screenshots/clipboard-main.webp" alt="剪贴板历史按类型筛选，图片显示缩略图，右侧可点爱心收藏">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>搜索和收藏</b>在历史列表中搜索记录，点爱心加入收藏。单击复制，双击粘贴需要辅助功能权限。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「按顺序连续粘贴」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/clipboard-horizontal.png" alt="横向剪贴板浮动面板和加入队列按钮">
+                <img loading="lazy" decoding="async" src="./screenshots/clipboard-horizontal.webp" alt="横向剪贴板浮动面板和加入队列按钮">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>按顺序连续粘贴</b>按顺序点记录旁的「＋」，每选好一个输入框就按 <kbd>⌥⌘B</kbd> 粘贴下一项。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「换成竖向列表」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/clipboard-vertical.png" alt="在竖向列表中浏览文本、图片和文件">
+                <img loading="lazy" decoding="async" src="./screenshots/clipboard-vertical.webp" alt="在竖向列表中浏览文本、图片和文件">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>换成竖向列表</b>在齿轮菜单里切换排列方式。竖向列表在指针附近打开，还可以拖到顺手的位置。</figcaption>
             </figure>
           </div>
         </div>
-        <div class="lesson" role="tabpanel" id="files-panel" aria-labelledby="files" tabindex="0">
+        <div class="lesson" role="tabpanel" id="files-panel" aria-labelledby="files" tabindex="0" hidden>
           <div class="caption">
             <h3>在访达右键拷贝文件路径</h3>
             <p>把常用命令放在右键菜单第一层。整理照片时，直接把原图的位置记进笔记。</p>
@@ -284,28 +285,28 @@
           <div class="examples">
             <figure>
               <button class="stage" aria-label="放大「先确认扩展可用」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/finder-tools.png" alt="超级右键页面的访达扩展入口和文件工具">
+                <img loading="lazy" decoding="async" src="./screenshots/finder-tools.webp" alt="超级右键页面的访达扩展入口和文件工具">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>先确认扩展可用</b>点「打开访达验证」，60 秒内右键点个人文件夹里的文件，选择「iTools · 验证右键菜单」。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「按习惯精简菜单」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/finder-menu-settings.png" alt="勾选常用操作时，右侧同步预览一级菜单">
+                <img loading="lazy" decoding="async" src="./screenshots/finder-menu-settings.webp" alt="勾选常用操作时，右侧同步预览一级菜单">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>按习惯精简菜单</b>设置会自动保存。取消勾选的命令移回「iTools 访达工具」子菜单，下次右键即可看到。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「直接在目录里新建」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/finder-menu-live.png" alt="访达一级菜单中显示 iTools 新建文档等操作">
+                <img loading="lazy" decoding="async" src="./screenshots/finder-menu-live.webp" alt="访达一级菜单中显示 iTools 新建文档等操作">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>直接在目录里新建</b>将新建 TXT 设为常用操作。右键点文件夹空白处，选这条命令就能在原地新建文档。</figcaption>
             </figure>
           </div>
         </div>
-        <div class="lesson" role="tabpanel" id="windows-panel" aria-labelledby="windows" tabindex="0">
+        <div class="lesson" role="tabpanel" id="windows-panel" aria-labelledby="windows" tabindex="0" hidden>
           <div class="caption">
             <h3>先看布局，再把窗口移过去</h3>
             <p>一边查路线，一边写攻略。先用缩略图试位置，满意后再移动当前窗口。</p>
@@ -319,28 +320,28 @@
           <div class="examples">
             <figure>
               <button class="stage" aria-label="放大「按数字直接分屏」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/utilities.png" alt="分屏面板中，左侧预览右半屏效果，右侧展示 11 个布局按键">
+                <img loading="lazy" decoding="async" src="./screenshots/utilities.webp" alt="分屏面板中，左侧预览右半屏效果，右侧展示 11 个布局按键">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>按数字直接分屏</b>面板内按 1 / 2 选左右，3–6 选四角，7–9 选三等分，0 最大化，⇧0 居中。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「从菜单栏打开」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/quick-panel.png" alt="菜单栏快捷面板首行的分屏按钮">
+                <img loading="lazy" decoding="async" src="./screenshots/quick-panel.webp" alt="菜单栏快捷面板首行的分屏按钮">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>从菜单栏打开</b>按 <kbd>⌃⌥空格</kbd> 打开快捷面板，点「分屏」。如果放错位置，移动后可以点「撤回」。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「换一组顺手的按键」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/shortcut-editing.png" alt="在快捷键与操作指南中修改按键组合">
+                <img loading="lazy" decoding="async" src="./screenshots/shortcut-editing.webp" alt="在快捷键与操作指南中修改按键组合">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>换一组顺手的按键</b>按 <kbd>⌥⌘/</kbd> 在指南中搜索「窗口分屏」改键。没开录屏权限时，预览会显示窗口轮廓。</figcaption>
             </figure>
           </div>
         </div>
-        <div class="lesson" role="tabpanel" id="monitor-panel" aria-labelledby="monitor" tabindex="0">
+        <div class="lesson" role="tabpanel" id="monitor-panel" aria-labelledby="monitor" tabindex="0" hidden>
           <div class="caption">
             <h3>不用切走，就能看电脑忙不忙</h3>
             <p>导出旅行视频时，看一眼菜单栏里的 CPU 和内存，再展开曲线看看刚才的变化。</p>
@@ -354,21 +355,21 @@
           <div class="examples">
             <figure>
               <button class="stage" aria-label="放大「只显示常用指标」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/monitor.png" alt="系统状态页的菜单栏指标开关和 CPU、内存用量">
+                <img loading="lazy" decoding="async" src="./screenshots/monitor.webp" alt="系统状态页的菜单栏指标开关和 CPU、内存用量">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>只显示常用指标</b>拖动菜单栏指标调整位置，关掉全部指标就会恢复「i」图标。网速中 ↑ 表示上传，↓ 表示下载。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「找回实时状态」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/quick-panel.png" alt="快捷面板顶部的编辑入口与查看曲线按钮">
+                <img loading="lazy" decoding="async" src="./screenshots/quick-panel.webp" alt="快捷面板顶部的编辑入口与查看曲线按钮">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>找回实时状态</b>如果只看到操作按钮，点右上角「编辑」并打开「显示实时状态」。</figcaption>
             </figure>
             <figure>
               <button class="stage" aria-label="放大「查看其他读数」界面" aria-haspopup="dialog" disabled>
-                <img loading="lazy" src="./screenshots/monitor-quick-panel.png" alt="菜单栏实时指标与展开的快捷面板">
+                <img loading="lazy" decoding="async" src="./screenshots/monitor-quick-panel.webp" alt="菜单栏实时指标与展开的快捷面板">
                 <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
               </button>
               <figcaption><b>查看其他读数</b>展开后还能查看磁盘、网速等信息。温度、风扇等读数取决于机型，无法获取时显示「—」。</figcaption>
@@ -391,7 +392,7 @@
       </div>
       <div class="preview" role="tabpanel" id="overview-panel" aria-labelledby="overview" tabindex="0">
         <button class="stage" aria-label="放大「总览」界面" aria-haspopup="dialog" disabled>
-          <img loading="lazy" src="./screenshots/overview-current.png" alt="总览中显示截图、录屏、剪贴板和分屏四张操作卡片及各自的快捷键">
+          <img loading="lazy" decoding="async" src="./screenshots/overview-current.webp" alt="总览中显示截图、录屏、剪贴板和分屏四张操作卡片及各自的快捷键">
           <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
         </button>
         <div class="caption">
@@ -406,7 +407,7 @@
       </div>
       <div class="preview" role="tabpanel" id="scrolling-panel" aria-labelledby="scrolling" tabindex="0" hidden>
         <button class="stage" aria-label="放大「长截图」界面" aria-haspopup="dialog" disabled>
-          <img loading="lazy" src="./screenshots/region-scroll-tab.png" alt="选区中央短暂显示「向下滚动截长图」，工具栏提供「长截图」按钮">
+          <img loading="lazy" decoding="async" src="./screenshots/region-scroll-tab.webp" alt="选区中央短暂显示「向下滚动截长图」，工具栏提供「长截图」按钮">
           <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
         </button>
         <div class="caption">
@@ -447,7 +448,7 @@
       </div>
       <div class="preview" role="tabpanel" id="snippets-panel" aria-labelledby="snippets" tabindex="0" hidden>
         <button class="stage" aria-label="放大「快捷短语」界面" aria-haspopup="dialog" disabled>
-          <img loading="lazy" src="./screenshots/clipboard-snippets.png" alt="快捷短语面板中的分组、搜索框和带日期变量的会议提醒">
+          <img loading="lazy" decoding="async" src="./screenshots/clipboard-snippets.webp" alt="快捷短语面板中的分组、搜索框和带日期变量的会议提醒">
           <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
         </button>
         <div class="caption">
@@ -462,7 +463,7 @@
       </div>
       <div class="preview" role="tabpanel" id="quick-panel" aria-labelledby="quick" tabindex="0" hidden>
         <button class="stage" aria-label="放大「快捷面板」界面" aria-haspopup="dialog" disabled>
-          <img loading="lazy" src="./screenshots/quick-panel.png" alt="快捷面板首行的截图、录屏、剪贴板、分屏和提取文字，以及各自的快捷键">
+          <img loading="lazy" decoding="async" src="./screenshots/quick-panel.webp" alt="快捷面板首行的截图、录屏、剪贴板、分屏和提取文字，以及各自的快捷键">
           <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
         </button>
         <div class="caption">
@@ -477,7 +478,7 @@
       </div>
       <div class="preview" role="tabpanel" id="settings-panel" aria-labelledby="settings" tabindex="0" hidden>
         <button class="stage" aria-label="放大「设置」界面" aria-haspopup="dialog" disabled>
-          <img loading="lazy" src="./screenshots/settings-navigation.png" alt="设置页右侧目录和启动与外观、快捷操作设置">
+          <img loading="lazy" decoding="async" src="./screenshots/settings-navigation.webp" alt="设置页右侧目录和启动与外观、快捷操作设置">
           <span class="zoom" aria-hidden="true"><svg><use href="#zoom"/></svg></span>
         </button>
         <div class="caption">
@@ -580,7 +581,7 @@
   </template>
   <dialog aria-label="界面截图预览">
     <button aria-label="关闭预览"><svg aria-hidden="true"><use href="#close"/></svg></button>
-    <img alt="">
+    <span role="status"></span>
   </dialog>
 </body>
 </html>

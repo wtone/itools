@@ -76,9 +76,9 @@ ARCH="$arch" ./scripts/release/build.sh v0.18.0
 
 之后推送官网、截图、网站构建脚本或 Pages 工作流到 `master` 会自动测试和部署。页面在访问时读取最新版本，发布新版本无需修改网站。没有正式版、请求失败或附件不完整时，页面保留 GitHub 和源码入口。
 
-官网的功能说明展示当前源码，下载区只读取正式版。更新界面时同步替换 `docs/screenshots/` 下对应的脱敏截图和 `site/index.html` 的替代文字。网站构建脚本会按 HTML 中的相对路径收集 PNG。
+官网的功能说明展示当前源码，下载区只读取正式版。更新界面时同步替换 `docs/screenshots/` 下对应的脱敏 PNG 截图和 `site/index.html` 的替代文字。页面内嵌图片引用同名 `.webp` 缩略图，直接查看原图的文字链接使用 `.png`。构建时自动生成缩略图并保留原图，无需提交 WebP 文件。点击放大后才请求 PNG。
 
-本地预览需要 Node.js 和 Python 3。在仓库根目录运行以下命令，然后打开 [本地预览](http://127.0.0.1:8080/)。
+本地预览需要 Node.js 和 Python 3。若当前 Python 缺少支持 WebP 的 Pillow，首次构建会联网安装到独立的 `.build/site-tools` 环境。在仓库根目录运行以下命令，然后打开 [本地预览](http://127.0.0.1:8080/)。
 
 ```bash
 node --test site/tests/*.test.cjs
