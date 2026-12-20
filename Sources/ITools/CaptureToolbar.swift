@@ -84,7 +84,7 @@ struct CaptureCopyButton: View {
 
 struct CapturePinLabel: View {
     var title = "贴图"
-    var shortcut = "空格"
+    var shortcut: String? = "空格"
 
     var body: some View {
         VStack(spacing: 1) {

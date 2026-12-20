@@ -12,6 +12,8 @@ enum RecordingSmokeChecks {
     }
 
     static func run(destination: URL) throws {
+        try verifyAudioBoundary(destination)
+        try verifyAudioControls()
         try verifyInputPreview(destination: destination)
         try verifyDisplayChoices(destination: destination)
         try RecordingTargetStripSmokeChecks.run()
@@ -31,6 +33,31 @@ enum RecordingSmokeChecks {
         print("PASS: recording controls avoid the selected region, respect secondary displays and fall back to the menu bar")
         let url = destination.appendingPathComponent("synthetic-\(UUID()).mov")
         defer { try? FileManager.default.removeItem(at: url) }
+        let control = destination.appendingPathComponent("pause-control-\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: control) }
+        try writeCards(to: url, includePausedFrame: false)
+        try writeCards(to: control, includePausedFrame: true)
+        let clean = try readCards(AVURLAsset(url: url))
+        let leak = try readCards(AVURLAsset(url: control))
+        guard clean.passed, clean.blue == 15, clean.green == 15,
+              !leak.passed, leak.blue == 14, leak.red == 1, leak.green == 15 else {
+            throw UserFacingError("Smoke: pause frame checker missed its control, clean \(clean), control \(leak)")
+        }
+        print("PASS: decoded all 30 H.264 frames per movie, clean \(clean), rejected single-frame leak \(leak)")
+        let variable = destination.appendingPathComponent("variable-rate-\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: variable) }
+        try writeCards(to: variable, includePausedFrame: false, variableRate: true)
+        try verifyTrimSteps(url, times: clean.times, variableRate: false)
+        try verifyTrimSteps(variable, times: readCards(AVURLAsset(url: variable)).times, variableRate: true)
+        try verifyCompletion(source: url, destination: destination)
+        try verifyGIFGuard(movie: url, destination: destination)
+        let service = RecordingService()
+        service.showTrim(url)
+        try exerciseTrim(service, source: url, destination: destination)
+        print("PASS: both trim handles, independent playhead, nominal time steps, I/O, reset and playable MP4 copy preserve the original")
+    }
+
+    private static func writeCards(to url: URL, includePausedFrame: Bool, variableRate: Bool = false) throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 96
@@ -49,21 +76,79 @@ enum RecordingSmokeChecks {
                   CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
                 throw UserFacingError("Smoke: cannot create video frame")
             }
-            CVPixelBufferLockBaseAddress(buffer, [])
-            memset(CVPixelBufferGetBaseAddress(buffer), Int32(20 + index * 7), CVPixelBufferGetDataSize(buffer))
+            guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else {
+                throw UserFacingError("Smoke: cannot lock video fixture")
+            }
+            let bgra: UInt32 = includePausedFrame && index == 14 ? 0xFFFF0000 : index < 15 ? 0xFF0000FF : 0xFF00FF00
+            CVPixelBufferGetBaseAddress(buffer)!.initializeMemory(as: UInt32.self, repeating: bgra,
+                                                                  count: CVPixelBufferGetDataSize(buffer) / 4)
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            guard source.append(buffer, withPresentationTime: CMTime(value: Int64(index), timescale: 15)) else {
+            // Alternate 1/60 and 3/60 second intervals for the variable-rate clip.
+            let time = variableRate ? CMTime(value: Int64(2 * index - index % 2), timescale: 60)
+                                    : CMTime(value: Int64(index), timescale: 15)
+            guard source.append(buffer, withPresentationTime: time) else {
                 throw writer.error ?? UserFacingError("Smoke: cannot append video frame")
             }
         }
-        input.markAsFinished(); writer.endSession(atSourceTime: CMTime(value: 2, timescale: 1)); writer.finishWriting {}
+        input.markAsFinished(); writer.endSession(atSourceTime: CMTime(value: variableRate ? 1 : 2, timescale: 1)); writer.finishWriting {}
         try wait("fixture finalization") { writer.status == .completed || writer.status == .failed }
         if let error = writer.error { throw error }
-        try verifyCompletion(source: url, destination: destination)
-        let service = RecordingService()
-        service.showTrim(url)
-        try exerciseTrim(service, source: url, destination: destination)
-        print("PASS: both trim handles, independent playhead, frame stepping, I/O, reset and playable MP4 copy preserve the original")
+    }
+
+    private enum Card: String {
+        case blue, red, green
+        init?(red: Int, green: Int, blue: Int) {
+            if red > 160 && red - max(blue, green) > 105 { self = .red }
+            else if green > 160 && green - max(red, blue) > 105 { self = .green }
+            else if blue > 160 && blue - max(red, green) > 105 { self = .blue }
+            else { return nil }
+        }
+    }
+
+    private struct CardCounts: CustomStringConvertible {
+        var blue = 0, red = 0, green = 0
+        var times: [Double] = []
+        var passed: Bool { blue > 0 && red == 0 && green > 0 }
+        var description: String { "A=\(blue), B=\(red), C=\(green)" }
+    }
+
+    private static func readCards(_ asset: AVAsset) throws -> CardCounts {
+        guard let track = asset.tracks(withMediaType: .video).first else { throw UserFacingError("Smoke: missing color card video") }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? UserFacingError("Smoke: cannot decode color cards") }
+        var counts = CardCounts()
+        while let sample = output.copyNextSampleBuffer() {
+            counts.times.append(sample.presentationTimeStamp.seconds)
+            guard let image = sample.imageBuffer, CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else {
+                throw UserFacingError("Smoke: unreadable color card frame after \(counts)")
+            }
+            defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(image), CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,
+                  CVPixelBufferGetWidth(image) >= 8, CVPixelBufferGetHeight(image) >= 8 else {
+                throw UserFacingError("Smoke: unexpected color card pixel format")
+            }
+            let centerX = CVPixelBufferGetWidth(image) / 2, centerY = CVPixelBufferGetHeight(image) / 2
+            var red = 0, green = 0, blue = 0
+            for y in centerY-4..<centerY+4 {
+                let row = base.advanced(by: y * CVPixelBufferGetBytesPerRow(image)).assumingMemoryBound(to: UInt8.self)
+                for x in centerX-4..<centerX+4 {
+                    blue += Int(row[4*x]); green += Int(row[4*x+1]); red += Int(row[4*x+2])
+                }
+            }
+            switch Card(red: red / 64, green: green / 64, blue: blue / 64) {
+            case .blue: counts.blue += 1
+            case .red: counts.red += 1
+            case .green: counts.green += 1
+            case nil: throw UserFacingError("Smoke: occluder or unknown color at \(sample.presentationTimeStamp.seconds) s, RGB \(red / 64), \(green / 64), \(blue / 64)")
+            }
+        }
+        guard reader.status == .completed else { throw reader.error ?? UserFacingError("Smoke: incomplete frame check") }
+        return counts
     }
 
     private static func verifyRecordingPanel() throws {
@@ -128,18 +213,20 @@ enum RecordingSmokeChecks {
         let temp = root.appendingPathComponent(".itools-recording-test.mov")
         let error = UserFacingError("模拟录制中断")
         let original = try Data(contentsOf: source)
+        let choice = try RecordingDestination(output)
         try original.write(to: temp)
-        guard case .saved(let url) = RecordingService.finish(temp, destination: output, error: nil),
+        guard case .saved(let url) = RecordingService.finish(temp, destination: choice, error: nil),
               url == output, try Data(contentsOf: url) == original else {
             throw UserFacingError("Smoke: valid recording did not save")
         }
-        guard case .failed = RecordingService.finish(temp, destination: output, error: error) else {
+        guard case .failed = RecordingService.finish(temp, destination: choice, error: error) else {
             throw UserFacingError("Smoke: missing recording claimed a saved file")
         }
         try original.write(to: temp)
-        let retained = RecordingService.finish(temp, destination: root.appendingPathComponent("missing/output.mov"), error: nil)
+        let missing = try RecordingDestination(root.appendingPathComponent("missing/output.mov"))
+        let retained = RecordingService.finish(temp, destination: missing, error: nil)
         guard case .retained(let kept, .moveFailed, true, _) = retained, kept == temp,
-              case .retained(_, .interrupted, true, _) = RecordingService.finish(temp, destination: output, error: error),
+              case .retained(_, .interrupted, true, _) = RecordingService.finish(temp, destination: choice, error: error),
               (try? retained.copyRetained(to: temp)) == nil else {
             throw UserFacingError("Smoke: wrong recovery state or overwrite of original")
         }
@@ -148,13 +235,31 @@ enum RecordingSmokeChecks {
         guard try Data(contentsOf: recovered) == original, try Data(contentsOf: temp) == original else {
             throw UserFacingError("Smoke: recovery changed the original recording")
         }
-        let broken = Data("partial".utf8)
-        try broken.write(to: temp)
-        let service = RecordingService()
+        let audio = root.appendingPathComponent("synthetic.m4a")
+        try writeAudio(to: audio)
+        for fixture in [source, audio] { try verifyNameConflicts(fixture, in: root) }
+        print("PASS: MOV and M4A preserve late arrivals, edits and recovery copies, and allow unchanged replacements")
         let presenter = NoticeCenter.shared.errorPresenter
         defer { NoticeCenter.shared.errorPresenter = presenter }
         var notice: String?
         NoticeCenter.shared.errorPresenter = { notice = $0 }
+        let model = AppModel()
+        var opened = 0
+        model.showWindow = { opened += 1 }
+        let service = model.recorder
+        service.presentCompletion(.saved(audio), movie: false)
+        guard opened == 0 else { throw UserFacingError("Smoke: successful save interrupted the user") }
+        let conflict = RecordingService.finish(temp, destination: choice, error: nil)
+        service.presentCompletion(conflict, movie: true)
+        try wait("recording conflict") { notice != nil }
+        guard opened == 1, model.page == .recording, service.latest == nil, service.resultPanel == nil,
+              notice?.contains("另存副本") == true, case .retained(_, .destinationChanged, true, _) = service.outcome else {
+            throw UserFacingError("Smoke: changed target did not reveal the recording recovery action")
+        }
+        print("PASS: conflicts request the recording workspace and explain recovery, normal saves stay in place")
+        notice = nil
+        let broken = Data("partial".utf8)
+        try broken.write(to: temp)
         service.fileOutput(AVCaptureMovieFileOutput(), didFinishRecordingTo: temp, from: [], error: error)
         try wait("failed recording") { notice != nil }
         guard case .retained(_, .interrupted, false, _) = service.outcome, service.latest == nil,
@@ -163,6 +268,132 @@ enum RecordingSmokeChecks {
             throw UserFacingError("Smoke: unplayable recording presented as saved or changed the original")
         }
         print("PASS: recording save, failed move, playable recovery, unplayable partial file and missing file stay distinct")
+    }
+
+    private static func verifyAudioControls() throws {
+        let service = RecordingService()
+        defer { service.stop() }
+        let device = "模拟音频输入"
+        service.mode = .audio
+        service.state = .starting
+        service.recordingStarted(audioDevice: device)
+        try wait("audio-only timer") { service.elapsed >= 1 }
+        guard service.controls.panel == nil, let status = service.controls.status,
+              let button = status.button, let menu = status.menu,
+              button.title == "● " + service.elapsedLabel, button.toolTip?.contains(device) == true,
+              menu.items.first?.title == "仅录音 · " + device,
+              !menu.items.contains(where: { $0.title.contains("fps") || $0.title.contains("画面") }),
+              let toggle = menu.items.firstIndex(where: { $0.title.hasPrefix("暂停录制") }),
+              let stop = menu.items.firstIndex(where: { $0.title.hasPrefix("停止并保存") }) else {
+            throw UserFacingError("Smoke: audio-only menu missing timer, controls or input, or showing video settings")
+        }
+        menu.performActionForItem(at: toggle)
+        guard service.state == .pausing, !menu.items[toggle].isEnabled, button.title.hasPrefix("正在暂停") else {
+            throw UserFacingError("Smoke: audio-only pause indicated before confirmation")
+        }
+        service.confirmPause(true)
+        try wait("audio-only pause") { service.state == .paused }
+        let frozen = service.elapsed
+        RunLoop.main.run(until: Date().addingTimeInterval(0.65))
+        guard service.elapsed == frozen, button.title == "Ⅱ " + service.elapsedLabel,
+              menu.items[toggle].isEnabled, menu.items[toggle].title.hasPrefix("继续录制") else {
+            throw UserFacingError("Smoke: paused audio-only timer advanced or resume unavailable")
+        }
+        menu.performActionForItem(at: toggle)
+        guard service.state == .resuming, !menu.items[toggle].isEnabled, button.title.hasPrefix("正在继续") else {
+            throw UserFacingError("Smoke: audio-only resume indicated before confirmation")
+        }
+        service.confirmPause(false)
+        try wait("audio-only resume") { service.elapsed >= frozen + 1 }
+        guard button.title == "● " + service.elapsedLabel, menu.items[toggle].isEnabled else {
+            throw UserFacingError("Smoke: audio-only menu did not resume")
+        }
+        menu.performActionForItem(at: stop)
+        guard service.state == .stopping, service.controls.status == nil else {
+            throw UserFacingError("Smoke: stopped audio-only recording retained its menu timer")
+        }
+        print("PASS: simulated audio-only start without setup shows input and timer, waits for pause and resume, freezes and removes menu on stop")
+    }
+
+    private static func verifyAudioBoundary(_ root: URL) throws {
+        let url = root.appendingPathComponent("resume-tone-\(UUID()).m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let rate = 44100.0
+        let resume = CMTime(value: 2, timescale: 1)
+        var boundary = RecordingService.ResumeBoundary(time: resume, tracks: [kCMMediaType_Audio, kCMMediaType_Video])
+        guard !boundary.accepts(kCMMediaType_Video, at: resume) else {
+            throw UserFacingError("Smoke: resumed before audio caught up")
+        }
+        do {
+            let writer = try AVAudioFile(forWriting: url, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1
+            ])
+            guard let block = AVAudioPCMBuffer(pcmFormat: writer.processingFormat, frameCapacity: 22050),
+                  let samples = block.floatChannelData?[0] else { throw UserFacingError("Smoke: no tone buffer") }
+            block.frameLength = block.frameCapacity
+            for (second, tone) in [440, 880, 1320].enumerated() {
+                for i in 0..<Int(block.frameLength) {
+                    samples[i] = Float(0.5 * sin(2 * Double.pi * Double(tone * i) / rate))
+                }
+                if second == 0 || boundary.accepts(kCMMediaType_Audio, at: CMTime(value: Int64(second), timescale: 1)) {
+                    try writer.write(from: block)
+                }
+            }
+        }
+        let reader = try AVAudioFile(forReading: url)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: reader.processingFormat, frameCapacity: AVAudioFrameCount(reader.length)),
+              let signal = buffer.floatChannelData?[0] else { throw UserFacingError("Smoke: cannot decode tones") }
+        try reader.read(into: buffer)
+        func amplitude(_ frequency: Double) -> Double {
+            var x = 0.0, y = 0.0
+            for i in 0..<Int(buffer.frameLength) {
+                let phase = 2 * Double.pi * frequency * Double(i) / rate
+                x += cos(phase) * Double(signal[i])
+                y += sin(phase) * Double(signal[i])
+            }
+            return hypot(x, y) / rate
+        }
+        guard amplitude(440) > 0.08, amplitude(1320) > 0.08, amplitude(880) < 0.002 else {
+            throw UserFacingError("Smoke: paused audio passed the resume boundary or adjacent tones were lost")
+        }
+        print("PASS: synthetic audio through resume boundary, decoded AAC kept 440/1320 Hz, rejected delayed 880 Hz, no live mic")
+    }
+
+    private static func writeAudio(to url: URL) throws {
+        let audio = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1
+        ])
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 44100),
+              let channel = buffer.floatChannelData?[0] else { throw UserFacingError("Smoke: cannot create audio fixture") }
+        buffer.frameLength = buffer.frameCapacity
+        for i in 0..<Int(buffer.frameLength) { channel[i] = sin(Float(i) * 0.02) * 0.01 }
+        try audio.write(from: buffer)
+    }
+
+    private static func verifyNameConflicts(_ source: URL, in root: URL) throws {
+        let ext = source.pathExtension
+        let file = root.appendingPathComponent(".itools-recording-conflict.\(ext)")
+        let target = root.appendingPathComponent("lecture.\(ext)")
+        let bytes = try Data(contentsOf: source)
+        try bytes.write(to: file)
+        for edit in [false, true] {
+            let choice = try RecordingDestination(target)
+            let other = Data((edit ? "edit" : "late").utf8)
+            try other.write(to: target)
+            let result = RecordingService.finish(file, destination: choice, error: nil)
+            let copy = root.appendingPathComponent("recovered-\(edit).\(ext)")
+            guard case .retained(let kept, .destinationChanged, true, _) = result, kept == file else {
+                throw UserFacingError("Smoke: changed destination not reported as recoverable")
+            }
+            try result.copyRetained(to: copy)
+            guard try Data(contentsOf: target) == other, try Data(contentsOf: copy) == bytes,
+                  try Data(contentsOf: file) == bytes else { throw UserFacingError("Smoke: lost recording or edited file") }
+        }
+        let unchanged = try RecordingDestination(target)
+        guard case .saved(let saved) = RecordingService.finish(file, destination: unchanged, error: nil),
+              saved == target, try Data(contentsOf: target) == bytes else {
+            throw UserFacingError("Smoke: confirmed replacement did not save")
+        }
     }
 
     private static func verifyInputPreview(destination: URL) throws {
@@ -199,6 +430,35 @@ enum RecordingSmokeChecks {
         }
         try ShortcutSmokeChecks.export(panel, size: size, name: "recording-audio-disconnected", destination: destination)
         print("PASS: synthetic recording setup shows default and virtual input, handles silence, recovery and disconnect without opening the microphone")
+    }
+
+    private static func verifyTrimSteps(_ url: URL, times: [Double], variableRate: Bool) throws {
+        let editor = try RecordingTrimPanel(url: url)
+        defer { editor.close() }
+        let gaps = zip(times, times.dropFirst()).map { $1 - $0 }
+        guard times.count == 30, let shortest = gaps.min(), let longest = gaps.max(),
+              shortest > 0, (longest - shortest > 0.001) == variableRate,
+              let track = editor.asset.tracks(withMediaType: .video).first, track.nominalFrameRate > 0 else {
+            throw UserFacingError("Smoke: trim fixture did not encode the expected frame intervals")
+        }
+        let buttons = editor.contentView?.subviews.compactMap { $0 as? NSButton }
+            .filter { $0.toolTip?.contains("微调播放头") == true } ?? []
+        guard buttons.count == 2, buttons.allSatisfy({ $0.accessibilityLabel() == $0.toolTip }) else {
+            throw UserFacingError("Smoke: trim arrow buttons and accessibility labels disagree")
+        }
+        let step = 1 / Double(track.nominalFrameRate)
+        for code: UInt16 in [124, 124, 123] {
+            let before = editor.timeline.playhead
+            let text = code == 124 ? "\u{f703}" : "\u{f702}"
+            editor.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: editor.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code)!)
+            let delta = editor.timeline.playhead - before
+            guard abs(delta - (code == 124 ? step : -step)) < 0.000001 else {
+                throw UserFacingError("Smoke: unexpected trim arrow step \(delta) at \(track.nominalFrameRate) fps")
+            }
+        }
+        print("PASS: \(track.nominalFrameRate) fps trim arrows step \(step) s, decoded intervals \(shortest)...\(longest) s")
     }
 
     private static func exerciseTrim(_ service: RecordingService, source: URL, destination: URL) throws {
@@ -265,13 +525,62 @@ enum RecordingSmokeChecks {
         _ = try AVAssetImageGenerator(asset: asset).copyCGImage(at: .zero, actualTime: nil)
     }
 
+    private static func requestCard(_ card: Card?, pid: pid_t) {
+        DistributedNotificationCenter.default().postNotificationName(
+            .init("app.itools.scrollfixturedebug.card"), object: String(pid),
+            userInfo: ["color": card?.rawValue ?? "none"], deliverImmediately: true)
+    }
+
+    private static func showCard(_ card: Card, on fixture: ScrollingCaptureController.CaptureWindowTarget) throws {
+        requestCard(card, pid: fixture.pid)
+        let center = CGRect(x: fixture.bounds.midX - 4, y: fixture.bounds.midY - 4, width: 8, height: 8)
+        // Verify the fixture itself changed, even when the test cover obscures it on screen.
+        var previous = ""
+        try wait("rendering \(card.rawValue) fixture card") {
+            guard let frame = CGWindowListCreateImage(center, .optionIncludingWindow, fixture.id, [.bestResolution]),
+                  let pixel = NSBitmapImageRep(cgImage: frame).colorAt(x: frame.width / 2, y: frame.height / 2)?.usingColorSpace(.sRGB)
+            else { return false }
+            let rgb = [pixel.redComponent, pixel.greenComponent, pixel.blueComponent].map { Int($0 * 255) }
+            if previous != rgb.description {
+                previous = rgb.description
+                print("Fixture \(card.rawValue) RGB \(previous)")
+            }
+            return Card(red: rgb[0], green: rgb[1], blue: rgb[2]) == card
+        }
+    }
+
+    private static func exercisePause(_ model: AppModel, fixture: ScrollingCaptureController.CaptureWindowTarget) throws {
+        let service = model.recorder
+        ScrollingCaptureSmokeChecks.scrollFixture(pid: fixture.pid)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+        var requestedFiles = false
+        service.gifDestinations = { requestedFiles = true; return nil }
+        if model.recordingEnabled { model.performCommand("record.gif") } else { service.convertGIF() }
+        service.pauseResume()
+        try wait("confirmed pause") { service.state == .paused }
+        guard service.state == .paused, !requestedFiles, !service.converting else {
+            throw UserFacingError("Smoke: GIF command interrupted pause")
+        }
+        let paused = service.elapsed
+        try showCard(.red, on: fixture)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.7))
+        try showCard(.green, on: fixture)
+        guard service.state == .paused, service.elapsed == paused else { throw UserFacingError("Smoke: recording did not stay paused") }
+        service.pauseResume()
+        try wait("confirmed resume") { service.state == .recording }
+        // Trigger fresh window frames after C was already visible at resume.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        ScrollingCaptureSmokeChecks.scrollFixture(pid: fixture.pid)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.7))
+    }
+
     static func runLive(display: CaptureDisplayGeometry, fixture: ScrollingCaptureController.CaptureWindowTarget,
                         primaryTop: CGFloat, destination: URL) throws {
         let region = CGRect(x: fixture.bounds.midX - 160, y: fixture.bounds.midY - 96, width: 320, height: 192)
         let global = CGRect(x: region.minX, y: primaryTop - region.maxY, width: region.width, height: region.height)
         guard ProcessInfo.processInfo.arguments.contains("--scroll-fixture-check"),
               NSRunningApplication(processIdentifier: fixture.pid)?.bundleIdentifier == "app.itools.scrollfixturedebug",
-              fixture.bounds.contains(region), display.frame.contains(global), CGPreflightScreenCaptureAccess(),
+              fixture.id != kCGNullWindowID, fixture.bounds.contains(region), display.frame.contains(global), CGPreflightScreenCaptureAccess(),
               let pixels = display.localPixels(from: global.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)) else {
             throw UserFacingError("Smoke: cannot isolate the synthetic recording region")
         }
@@ -283,7 +592,9 @@ enum RecordingSmokeChecks {
             }
         }
         try checkFixture()
-        let service = RecordingService()
+        defer { requestCard(nil, pid: fixture.pid) }
+        let model = AppModel()
+        let service = model.recorder
         let movie = destination.appendingPathComponent("recording-fixture-\(UUID()).mov")
         service.showCursor = false
         defer {
@@ -297,6 +608,7 @@ enum RecordingSmokeChecks {
         guard service.state == .idle, service.controls.panel == nil, !FileManager.default.fileExists(atPath: movie.path) else {
             throw UserFacingError("Smoke: cancelled countdown started recording")
         }
+        try showCard(.blue, on: fixture)
         service.prepare(destination: movie, audioOnly: false, region: pixels, displayID: display.id)
         service.controls.advance()
         try checkFixture()
@@ -304,15 +616,7 @@ enum RecordingSmokeChecks {
         try wait("real capture start") { service.state == .recording || service.state == .idle }
         guard service.state == .recording, let bar = service.controls.panel, !bar.frame.intersects(global),
               !service.microphone else { throw UserFacingError("Smoke: recording mini controls missing, misplaced or mic enabled") }
-        ScrollingCaptureSmokeChecks.scrollFixture(pid: fixture.pid)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.85))
-        service.pauseResume()
-        let paused = service.elapsed
-        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
-        guard service.state == .paused, paused == service.elapsed else { throw UserFacingError("Smoke: recording did not pause") }
-        service.pauseResume()
-        ScrollingCaptureSmokeChecks.scrollFixture(pid: fixture.pid)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.9))
+        try exercisePause(model, fixture: fixture)
         service.stop()
         try wait("real recording result") { service.state == .idle && service.resultPanel != nil }
         let asset = AVURLAsset(url: movie)
@@ -320,6 +624,9 @@ enum RecordingSmokeChecks {
               asset.tracks(withMediaType: .audio).isEmpty,
               let size = asset.tracks(withMediaType: .video).first?.naturalSize,
               size == pixels.size || size == region.size else { throw UserFacingError("Smoke: missing or incorrectly cropped silent recording") }
+        let counts = try readCards(asset)
+        guard counts.passed else { throw UserFacingError("Smoke: region pause frame check failed, \(counts)") }
+        print("PASS: every region frame checked after GIF command and pause, \(counts)")
         service.resultPanel?.performPrimary()
         try exerciseTrim(service, source: movie, destination: destination)
         print("PASS: countdown cancelled, skipped, fixture-only recording \(Int(size.width))×\(Int(size.height)), pause/resume, save, result card and trim export")
@@ -336,7 +643,8 @@ enum RecordingSmokeChecks {
         guard let source = try windows?.get().first(where: { $0.pid == fixture.pid && $0.id == fixture.id }),
               let choice = RecordingTarget.application(source) else { throw UserFacingError("Smoke: fixture not in window choices") }
         let movie = destination.appendingPathComponent("window-\(UUID()).mov")
-        let service = RecordingService()
+        let model = AppModel()
+        let service = model.recorder
         let cover = NSPanel(contentRect: source.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         cover.isReleasedWhenClosed = false; cover.backgroundColor = .magenta; cover.level = .floating
         let old = NoticeCenter.shared.errorPresenter
@@ -348,6 +656,7 @@ enum RecordingSmokeChecks {
             try? FileManager.default.removeItem(at: movie)
         }
         service.countdownSeconds = 0; service.showCursor = false
+        try showCard(.blue, on: fixture)
         service.prepare(destination: movie, audioOnly: false, region: nil, displayID: choice.displayID, window: source)
         service.controls.advance()
         try wait("isolated window start") { service.state == .recording || service.state == .idle }
@@ -355,13 +664,7 @@ enum RecordingSmokeChecks {
             throw UserFacingError("Smoke: window start failed " + (failure ?? service.state.rawValue))
         }
         cover.orderFrontRegardless()
-        ScrollingCaptureSmokeChecks.scrollFixture(pid: fixture.pid)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.7))
-        service.pauseResume()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
-        service.pauseResume()
-        ScrollingCaptureSmokeChecks.scrollFixture(pid: fixture.pid)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        try exercisePause(model, fixture: fixture)
         service.stop(); cover.orderOut(nil)
         try wait("isolated window save") { service.state == .idle }
         let asset = AVURLAsset(url: movie)
@@ -369,15 +672,42 @@ enum RecordingSmokeChecks {
               asset.tracks(withMediaType: .audio).isEmpty else {
             throw UserFacingError("Smoke: window recording duration \(asset.duration.seconds) or save failed " + (failure ?? ""))
         }
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.maximumSize = CGSize(width: 180, height: 180)
-        let frame = try generator.copyCGImage(at: CMTime(seconds: 1, preferredTimescale: 600), actualTime: nil)
-        let pixels = NSBitmapImageRep(cgImage: frame)
-        guard let center = pixels.colorAt(x: frame.width / 2, y: frame.height / 2)?.usingColorSpace(.sRGB),
-              center.greenComponent > 0.25 else { throw UserFacingError("Smoke: magenta occluder or empty image in window recording") }
+        let counts = try readCards(asset)
+        guard counts.passed else { throw UserFacingError("Smoke: window pause frame check failed, \(counts)") }
+        print("PASS: every window frame checked under a magenta cover after GIF command and pause, \(counts)")
         try wait("window result card") { service.resultPanel != nil }
         service.resultPanel?.performPrimary()
         try exerciseTrim(service, source: movie, destination: destination)
         print("PASS: isolated application window, occlusion, pause removed from \(asset.duration.seconds) s MOV, result card and MP4 trim")
+    }
+}
+
+private extension RecordingSmokeChecks {
+    static func verifyGIFGuard(movie: URL, destination: URL) throws {
+        let model = AppModel()
+        let service = model.recorder
+        let gif = destination.appendingPathComponent("test-\(UUID()).gif")
+        defer { try? FileManager.default.removeItem(at: gif) }
+        var opened = false, requests = 0
+        model.showWindow = { opened = true }
+        service.gifDestinations = { requests += 1; return (movie, gif) }
+        for state in [RecordingService.State.preparing, .starting, .recording, .pausing, .paused, .resuming, .stopping] {
+            service.state = state
+            service.convertGIF()
+            if model.recordingEnabled { model.performCommand("record.gif") }
+            guard !opened, requests == 0, !service.converting, service.state == state,
+                  service.controls.commandHint?.contains("保存后再转 GIF") == true else {
+                throw UserFacingError("Smoke: GIF command interrupted an active recording or missed the controls hint")
+            }
+            service.controls.dismiss()
+            guard service.controls.commandHint == nil else { throw UserFacingError("Smoke: stale recording controls hint") }
+        }
+        service.state = .idle
+        service.convertGIF()
+        try wait("idle GIF conversion") { !service.converting }
+        guard requests == 1, service.latest == gif, NSImage(contentsOf: gif) != nil else {
+            throw UserFacingError("Smoke: idle conversion did not produce a readable GIF")
+        }
+        print("PASS: GIF conversion skips file panels and navigation in all active recording states, idle MOV exports a readable GIF")
     }
 }

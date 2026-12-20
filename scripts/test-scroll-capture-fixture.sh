@@ -14,4 +14,5 @@ arch "-$ARCH" xcrun swiftc -module-cache-path "$ROOT/.build/module-cache" "$ROOT
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' EXIT
 sleep 2
-ITOOLS_SMOKE_OUTPUT="$OUTPUT" "$ROOT/scripts/test-ui.sh" "$APP" --capture-editor-check --scroll-fixture-check
+if [[ "$#" -gt 0 ]]; then shift; fi
+ITOOLS_SMOKE_OUTPUT="$OUTPUT" "$ROOT/scripts/test-ui.sh" "$APP" --capture-editor-check --scroll-fixture-check "$@"

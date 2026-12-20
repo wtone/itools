@@ -18,6 +18,7 @@ enum ToolPage: String, CaseIterable, Identifiable {
         case .overview, .files, .monitor, .settings: return nil
         }
     }
+    var overviewTitle: String { self == .utilities ? "分屏" : title }
     var title: String {
         switch self {
         case .overview, .monitor, .settings: return rawValue
@@ -25,7 +26,7 @@ enum ToolPage: String, CaseIterable, Identifiable {
         case .recording: return "录屏"
         case .clipboard: return "剪贴板"
         case .files: return "超级右键"
-        case .utilities: return "分屏"
+        case .utilities: return "分屏与效率"
         }
     }
     var icon: String {
@@ -44,7 +45,7 @@ enum ToolPage: String, CaseIterable, Identifiable {
         case .clipboard: return "复制过的内容，需要时找得到。"
         case .files: return "新建、整理与快速打开，少走几层文件夹。"
         case .monitor: return "看看这台 Mac 此刻的工作状态。"
-        case .utilities: return "安排好窗口，专注手头的事。"
+        case .utilities: return "排列窗口、保持唤醒，或直接打开下方的效率工具。"
         case .settings: return "只运行需要的功能，按需授予系统权限。"
         }
     }
@@ -88,18 +89,19 @@ final class AppModel: ObservableObject {
     var resetMenuBarPosition: (() -> Void)?
     var showToolbox: (() -> Void)?
     var performQuickAction: ((QuickAction) -> Void)?
-    init(windows: WindowService = WindowService()) {
+    init(windows: WindowService = WindowService(), captureEnabled: Bool = UserDefaults.standard.object(forKey: "capture.enabled") as? Bool ?? true) {
         self.windows = windows
         windows.layoutShortcut = { [weak self] layout in
             let action = QuickAction.allCases.first { $0.windowLayout == layout }
             return self?.shortcuts.hint(action.map { "quick." + $0.rawValue } ?? "window." + layout.rawValue)
         }
-        captureEnabled = UserDefaults.standard.object(forKey: "capture.enabled") as? Bool ?? true
+        self.captureEnabled = captureEnabled
         recordingEnabled = UserDefaults.standard.object(forKey: "recording.enabled") as? Bool ?? captureEnabled
         if UserDefaults.standard.object(forKey: "recording.enabled") == nil && !ProcessInfo.processInfo.arguments.contains("--smoke-test") {
             UserDefaults.standard.set(recordingEnabled, forKey: "recording.enabled")
         }
         recorder.shortcut = { [weak self] in self?.shortcuts.hint($0) }
+        recorder.showRecovery = { [weak self] in self?.navigate(.recording) }
         filesEnabled = UserDefaults.standard.object(forKey: "files.enabled") as? Bool ?? true
         capture.onShow = { [weak self] in self?.navigate(.capture) }
     }
@@ -119,8 +121,31 @@ final class AppModel: ObservableObject {
         finderMenu.cancelVerification()
         cleaning.stop(); quickSystem.removeDesktopCover(); clipboard.stop(); clipboard.flush(); monitor.stop(); awake.stop(); shortcuts.stop()
     }
+    func requireCaptureModule(offerSettings: () -> Bool = { true }) -> Bool {
+        guard !captureEnabled else { return true }
+        if offerSettings() {
+            requestedSettingsTopic = .modules
+            navigate(.settings)
+            NoticeCenter.shared.success("请先启用截图与标注")
+        }
+        return false
+    }
+
+    func openExternalImage(_ file: URL, offerSettings: () -> Bool = {
+        let alert = NSAlert()
+        alert.messageText = "截图与标注已关闭"
+        alert.informativeText = "请在设置中启用「截图与标注」，然后重新打开图片。打开本地图片无需录屏权限。"
+        alert.addButton(withTitle: "前往设置")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }, decide: () -> CaptureService.ReplacementChoice = { CaptureService.confirmReplacement() }) {
+        guard file.isFileURL, requireCaptureModule(offerSettings: offerSettings) else { return }
+        capture.openImage(file, decide: decide)
+    }
+
     func takeScreenshot(ocr: Bool = false) {
-        guard captureEnabled else { navigate(.settings); NoticeCenter.shared.success("请先启用截图模块"); return }
+        guard requireCaptureModule() else { return }
         capture.capture(ocr: ocr)
     }
 }

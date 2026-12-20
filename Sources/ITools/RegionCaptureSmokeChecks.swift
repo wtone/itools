@@ -36,7 +36,7 @@ enum RegionCaptureSmokeChecks {
         guard let image = rep.cgImage else { throw UserFacingError("Smoke: region fixture encoding failed") }
         return image
     }
-    static func checkTemporaryPin(_ result: AnnotationDocument, disposition: CaptureDisposition, frames: Int? = nil) throws {
+    static func checkTemporaryPin(_ result: AnnotationDocument, disposition: CaptureDisposition, frames: Int? = nil, exportURL: URL? = nil) throws {
         let service = CaptureService()
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -52,19 +52,41 @@ enum RegionCaptureSmokeChecks {
               pin.image.png == result.render()?.png, service.resultPanel == nil else {
             throw UserFacingError("Smoke: temporary capture did not produce one isolated annotated pin")
         }
-        if frames == nil {
+        if let exportURL {
             let original = pin.image
-            guard let menu = pin.contentView?.menu, let edit = menu.item(withTitle: "编辑"), let action = edit.action,
+            pin.sendEvent(wheel(in: pin, at: .zero, units: .line, y: -2))
+            guard let picture = pin.contentView, picture.bounds.width < original.size.width,
+                  let menu = picture.menu, let edit = menu.item(withTitle: "编辑"), let action = edit.action,
                   NSApp.sendAction(action, to: pin, from: edit),
                   let editor = pin.contentView as? ScrollingAnnotationWorkspace else {
                 throw UserFacingError("Smoke: temporary pin missing context menu or editor")
             }
-            editor.canvas.document.add(.init(tool: .redact, points: [.init(x: 30, y: 30), .init(x: 110, y: 80)], color: .black, width: 2))
+            editor.canvas.document.add(.init(tool: .redact, points: [.init(x: 30, y: 220), .init(x: 110, y: 280)], color: .black, width: 2))
+            editor.canvas.document.add(.init(tool: .arrow, points: [.init(x: 800, y: 250), .init(x: 950, y: 250)], color: .red, width: 8))
             pin.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: pin.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
             guard pin.image.png != original.png, pin.isVisible, pin.temporary else {
                 throw UserFacingError("Smoke: editing a temporary pin lost the image or privacy choice")
             }
+            guard let save = pin.contentView?.menu?.item(withTitle: "另存为 PNG…"), let saveAction = save.action else {
+                throw UserFacingError("Smoke: missing pin export command")
+            }
+            var prompts = 0
+            pin.choosePNGDestination = { prompts += 1; return prompts == 1 ? nil : exportURL }
+            guard NSApp.sendAction(saveAction, to: save.target, from: save), prompts == 1,
+                  !FileManager.default.fileExists(atPath: exportURL.path), board.changeCount == changeCount else {
+                throw UserFacingError("Smoke: cancelling pin export wrote a file or changed the pasteboard")
+            }
+            guard NSApp.sendAction(saveAction, to: save.target, from: save), prompts == 2,
+                  let saved = try? Data(contentsOf: exportURL), saved == pin.image.png, pin.isVisible, pin.temporary,
+                  let pixels = NSBitmapImageRep(data: saved), pixels.pixelsWide == 1000, pixels.pixelsHigh == 500,
+                  let mask = pixels.colorAt(x: 70, y: 250)?.usingColorSpace(.deviceRGB),
+                  mask.redComponent < 0.05, mask.greenComponent < 0.05, mask.blueComponent < 0.05, mask.alphaComponent == 1,
+                  let arrow = pixels.colorAt(x: 850, y: 250)?.usingColorSpace(.deviceRGB),
+                  arrow.alphaComponent == 1, arrow.redComponent > 0.9, arrow.greenComponent < 0.25, arrow.blueComponent < 0.25 else {
+                throw UserFacingError("Smoke: saved pin lost the original pixels, mask or arrow")
+            }
+            print("PASS: zoomed temporary pin exports an annotated 1000×500 PNG with an opaque mask after cancelling once")
         }
         pin.close()
         guard service.pins.isEmpty, service.document === previous, service.recent == recent, files() == before,
@@ -387,7 +409,7 @@ enum RegionCaptureSmokeChecks {
               isolated.data(forType: .png) == data else { throw UserFacingError("Smoke: direct pin lost its copy or opened a second result") }
         service.pins.first?.close()
         print("PASS: result card → independent editable marks → Return saves a copy → one pin, direct pin skips the card")
-        try checkTemporaryPin(result, disposition: .temporaryPin)
+        try checkTemporaryPin(result, disposition: .temporaryPin, exportURL: destination.appendingPathComponent("pin-\(UUID()).png"))
         print("PASS: temporary region pin keeps original clipboard, history, recent files and main editor unchanged")
         let pinKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
                                       windowNumber: window.windowNumber, context: nil, characters: "t", charactersIgnoringModifiers: "t",

@@ -21,6 +21,31 @@ struct ClipboardSkipNotice: View {
     }
 }
 
+extension ClipboardService {
+    struct HistoryExport {
+        let title: String
+        let records: [ClipEntry]
+    }
+
+    func exportChoices(visible: [ClipEntry]) -> [HistoryExport] {
+        let all = HistoryExport(title: "备份全部（\(entries.count)）", records: entries)
+        guard !filter.isEmpty || group != "全部" || historyKind != "全部类型" else { return [all] }
+        return [HistoryExport(title: "导出当前结果（\(visible.count)）", records: visible), all]
+    }
+
+    func chooseHistoryExport() {
+        let choices = exportChoices(visible: visible)
+        let index: Int
+        if choices.count == 1 { index = 0 }
+        else {
+            guard let selected = FilePanels.choose("选择导出范围", items: choices.map(\.title)) else { return }
+            index = selected
+        }
+        guard !choices[index].records.isEmpty else { NoticeCenter.shared.success("所选范围没有可导出的记录"); return }
+        exportHistory(choices[index].records)
+    }
+}
+
 struct ClipboardPage: View {
     @ObservedObject var service: ClipboardService
     @ObservedObject var shortcuts: ShortcutManager
@@ -31,7 +56,7 @@ struct ClipboardPage: View {
             HStack {
                 HStack {
                     Text("内容")
-                    HoverTabs(first: "剪贴板历史", second: "快捷短语", selection: $service.showingSnippets)
+                    HoverTabs.clipboard("剪贴板历史", snippets: $service.showingSnippets)
                 }.frame(width: 300)
                 Spacer()
                 Button("浮动面板 " + shortcuts.display("quick.clipboard"), action: showPanel)
@@ -46,9 +71,18 @@ struct ClipboardPage: View {
                         service.historyKind = kind
                         service.group = group
                     }
-                    TextField("搜索内容或来源应用", text: $service.filter).textFieldStyle(.roundedBorder)
+                    TextField("搜索内容、文件夹或来源应用", text: $service.filter).textFieldStyle(.roundedBorder)
                     ClipboardGroupTabs(groups: service.groups, selection: $service.group).frame(maxWidth: 150)
-                    Menu { Button("导出历史…") { service.exportHistory() }; Button("导入历史…") { service.importHistory() }; Divider(); Button("清空所有记录…") { service.clear() } } label: { Image(systemName: "ellipsis").frame(width: 28, height: 26).contentShape(Rectangle()) }
+                    Menu {
+                        let choices = service.exportChoices(visible: entries)
+                        ForEach(choices, id: \.title) { choice in
+                            Button(choice.title + "…") { service.exportHistory(choice.records) }
+                                .disabled(choice.records.isEmpty)
+                        }
+                        Button("导入历史…") { service.importHistory() }
+                        Divider()
+                        Button("清空所有记录…") { service.clear() }
+                    } label: { Image(systemName: "ellipsis").frame(width: 28, height: 26).contentShape(Rectangle()) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 28).help("历史记录管理")
                 }.padding(12).instrumentSurface(radius: 10)
                 if let reason = service.lastSkip {
@@ -60,9 +94,10 @@ struct ClipboardPage: View {
                 if entries.isEmpty {
                     EmptyState(icon: "doc.on.clipboard", title: service.enabled ? "还没有匹配的记录" : "需要时，再开启记录", detail: service.enabled ? "复制新内容或调整类型、搜索词和分组。点记录上的爱心即可加入收藏。" : "打开右上角开关后，开始记录新的复制内容。历史仅保存在这台 Mac 上。")
                 } else {
+                    let repeated = service.repeatedFileNames
                     LazyVStack(spacing: 10) {
                         ForEach(entries) { entry in
-                            ClipRow(entry: entry, service: service)
+                            ClipRow(entry: entry, service: service, repeatedFileNames: repeated)
                         }
                     }
                 }
@@ -142,12 +177,15 @@ private struct SnippetForm: View {
                     else { service.snippetDraft = Snippet(title: "", body: "", group: draft.group) }
                 }.disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            Text("{{clipboard}} 引用当前剪贴板文字，包括从排除应用复制的文字。遇到保密或临时标记时需手动填写。")
+                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 struct ClipRow: View {
     let entry: ClipEntry
     let service: ClipboardService
+    let repeatedFileNames: Set<String>
 
     private var category: (name: String, icon: String) {
         switch entry.kind {
@@ -206,7 +244,7 @@ struct ClipRow: View {
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) { badge; metadata }
-                Text(String(entry.text.prefix(2000))).font(.system(size: 14))
+                Text(String(entry.previewText(showFoldersFor: repeatedFileNames).prefix(2000))).font(.system(size: 14))
                     .lineSpacing(3).lineLimit(4).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -229,6 +267,7 @@ struct ClipRow: View {
             Menu {
                 Button(entry.pinned ? "取消收藏" : "加入收藏") { service.pin(entry) }
                 Button("设置分组…") { service.assignGroup(entry) }
+                ClipboardAttachmentPaths(entry: entry)
                 Button("加入连续粘贴队列") { service.enqueue(entry) }
                 if entry.kind == .text { Button("粘贴为纯文本") { service.copy(entry, plain: true, paste: true) } }
                 Divider(); Button("删除记录") { service.delete(entry) }

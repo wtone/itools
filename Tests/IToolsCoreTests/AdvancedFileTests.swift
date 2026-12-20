@@ -56,6 +56,66 @@ final class AdvancedFileTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: c, withDestinationURL: root.appendingPathComponent("missing"))
         XCTAssertEqual(FileOperations.renameConflicts([(a,c)]), [0])
     }
+    func testRenameRollbackLocatesOriginalsWithoutReplacingLaterArrivals() throws {
+        let files = try ["A", "B", "C", "D"].map { try file($0 + ".jpg", text: $0) }
+        let plan = try FileOperations.renamePlan(files, prefix: "photo-", start: 1)
+        var temporary: [URL] = []
+        do {
+            try FileOperations.executeRename(plan) { temp, target in
+                temporary.append(temp)
+                guard target == plan[3].1 else { return }
+                // Block return from the first destination, then block two original names.
+                for url in [temporary[0], files[0], files[1], target] {
+                    try Data("later".utf8).write(to: url, options: .withoutOverwriting)
+                }
+            }
+            XCTFail("Late destination conflict should abort renaming")
+        } catch let error as RenameRollbackError {
+            XCTAssertEqual(error.unrestored.map(\.original), Array(files.prefix(2)))
+            XCTAssertEqual(error.unrestored.map(\.current), [plan[0].1, temporary[1]])
+            XCTAssertEqual(try String(contentsOf: plan[0].1), "A")
+            XCTAssertEqual(try String(contentsOf: temporary[1]), "B")
+            XCTAssertEqual(try String(contentsOf: files[2]), "C")
+            XCTAssertEqual(try String(contentsOf: files[3]), "D")
+            for url in [temporary[0], files[0], files[1], plan[3].1] {
+                XCTAssertEqual(try String(contentsOf: url), "later")
+            }
+        }
+    }
+    func testRenameRollbackNeverReportsAnUnrelatedReplacementAsTheOriginal() throws {
+        let a = try file("a"), b = try file("b")
+        let moved = root.appendingPathComponent("moved")
+        let plan = try FileOperations.renamePlan([a, b], prefix: "new-", start: 1)
+        do {
+            try FileOperations.executeRename(plan) { _, target in
+                guard target == plan[1].1 else { return }
+                try FileManager.default.moveItem(at: plan[0].1, to: moved)
+                _ = try self.file("new-1", text: "later")
+                _ = try self.file("new-2", text: "conflict")
+            }
+            XCTFail("Late destination conflict should abort renaming")
+        } catch let error as RenameRollbackError {
+            XCTAssertEqual(error.unrestored.map(\.original), [a])
+            XCTAssertNil(error.unrestored.first?.current)
+            XCTAssertTrue(error.localizedDescription.contains("当前位置无法确认"))
+            XCTAssertEqual(try String(contentsOf: moved), "synthetic")
+            XCTAssertEqual(try String(contentsOf: plan[0].1), "later")
+            XCTAssertFalse(AdvancedFiles.exists(a))
+            XCTAssertTrue(AdvancedFiles.exists(b))
+        }
+    }
+    func testRenameCompleteRollbackOnlyReportsTheInitialConflict() throws {
+        let files = try [file("a"), file("b")]
+        let plan = try FileOperations.renamePlan(files, prefix: "new-", start: 1)
+        XCTAssertThrowsError(try FileOperations.executeRename(plan) { _, target in
+            if target == plan[1].1 { _ = try self.file("new-2") }
+        }) { error in
+            guard case FileOperationError.conflict("new-2") = error else { return XCTFail("Unexpected error \(error)") }
+        }
+        XCTAssertTrue(files.allSatisfy(AdvancedFiles.exists))
+        XCTAssertFalse(AdvancedFiles.exists(plan[0].1))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted(), ["a", "b", "new-2"])
+    }
     func testNamedFoldersKeepSourcesAndRefuseConflicts() throws {
         let a = try file("报告.txt")
         let plan = try AdvancedFiles.namedFolderPlan([a]); try AdvancedFiles.createFolders(plan)

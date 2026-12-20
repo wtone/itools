@@ -4,7 +4,12 @@ import IOKit.pwr_mgt
 import IToolsCore
 
 final class WindowService {
-    private var history: [(AXUIElement, CGRect)] = []
+    struct LayoutChange {
+        let id = UUID()
+        let target: AXUIElement
+        let original: CGRect
+    }
+    private var history: [LayoutChange] = []
     private let application: () -> NSRunningApplication?
     private(set) lazy var landing = WindowLayoutPreview(application: application)
     private(set) lazy var undo = WindowLayoutUndoPanel()
@@ -70,8 +75,16 @@ final class WindowService {
     }
 
     private func showLayoutProblem(_ message: String, in frame: CGRect? = nil) {
-        if let visible = frame ?? NSScreen.main?.visibleFrame { undo.show(message, in: visible) }
+        let display = NSScreen.screens.first { $0.visibleFrame == frame } ?? NSScreen.main ?? NSScreen.screens.first
+        if let display { undo.show(message, in: display.visibleFrame) }
         NoticeCenter.shared.success(message)
+    }
+
+    func layoutFailed(_ error: Error, in frame: CGRect? = nil, requestAccess: () -> Void = {
+        PermissionCenter.shared.show(.accessibility, operation: "窗口布局", next: .layout)
+    }) {
+        if error is WindowPermissionPending { requestAccess() }
+        else { showLayoutProblem(error.localizedDescription, in: frame) }
     }
 
     static func check(_ result: AXError, fallback: String) throws {
@@ -91,6 +104,7 @@ final class WindowService {
         return abs(actual.minX - expected.minX) <= 2 && abs(actual.minY - expected.minY) <= 2
             && abs(actual.width - expected.width) <= 2 && abs(actual.height - expected.height) <= 2 ? .matched : .limited
     }
+    static let fullScreenError = UserFacingError("目标窗口处于系统全屏模式。请先退出全屏，再使用窗口布局。")
     static func current(pid: pid_t, timeout: Float = 1) throws -> AXUIElement {
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, timeout)
@@ -105,7 +119,7 @@ final class WindowService {
         AXUIElementSetMessagingTimeout(window, timeout)
         var fullScreen: CFTypeRef?
         if AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fullScreen) == .success, (fullScreen as? Bool) == true {
-            throw UserFacingError("目标窗口处于系统全屏模式。请先退出全屏，再使用窗口布局。")
+            throw fullScreenError
         }
         return window
     }
@@ -155,8 +169,9 @@ final class WindowService {
             // Even a failed resize can leave the position changed, or vice versa.
             let write = Result { try Self.set(window, frame: proposed) }
             let actual = try? Self.frame(window)
+            let change = LayoutChange(target: window, original: old)
             if actual != old {
-                history.append((window, old))
+                history.append(change)
                 history = Array(history.suffix(20))
             }
             try write.get()
@@ -168,46 +183,68 @@ final class WindowService {
             case .unconfirmed: message = "窗口位置和大小待确认"
             }
             NoticeCenter.shared.success(message)
-            if actual != old { undo.show(message, in: display.visible) { [weak self] in self?.restore() } }
+            if actual != old { undo.show(message, in: display.visible) { [weak self, id = change.id] in self?.restore(operation: id) } }
             else { undo.dismiss() }
-        } catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局", next: .layout) }
-        catch {
-            if let selection { showLayoutProblem(error.localizedDescription, in: selection.display) }
-            else { NoticeCenter.shared.report(error) }
-        }
+        } catch { layoutFailed(error, in: selection?.display) }
     }
-    static func restoreLast(_ history: inout [(AXUIElement, CGRect)],
+
+    struct OffscreenRestore: Error {}
+    static func restoreFrame(_ original: CGRect, visible: [CGRect], moveTo screen: CGRect?) throws -> CGRect {
+        if visible.contains(where: { !$0.intersection(original).isEmpty }) { return original }
+        guard let screen, !screen.isEmpty, visible.contains(screen) else { throw OffscreenRestore() }
+        let width = min(original.width, screen.width), height = min(original.height, screen.height)
+        return CGRect(x: screen.midX - width / 2, y: screen.midY - height / 2, width: width, height: height)
+    }
+
+    static func restoreLast(_ history: inout [LayoutChange], operation: UUID? = nil,
                             apply: (AXUIElement, CGRect) throws -> Placement) throws -> Placement? {
-        while let (target, original) = history.last {
+        while let change = history.last {
+            if let operation, change.id != operation { return nil }
             do {
-                let result = try apply(target, original)
+                let result = try apply(change.target, change.original)
                 if result == .matched { history.removeLast() }
                 return result
             } catch is ClosedWindow {
                 history.removeLast()
+                if operation != nil { return nil }
             }
         }
         return nil
     }
-    func restore() {
+    func restore() { restore(operation: nil) }
+    private func restore(operation: UUID?, moveToCurrent: Bool = false) {
         dismissPicker()
         cancelPreview()
-        guard !history.isEmpty else { NoticeCenter.shared.success("还没有可还原的窗口布局"); return }
+        guard operation != nil || !history.isEmpty else { NoticeCenter.shared.success("还没有可还原的窗口布局"); return }
         guard Permissions.requireAccessibility() else { return }
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { showLayoutProblem("暂时没有可用屏幕，请稍后再试。"); return }
+        let current = (moveToCurrent ? undo.screen : NSScreen.main) ?? primary
+        let visible = screens.map { WindowLayoutDisplay.accessibilityFrame($0.visibleFrame, primaryTop: primary.frame.maxY) }
+        let fallback = moveToCurrent ? WindowLayoutDisplay.accessibilityFrame(current.visibleFrame, primaryTop: primary.frame.maxY) : nil
         do {
-            let result = try Self.restoreLast(&history) { target, original in
-                if Self.placement(try Self.frame(target), expected: original) == .matched { return .matched }
-                try Self.set(target, frame: original)
-                return Self.placement(try? Self.frame(target), expected: original)
+            let result = try Self.restoreLast(&history, operation: operation) { target, original in
+                let actual = try Self.frame(target)
+                let destination = try Self.restoreFrame(original, visible: visible, moveTo: fallback)
+                if Self.placement(actual, expected: destination) == .matched { return .matched }
+                try Self.set(target, frame: destination)
+                return Self.placement(try? Self.frame(target), expected: destination)
             }
             switch result {
             case .matched: undo.dismiss(); NoticeCenter.shared.success("已还原窗口")
             case .limited: throw UserFacingError("应用限制了窗口位置或大小，尚未完全还原，可重试。")
             case .unconfirmed: throw UserFacingError("窗口还原结果待确认，可重试。")
-            case nil: undo.dismiss(); NoticeCenter.shared.success("原窗口已关闭，没有其他可还原的窗口")
+            case nil:
+                if operation != nil { showLayoutProblem("本次撤回已失效，窗口已关闭或记录已变化。", in: undo.screen?.visibleFrame) }
+                else { undo.dismiss(); NoticeCenter.shared.success("原窗口已关闭，没有其他可还原的窗口") }
             }
-        } catch is WindowPermissionPending { PermissionCenter.shared.show(.accessibility, operation: "窗口布局", next: .layout) }
-        catch { NoticeCenter.shared.report(error) }
+        } catch is OffscreenRestore {
+            guard let id = history.last?.id else { return }
+            // Bind the choice to this one record. Waiting or dismissing must leave it available for reconnection.
+            undo.show("原位置已不在可见区域", in: current.visibleFrame, offerMove: true) { [weak self] in
+                self?.restore(operation: id, moveToCurrent: true)
+            }
+        } catch { layoutFailed(error) }
     }
 }
 final class AwakeService: ObservableObject {

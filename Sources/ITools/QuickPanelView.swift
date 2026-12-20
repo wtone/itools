@@ -268,8 +268,8 @@ private struct CompactMetrics: View {
             HStack(spacing: 14) {
                 Image(systemName: "waveform.path.ecg").foregroundColor(InterfaceStyle.cyan)
                 if monitor.enabled {
-                    Text("CPU " + MetricFormatting.percent(snapshot.cpu))
-                    Text("内存 " + MetricFormatting.percent(snapshot.memoryAvailable ? snapshot.memoryPercent : nil))
+                    Text("CPU " + snapshot.cpuReading)
+                    Text("内存 " + snapshot.memoryReading)
                     Text("GPU " + MetricFormatting.percent(snapshot.gpu))
                 } else { Text("监控已暂停") }
                 Spacer()
@@ -282,10 +282,23 @@ private struct CompactMetrics: View {
     }
 }
 
-private struct QuickStatusCards: View {
+struct QuickStatusCards: View {
     @ObservedObject var monitor: MonitorService
     let navigate: (ToolPage) -> Void
     private var s: MonitorSnapshot { monitor.snapshot }
+    var memoryValue: String { monitor.enabled ? s.memoryReading : "—" }
+    var diskValue: String { monitor.enabled ? s.diskReading : "—" }
+    var addresses: [MonitorSnapshot.LocalAddress] { monitor.enabled ? s.localAddresses : [] }
+    @discardableResult
+    func copyAddress(_ address: MonitorSnapshot.LocalAddress, using copy: (String) -> Bool = copyText) -> Bool {
+        guard addresses.contains(address) else {
+            NoticeCenter.shared.success("本机 IP 已更新，请重新选择")
+            return false
+        }
+        let copied = copy(address.ip)
+        NoticeCenter.shared.success(copied ? "已复制本机 IP" : "未能复制本机 IP")
+        return copied
+    }
     private func percentage(_ value: Double?) -> String { MetricFormatting.percent(monitor.enabled ? value : nil) }
     var body: some View {
         VStack(spacing: 8) {
@@ -296,13 +309,13 @@ private struct QuickStatusCards: View {
                 else { Button("开启监控") { monitor.enabled = true }.font(.system(size: 11)) }
             }
             HStack(alignment: .top, spacing: 10) {
-                statusCard("CPU", icon: "cpu", value: percentage(s.cpu), color: accent) {
+                statusCard("CPU", icon: "cpu", value: monitor.enabled ? s.cpuReading : "—", color: accent) {
                     HistoryChart(values: monitor.enabled ? monitor.cpuHistory : [], color: accent).frame(height: 28)
                     Text("用户 \(percentage(s.cpuUser))   系统 \(percentage(s.cpuSystem))")
                 }
-                statusCard("内存", icon: "memorychip", value: percentage(s.memoryAvailable ? s.memoryPercent : nil), color: InterfaceStyle.cyan) {
+                statusCard("内存", icon: "memorychip", value: memoryValue, color: InterfaceStyle.cyan) {
                     HistoryChart(values: monitor.enabled ? monitor.memoryHistory : [], color: InterfaceStyle.cyan).frame(height: 28)
-                    Text(monitor.enabled && s.memoryAvailable ? "\(bytes(s.memoryUsed)) / \(bytes(s.memoryTotal))" : "等待可用读数")
+                    Text(monitor.enabled && s.memoryPercent != nil ? "\(bytes(s.memoryUsed)) / \(bytes(s.memoryTotal))" : "等待可用读数")
                 }
             }
             HStack(alignment: .top, spacing: 10) {
@@ -310,9 +323,9 @@ private struct QuickStatusCards: View {
                     UsageTrack(value: monitor.enabled ? s.gpu : nil, color: InterfaceStyle.violet)
                     Text(monitor.enabled ? (s.gpuDevices.count > 1 ? "多显卡取最高使用率" : (s.gpuDevices.first ?? "驱动未提供读数")) : "已暂停").lineLimit(1)
                 }
-                statusCard("磁盘", icon: "internaldrive", value: percentage(MetricFormatting.diskPercent(free: s.diskFree, total: s.diskTotal)), color: InterfaceStyle.cyan) {
-                    UsageTrack(value: monitor.enabled ? MetricFormatting.diskPercent(free: s.diskFree, total: s.diskTotal) : nil, color: InterfaceStyle.cyan)
-                    Text(monitor.enabled && s.diskTotal > 0 ? "可用 \(bytes(s.diskFree)) / \(bytes(s.diskTotal))" : "等待可用读数").lineLimit(1)
+                statusCard("磁盘", icon: "internaldrive", value: diskValue, color: InterfaceStyle.cyan) {
+                    UsageTrack(value: monitor.enabled ? s.diskPercent : nil, color: InterfaceStyle.cyan)
+                    Text(monitor.enabled && s.diskPercent != nil ? "可用 \(s.diskFreeReading) / \(bytes(s.diskTotal))" : "等待可用读数").lineLimit(1)
                 }
             }
             HStack(alignment: .top, spacing: 10) {
@@ -322,14 +335,25 @@ private struct QuickStatusCards: View {
                         Text("网络").font(.system(size: 11, weight: .medium))
                         Spacer()
                     }
-                    HStack(spacing: 12) {
-                        rate(s.download, symbol: "arrow.down", color: InterfaceStyle.cyan)
-                        rate(s.upload, symbol: "arrow.up", color: accent)
+                    if monitor.enabled, let status = s.networkStatus {
+                        Text(status).font(.system(size: 13, weight: .medium))
+                    } else {
+                        HStack(spacing: 12) {
+                            rate(s.download, symbol: "arrow.down", color: InterfaceStyle.cyan)
+                            rate(s.upload, symbol: "arrow.up", color: accent)
+                        }
                     }
-                    if monitor.enabled, let address = s.localAddresses.first {
-                        Button(address) { copyText(address); NoticeCenter.shared.success("已复制本机 IP") }
-                            .buttonStyle(.plain).font(.system(size: 10)).foregroundColor(accent).help("点击复制；物理接口 IP：\n" + s.localAddresses.joined(separator: "\n"))
-                    } else { Text("暂无物理接口 IPv4").font(.system(size: 10)).foregroundColor(InterfaceStyle.secondary) }
+                    if addresses.count > 1 {
+                        Menu("选择复制 IP（\(addresses.count)）") {
+                            ForEach(addresses, id: \.self) { address in
+                                Button(address.label) { copyAddress(address) }
+                            }
+                        }.menuStyle(.borderlessButton).controlSize(.small).fixedSize()
+                    } else if let address = addresses.first {
+                        Button(address.ip) { copyAddress(address) }
+                            .buttonStyle(.plain).font(.system(size: 10)).foregroundColor(accent)
+                            .help("点击复制 " + address.label).accessibilityLabel("复制 " + address.label)
+                    } else { Text(monitor.enabled ? "暂无物理接口 IPv4" : "已暂停").font(.system(size: 10)).foregroundColor(InterfaceStyle.secondary) }
                 }.frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading).padding(10).instrumentSurface(tint: InterfaceStyle.cyan)
                 statusCard("温度 / 风扇", icon: "fanblades", value: monitor.enabled ? s.cpuTemperature.map { String(format: "%.0f°C", $0) } ?? "—" : "—", color: InterfaceStyle.amber) {
                     HStack {

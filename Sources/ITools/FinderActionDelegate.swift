@@ -87,7 +87,6 @@ final class FinderActionDelegate: NSObject, NSApplicationDelegate {
         files.finderApplication = request.application
         files.openedApplications = []; files.recycledFiles = [:]
         files.refreshTemplates()
-        files.favorites = Storage.load([URL].self, "folders.json", fallback: [])
         executing = true
         let enabled = UserDefaults(suiteName: FinderHostLocation.bundleID)?.object(forKey: "files.enabled") as? Bool ?? true
         if !enabled && !isTest {
@@ -114,7 +113,7 @@ final class FinderActionDelegate: NSObject, NSApplicationDelegate {
         executing = true
         progress?.close(); progress = nil; progressLabel = nil
         if errors.isEmpty {
-            if request.action == "scan" {
+            if request.action == "scan", !files.scanSummary.isEmpty {
                 let rows = files.scanEntries.prefix(100).map { "\(bytes($0.bytes))\t\($0.url.lastPathComponent)" }.joined(separator: "\n")
                 present(title: "扫描结果", text: files.scanSummary + "\n\n" + rows)
             } else if !files.operationIssues.isEmpty {

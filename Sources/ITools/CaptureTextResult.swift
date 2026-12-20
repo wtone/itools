@@ -6,9 +6,40 @@ import IToolsCore
 import Translation
 #endif
 
+struct CaptureCodeResults: View {
+    let text: String
+    let codes: [String]
+    let copy: (String, String) -> Void
+
+    func copyCodes(includingText: Bool) {
+        let parts = includingText ? [text] + codes : codes
+        copy(parts.joined(separator: "\n\n"), includingText ? "正文和二维码" : "二维码内容")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("二维码（\(codes.count)）").font(.headline)
+                Spacer()
+                Button("复制二维码") { copyCodes(includingText: false) }
+                if !text.isEmpty {
+                    Button("复制正文和二维码") { copyCodes(includingText: true) }
+                }
+            }
+            ScrollView {
+                ForEach(codes.indices, id: \.self) { index in
+                    Text(verbatim: codes[index]).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if index < codes.count - 1 { Divider() }
+                }
+            }.frame(minHeight: 30, maxHeight: text.isEmpty ? .infinity : 60)
+        }
+    }
+}
+
 struct CaptureTextResult: View {
     static let minimumWidth: CGFloat = 360
-    private struct TranslationInput {
+    struct TranslationInput {
         let text: String
         let identifier: TranslationIdentifier?
         let source: String?
@@ -22,6 +53,9 @@ struct CaptureTextResult: View {
         var content: String { identifier?.words ?? text }
     }
 
+    let codes: [String]
+    let applyCorrection: ((String, String) -> Bool)?
+    @State private var appliedText: String
     @State private var text: String
     @State private var input: TranslationInput
     private let pasteboard: NSPasteboard
@@ -37,8 +71,11 @@ struct CaptureTextResult: View {
     @State private var feedback = ""
 
     init(text: String, translate: Bool, pasteboard: NSPasteboard, closeAfterCopy: Bool = false,
-         boxes: [CGRect] = [], source: CGImage? = nil, highlight: @escaping (CGRect?) -> Void = { _ in },
-         close: @escaping () -> Void) {
+         boxes: [CGRect] = [], source: CGImage? = nil, codes: [String] = [], applyCorrection: ((String, String) -> Bool)? = nil,
+         highlight: @escaping (CGRect?) -> Void = { _ in }, close: @escaping () -> Void) {
+        self.codes = codes
+        self.applyCorrection = applyCorrection
+        _appliedText = State(initialValue: text)
         self.boxes = boxes
         self.source = source
         self.highlight = highlight
@@ -78,8 +115,8 @@ struct CaptureTextResult: View {
         input = next
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    @ViewBuilder private var textArea: some View {
+        if !appliedText.isEmpty {
             HStack {
                 HoverTabs(first: "提取文字", second: "翻译", selection: $translating, delay: 140)
                     .frame(width: 148).disabled(confirmingGoogle)
@@ -138,9 +175,31 @@ struct CaptureTextResult: View {
                         updateInput()
                     }
             }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            textArea
+            if !codes.isEmpty {
+                if appliedText.isEmpty {
+                    Text("识别结果").font(.headline).frame(maxWidth: .infinity, alignment: .leading).overlay { WindowDragStrip() }
+                } else { Divider() }
+                CaptureCodeResults(text: text, codes: codes, copy: copy)
+            }
             HStack {
                 Text(feedback).font(.caption).foregroundColor(.secondary)
                 Spacer()
+                if let applyCorrection {
+                    Button("应用校对") {
+                        if applyCorrection(appliedText, text) {
+                            appliedText = text
+                            feedback = "已应用到主窗口"
+                        } else {
+                            feedback = "图片或原文已变化，请重新核对"
+                        }
+                    }.disabled(isEmpty || appliedText == text)
+                }
                 Button("关闭", action: close).keyboardShortcut(.cancelAction)
             }
         }

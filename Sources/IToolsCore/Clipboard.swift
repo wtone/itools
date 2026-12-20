@@ -15,12 +15,28 @@ public struct ClipEntry: Codable, Identifiable, Equatable {
     public var source: String
     public var pinned: Bool
     public var group: String
-    public var payload: [ClipRepresentation]
+    private var content: ClipContent
+    private enum CodingKeys: String, CodingKey {
+        case id, date, kind, text, source, pinned, group
+        case content = "payload"
+    }
+    public var payload: [ClipRepresentation] {
+        get { content.payload }
+        set { content = ClipContent(newValue) }
+    }
+    public var fingerprint: String { content.fingerprint }
     public init(kind: ClipKind, text: String, source: String, payload: [ClipRepresentation], date: Date = Date()) {
         id = UUID(); self.date = date; self.kind = kind; self.text = text
-        self.source = source; self.payload = payload; pinned = false; group = ""
+        self.source = source; self.content = ClipContent(payload); pinned = false; group = ""
     }
     public var byteCount: Int { payload.reduce(0) { $0 + $1.data.count } + text.utf8.count }
+    public var fileURLs: [URL]? {
+        guard kind == .files, payload.count == 1, let first = payload.first, first.type == "com.itools.file-list",
+              let paths = try? JSONDecoder().decode([String].self, from: first.data), !paths.isEmpty else { return nil }
+        let urls = paths.compactMap(URL.init(string:))
+        guard urls.count == paths.count, urls.allSatisfy(\.isFileURL) else { return nil }
+        return urls
+    }
     fileprivate mutating func keepOrganization(of existing: ClipEntry) {
         id = existing.id
         pinned = existing.pinned
@@ -34,16 +50,27 @@ public struct ClipEntry: Codable, Identifiable, Equatable {
             return types.count == payload.count && types.isSubset(of: ["public.utf8-plain-text", "public.rtf", "public.html"]) &&
                 payload.first(where: { $0.type == "public.utf8-plain-text" })?.data == Data(text.utf8)
         case .files:
-            guard payload.count == 1, first.type == "com.itools.file-list",
-                  let paths = try? JSONDecoder().decode([String].self, from: first.data), !paths.isEmpty else { return false }
-            let urls = paths.compactMap(URL.init(string:))
-            return urls.count == paths.count && urls.allSatisfy(\.isFileURL) &&
-                urls.map(\.lastPathComponent).joined(separator: "\n") == text
+            return fileURLs?.map(\.lastPathComponent).joined(separator: "\n") == text
         case .image:
             return payload.count == 1 && ["public.png", "public.tiff"].contains(first.type) && !first.data.isEmpty
         }
     }
-    public var fingerprint: String {
+}
+
+// Copies share immutable bytes and their lazy digest. Replacing any representation creates new content.
+private final class ClipContent: Codable, Equatable {
+    let payload: [ClipRepresentation]
+    private let lock = NSLock()
+    private var cachedFingerprint: String?
+
+    init(_ payload: [ClipRepresentation]) { self.payload = payload }
+    init(from decoder: Decoder) throws { payload = try [ClipRepresentation](from: decoder) }
+    func encode(to encoder: Encoder) throws { try payload.encode(to: encoder) }
+    static func == (lhs: ClipContent, rhs: ClipContent) -> Bool { lhs === rhs || lhs.payload == rhs.payload }
+
+    var fingerprint: String {
+        lock.lock(); defer { lock.unlock() }
+        if let cachedFingerprint { return cachedFingerprint }
         var hash = SHA256()
         for part in payload.sorted(by: { $0.type < $1.type }) {
             // Length-prefix the fields so different type/data boundaries cannot collide.
@@ -53,8 +80,18 @@ public struct ClipEntry: Codable, Identifiable, Equatable {
                 hash.update(data: field)
             }
         }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        cachedFingerprint = digest
+        return digest
     }
+}
+public struct HistoryMerge: Equatable {
+    public let entries: [ClipEntry]
+    public let added: Int
+    public let updated: Int
+    public let notRetained: Int
+    public let skipped: Int
+    public let removed: Int
 }
 public struct HistoryPolicy {
     public var maxCount: Int
@@ -91,7 +128,7 @@ public struct HistoryPolicy {
         let result = prune([next] + previous, now: now)
         return (result, result.contains { $0.id == next.id })
     }
-    public func merging(_ imported: [ClipEntry], into existing: [ClipEntry], now: Date = Date()) -> (entries: [ClipEntry], skipped: Int) {
+    public func merging(_ imported: [ClipEntry], into existing: [ClipEntry], now: Date = Date()) -> HistoryMerge {
         var combined = existing
         var positions = [String: Int]()
         var identities = [UUID: String]()
@@ -100,6 +137,8 @@ public struct HistoryPolicy {
             positions[key] = index
             identities[item.id] = key
         }
+        let localIDs = Set(identities.keys)
+        var replacements = Set<UUID>()
         var skipped = 0
         for var item in imported.sorted(by: { $0.date > $1.date }) {
             guard item.validBackupContent else { skipped += 1; continue }
@@ -108,6 +147,7 @@ public struct HistoryPolicy {
             if let index = positions[key] {
                 guard item.date > combined[index].date else { continue }
                 item.keepOrganization(of: combined[index])
+                replacements.insert(item.id)
                 combined[index] = item
             } else {
                 positions[key] = combined.count
@@ -115,7 +155,13 @@ public struct HistoryPolicy {
                 combined.append(item)
             }
         }
-        return (prune(combined, now: now), skipped)
+        let entries = prune(combined, now: now)
+        let retained = Set(entries.map(\.id))
+        let added = retained.subtracting(localIDs).count
+        let updated = retained.intersection(replacements).count
+        return HistoryMerge(entries: entries, added: added, updated: updated,
+                            notRetained: imported.count - added - updated - skipped,
+                            skipped: skipped, removed: localIDs.subtracting(retained).count)
     }
 }
 public struct Snippet: Codable, Identifiable {

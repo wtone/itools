@@ -112,7 +112,7 @@ private struct HistoryPreviewCard: View {
                     .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             } else if case .clipboard(let entry) = source {
-                Text(verbatim: String(entry.text.prefix(3000))).font(.system(size: 14))
+                Text(verbatim: String(entry.previewText().prefix(3000))).font(.system(size: 14))
                     .lineSpacing(4).lineLimit(12).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

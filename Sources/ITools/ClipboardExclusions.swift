@@ -23,6 +23,8 @@ struct ClipboardExclusions: View {
                     rules.excludedApps = rules.identifiers.joined(separator: ",")
                 }
             }
+            Text("排除只影响历史记录。主动使用含 {{clipboard}} 的短语时，仍可能引用从这些应用复制的未标记文字。")
+                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 168))], alignment: .leading, spacing: 6) {
                 ForEach(rules.identifiers, id: \.self) { id in
                     HStack {

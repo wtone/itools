@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import IToolsCore
 
 enum CaptureTextSmokeChecks {
@@ -13,23 +14,35 @@ enum CaptureTextSmokeChecks {
             guard !service.busy else { throw UserFacingError("Smoke: editor OCR timed out") }
         }
         let mask = Annotation(tool: .redact, points: [.init(x: 15, y: 220), .init(x: 600, y: 315)], color: .black, width: 4)
-        service.recognize(presentResult: true)
+        let overlay = CaptureTextOverlay(frame: .zero)
+        overlay.pasteboard = .withUniqueName()
+        defer { overlay.pasteboard.releaseGlobally() }
+        let buttons = CaptureTextButtons(overlay: overlay, editor: service)
+        buttons.show(translate: false)
         try wait()
         let revision = service.editorRevision
         document.tool = .redact
         guard service.recognizedText.localizedCaseInsensitiveContains("Intel"), service.recognitionBoxes.count >= 2,
-              let panel = service.recognitionPanel, panel.isVisible else {
+              let panel = service.recognitionPanel, panel.isVisible,
+              let apply = (panel.contentView as? NSHostingView<CaptureTextResult>)?.rootView.applyCorrection else {
             throw UserFacingError("Smoke: editor OCR or its panel lost the original line")
         }
+        let previous = service.recognizedText
         document.add(mask)
+        guard !apply(previous, "old text") else { throw UserFacingError("Smoke: review survived a redaction") }
         service.editRecognizedText("stale editor callback", revision: revision)
         service.showRecognitionResult(translate: true)
         guard service.recognitionOutdated, service.recognizedText.isEmpty, service.recognitionBoxes.isEmpty, service.previousTextDraft == nil,
               !panel.isVisible, service.recognitionPanel == nil else {
             throw UserFacingError("Smoke: redaction retained stale OCR or reopened an old translation")
         }
-        service.recognize()
+        buttons.show(translate: true)
         try wait()
+        guard let translation = service.recognitionPanel?.contentView as? NSHostingView<CaptureTextResult>,
+              translation.rootView.applyCorrection != nil else {
+            throw UserFacingError("Smoke: first whole-image translation missing correction action")
+        }
+        print("PASS: editor toolbar first extraction and fresh whole-image translation both offer revision-checked correction")
         guard !service.recognitionOutdated, !service.recognizedText.localizedCaseInsensitiveContains("Intel"),
               service.recognizedText.localizedCaseInsensitiveContains("Monterey") else {
             throw UserFacingError("Smoke: OCR did not read the redacted pixels")
@@ -68,7 +81,8 @@ enum CaptureTextSmokeChecks {
         document.undo()
         try wait()
         guard service.recognitionPanel?.isVisible == true, service.recognizedText.isEmpty,
-              service.previousTextDraft == "manual correction" else {
+              let independent = service.recognitionPanel?.contentView as? NSHostingView<CaptureTextResult>,
+              independent.rootView.applyCorrection == nil, service.previousTextDraft == "manual correction" else {
             throw UserFacingError("Smoke: separate screen OCR replaced an unsaved editor draft")
         }
         print("PASS: editor OCR invalidates on redaction, crop, undo/redo and late callbacks; revised pixels, drafts and independent screen OCR verified")
@@ -165,7 +179,84 @@ enum CaptureTextSmokeChecks {
         print("PASS: OCR line preview, ambiguous O/0 l/1, paths, signs, percentages and exact edited copy on a private pasteboard")
     }
 
+    private static func checkCorrectionsAndCodes() throws {
+        let link = "https://example.com/private-invite"
+        let qr = try QRCodeRenderer.image(text: link)
+        let page = NSImage(size: NSSize(width: 680, height: 3300))
+        page.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: page.size).fill()
+        let style: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 40, weight: .medium), .foregroundColor: NSColor.black]
+        ("Monterey handbook" as NSString).draw(at: CGPoint(x: 40, y: 3150), withAttributes: style)
+        qr.draw(at: CGPoint(x: 160, y: 440), from: .zero, operation: .copy, fraction: 1)
+        ("Intel reference" as NSString).draw(at: CGPoint(x: 40, y: 100), withAttributes: style)
+        page.unlockFocus()
+
+        let service = CaptureService(), board = NSPasteboard.withUniqueName()
+        defer { service.recognitionPanel?.close(); board.releaseGlobally() }
+        service.document = AnnotationDocument(image: page)
+        service.recognize(presentResult: true, pasteboard: board)
+        let deadline = Date().addingTimeInterval(60)
+        while service.busy && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        let body = service.recognizedText
+        guard !service.busy, body.localizedCaseInsensitiveContains("Monterey"), body.localizedCaseInsensitiveContains("Intel"),
+              !body.contains(link), service.recognizedCodes == [link],
+              let panel = service.recognitionPanel, let host = panel.contentView as? NSHostingView<CaptureTextResult>,
+              host.rootView.codes == [link] else {
+            throw UserFacingError("Smoke: long OCR page failed to separate its two paragraphs and QR payload")
+        }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        guard let editor = descendants(host).compactMap({ $0 as? NSTextView }).first(where: { $0.isEditable }) else {
+            throw UserFacingError("Smoke: mixed QR and text panel lost the text editor")
+        }
+        editor.selectAll(nil)
+        editor.insertText("unapplied", replacementRange: editor.selectedRange())
+        panel.close()
+        guard editor.string == "unapplied", service.recognizedText == body else {
+            throw UserFacingError("Smoke: closing the result committed an unapplied correction")
+        }
+
+        let original = body + "\nReference O123", corrected = body + "\nReference 0123"
+        service.editRecognizedText(original, revision: service.editorRevision)
+        service.showRecognitionResult(pasteboard: board)
+        guard let apply = (service.recognitionPanel?.contentView as? NSHostingView<CaptureTextResult>)?.rootView.applyCorrection,
+              apply(original, corrected), service.recognizedText == corrected,
+              CaptureTextResult.TranslationInput(service.recognizedText).content == corrected,
+              !apply(original, "stale") else {
+            throw UserFacingError("Smoke: wrong or stale correction reached the translation input")
+        }
+        service.showRecognitionResult(pasteboard: board)
+        guard let reopened = service.recognitionPanel else { throw UserFacingError("Smoke: could not reopen a correction") }
+        reopened.contentView?.layoutSubtreeIfNeeded()
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                           windowNumber: reopened.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                           isARepeat: false, keyCode: 36), reopened.performKeyEquivalent(with: event),
+              board.string(forType: .string) == corrected else { throw UserFacingError("Smoke: default copy included QR or stale text") }
+
+        let codeResults = CaptureCodeResults(text: service.recognizedText, codes: service.recognizedCodes) { value, _ in
+            board.clearContents()
+            board.setString(value, forType: .string)
+        }
+        codeResults.copyCodes(includingText: false)
+        guard board.string(forType: .string) == link else { throw UserFacingError("Smoke: QR copy included private body text") }
+        codeResults.copyCodes(includingText: true)
+        guard board.string(forType: .string) == corrected + "\n\n" + link else { throw UserFacingError("Smoke: explicit combined copy failed") }
+
+        service.document = AnnotationDocument(image: qr)
+        service.editRecognizedText(corrected, revision: service.editorRevision)
+        let qrOnly = CaptureRecognitionPanel.makePanel(text: "", codes: [link], pasteboard: board)
+        defer { qrOnly.close() }
+        guard service.recognizedCodes.isEmpty, !apply(corrected, "stale"),
+              let codes = qrOnly.contentView as? NSHostingView<CaptureTextResult>,
+              codes.rootView.codes == [link], codes.rootView.applyCorrection == nil else {
+            throw UserFacingError("Smoke: changing images kept a prior review or QR-only result was missing")
+        }
+        print("PASS: O/0 applies explicitly, stale reviews rejected, long page QR payload excluded from copy and translation, QR-only and combined copy verified")
+    }
+
     static func run(image: NSImage) throws {
+        try checkCorrectionsAndCodes()
         try checkReview(image: image)
         try checkEditorRecognition(image: image)
         try checkPinPlacement()
@@ -191,7 +282,7 @@ enum CaptureTextSmokeChecks {
                 panel.contentView?.layoutSubtreeIfNeeded()
                 guard let root = panel.contentView,
                       let editor = descendants(root).compactMap({ $0 as? NSTextView }).first(where: { $0.isEditable }),
-                      !editor.string.isEmpty else {
+                      !editor.string.isEmpty, (root as? NSHostingView<CaptureTextResult>)?.rootView.applyCorrection == nil else {
                     throw UserFacingError("Smoke: extracted text is missing or read-only")
                 }
                 if overlay.lines.count > 1 {

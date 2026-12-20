@@ -45,10 +45,11 @@ test('Only explicit macOS architecture hints trigger a recommendation', async ()
 
 test('Published version, downloads and notes all come from the same stable release', async () => {
   const context = browser();
-  const elements = Object.fromEntries(['release-status', 'release-page', 'assets', 'arm64', 'x86_64', 'notes', 'checksums', 'history']
+  const elements = Object.fromEntries(['release-status', 'release-page', 'assets', 'arm64', 'x86_64', 'notes', 'checksums', 'history', 'chip-hint']
     .map(id => [id, {hidden: id === 'assets' || id === 'history'}]));
   context.document = {querySelector: id => elements[id.slice(1)], getElementById: id => elements[id]};
-  context.navigator = {};
+  elements.arm64.classList = {add: name => { elements.arm64.highlight = name; }};
+  context.navigator = {userAgentData: {platform: 'macOS', getHighEntropyValues: async () => ({architecture: 'arm'})}};
   context.fetch = async url => {
     assert.equal(url, 'https://api.github.com/repos/wtone/itools/releases/latest');
     return {ok: true, json: async () => release};
@@ -57,23 +58,40 @@ test('Published version, downloads and notes all come from the same stable relea
   assert.equal(elements.assets.hidden, false);
   assert.equal(elements['release-page'].hidden, true);
   assert.equal(elements.history.hidden, false);
+  assert.equal(elements.arm64.highlight, 'matched');
+  assert.match(elements['chip-hint'].textContent, /推荐下载 Apple 芯片版/);
   assert.match(elements['release-status'].textContent, /^最新正式版 v1\.2\.3/);
   assert.equal(elements.notes.href, 'https://github.com/wtone/itools/releases/tag/v1.2.3');
   for (const [id, url] of Object.entries(context.assetsFor(release))) assert.equal(elements[id].href, url);
 });
 
-test('Missing releases and API failures retain the GitHub fallback without broken download links', async () => {
-  for (const status of [404, 403, 503, 0]) {
+test('Missing checksums, releases and API failures retain the GitHub fallback without broken download links', async () => {
+  for (const status of [200, 404, 403, 503, 0]) {
     const context = browser();
     const elements = {'#release-status': {}, '#assets': {hidden: true}, '#release-page': {hidden: false}};
     context.document = {querySelector: id => elements[id]};
     context.fetch = async () => {
       if (!status) throw new Error('Offline');
+      if (status === 200) return {ok: true, json: async () => ({...release, assets: release.assets.slice(0, 2)})};
       return {ok: false, status};
     };
     await context.showDownloads();
     assert.equal(elements['#assets'].hidden, true);
     assert.equal(elements['#release-page'].hidden, false);
-    assert.match(elements['#release-status'].textContent, /无法获取/);
+    assert.match(elements['#release-status'].textContent, status === 200 ? /校验文件暂不可用/ : /无法获取/);
   }
+});
+
+test('Chinese chip and checksum instructions stay outside the release-dependent blocks, and updates explain how to quit', () => {
+  const html = fs.readFileSync(require.resolve('../index.html'), 'utf8');
+  const permanent = html.split('id="release-page"')[1].split('</div>').slice(1).join('</div>').split('</section>')[0];
+  const install = html.split('<details id="install">')[1].split('</details>')[0];
+  const update = html.split('<details id="update">')[1].split('</details>')[0];
+  for (const block of [permanent, install]) {
+    assert.match(block, /M 系列选 arm64，Intel 选 x86_64/);
+    assert.match(block, /docs\/PERMISSIONS\.md#核对下载文件/);
+  }
+  assert.match(permanent, /href="#install"/);
+  assert.match(install, /SHA256SUMS\.txt/);
+  assert.match(update, /打开安装包[\s\S]*关闭主窗口.*右键点击菜单栏的「i」或监控数字.*退出 iTools.*应用程序.*替换/);
 });

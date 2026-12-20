@@ -42,7 +42,7 @@ struct ClipboardQueueBar: View {
                 Label("队列 \(service.stackCount)", systemImage: "text.badge.checkmark")
                     .foregroundColor(accent).font(.system(size: 11, weight: .semibold)).fixedSize()
                 if service.stack.isEmpty {
-                    Text("已发送粘贴按键").foregroundColor(.secondary)
+                    Text(service.lastSent?.entry.kind == .files ? "已发出粘贴按键，请核对附件" : "已发送粘贴按键").foregroundColor(.secondary)
                     Spacer(minLength: 0)
                 } else { chips }
                 if service.lastSent != nil {
@@ -87,7 +87,7 @@ struct ClipboardQueueBar: View {
     private func chip(_ item: ClipboardService.QueuedClip, index: Int) -> some View {
         HStack(spacing: 4) {
             Text("\(index + 1)").fontWeight(.semibold).monospacedDigit().foregroundColor(accent)
-            Text(item.entry.queuePreview).frame(maxWidth: 82, alignment: .leading)
+            Text(item.entry.queuePreview).frame(maxWidth: item.entry.kind == .files ? 138 : 82, alignment: .leading)
             if index > 0 {
                 Button { service.moveEarlier(item.id) } label: {
                     Image(systemName: "chevron.left").frame(width: 17, height: 22).contentShape(Rectangle())
@@ -101,13 +101,14 @@ struct ClipboardQueueBar: View {
         .padding(.leading, 7).padding(.trailing, 3).frame(height: 26)
         .background(ClipboardPanelPalette.cardFill.opacity(0.9)).cornerRadius(7)
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(index == 0 ? accent.opacity(0.5) : Color.clear))
-        .help((index == 0 ? "下一项　" : "") + item.entry.queuePreview)
+        .help((index == 0 ? "下一项　" : "") + item.entry.queuePreview + (item.entry.kind == .files ? "\n右键查看完整路径" : ""))
+        .contextMenu { ClipboardAttachmentPaths(entry: item.entry) }
     }
 }
 
-private extension ClipEntry {
+extension ClipEntry {
     var queuePreview: String {
-        let preview = String(text.prefix(52)).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let preview = String(previewText().prefix(52)).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return preview.isEmpty ? "空白字符" : preview
     }
 }
@@ -127,13 +128,17 @@ final class ClipboardQueueProgress: NSPanel {
         animationBehavior = .none
     }
 
-    func present(next: ClipEntry?, count: Int, canRestore: Bool, restore: @escaping () -> Void) {
+    func present(next: ClipEntry?, count: Int, lastSent: ClipKind?, restore: @escaping () -> Void) {
         timeout?.cancel()
         let content = HStack(spacing: 9) {
             Image(systemName: "text.badge.checkmark").foregroundColor(accent)
-            Text(next.map { "剩 \(count) 项 · 下一项  " + $0.queuePreview } ?? "已发送粘贴按键").lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                if lastSent == .files { Text("已发出粘贴按键，请核对附件") }
+                if let next { Text("剩 \(count) 项 · 下一项  " + next.queuePreview) }
+                else if lastSent != .files { Text("已发送粘贴按键") }
+            }.lineLimit(1)
             Spacer(minLength: 0)
-            if canRestore {
+            if lastSent != nil {
                 Button("放回上一项", action: restore)
                     .buttonStyle(.plain).foregroundColor(accent).fixedSize().help("仅放回队首，不修改目标应用内容")
             }

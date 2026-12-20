@@ -20,9 +20,13 @@ struct WindowLayoutDisplay {
         top = primaryTop
     }
 
-    // Both preview and commit use the same top-left Accessibility coordinates.
+    // Preview, commit and restore use the same top-left Accessibility coordinates.
+    static func accessibilityFrame(_ visible: CGRect, primaryTop: CGFloat) -> CGRect {
+        CGRect(x: visible.minX, y: primaryTop - visible.maxY, width: visible.width, height: visible.height)
+    }
+
     func frame(for layout: WindowLayout) -> CGRect {
-        layout.frame(in: CGRect(x: visible.minX, y: top - visible.maxY, width: visible.width, height: visible.height))
+        layout.frame(in: Self.accessibilityFrame(visible, primaryTop: top))
     }
 
     func localFrame(for layout: WindowLayout) -> CGRect {
@@ -177,6 +181,7 @@ final class WindowLayoutUndoPanel: NSPanel {
     override var canBecomeMain: Bool { false }
     private let label = NSTextField(labelWithString: "")
     let button = NSButton(title: "撤回", target: nil, action: nil)
+    let retryLater = NSButton(title: "接回后再试", target: nil, action: nil)
     private var action: (() -> Void)?
     private var timeout: Timer?
 
@@ -185,7 +190,7 @@ final class WindowLayoutUndoPanel: NSPanel {
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false; isOpaque = false; backgroundColor = .clear
         animationBehavior = .none; level = .floating; hidesOnDeactivate = false
-        collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
         let hud = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
         hud.material = .hudWindow; hud.state = .active; hud.wantsLayer = true
         hud.layer?.cornerRadius = 14; hud.layer?.masksToBounds = true
@@ -195,19 +200,25 @@ final class WindowLayoutUndoPanel: NSPanel {
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .white
         button.bezelStyle = .rounded
-        button.frame = NSRect(x: 194, y: 7, width: 70, height: 32)
         button.target = self; button.action = #selector(restore)
-        hud.addSubview(label); hud.addSubview(button)
+        retryLater.bezelStyle = .rounded
+        retryLater.target = self; retryLater.action = #selector(dismiss)
+        hud.addSubview(label); hud.addSubview(button); hud.addSubview(retryLater)
     }
 
-    func show(_ message: String, in visible: CGRect, restore: (() -> Void)? = nil) {
+    func show(_ message: String, in visible: CGRect, offerMove: Bool = false, restore: (() -> Void)? = nil) {
         timeout?.invalidate()
         label.stringValue = message
         action = restore
         button.isHidden = restore == nil
-        let width = restore == nil ? min(visible.width - 24, max(270, label.intrinsicContentSize.width + 30)) : 270
+        button.title = offerMove ? "移到当前屏幕" : "撤回"
+        retryLater.isHidden = !offerMove
+        let actionWidth: CGFloat = offerMove ? 430 : 270
+        let width = restore == nil ? min(visible.width - 24, max(270, label.intrinsicContentSize.width + 30)) : actionWidth
         setContentSize(CGSize(width: width, height: 46))
         label.frame.size.width = restore == nil ? width - 30 : 183
+        button.frame = NSRect(x: 194, y: 7, width: offerMove ? 120 : 70, height: 32)
+        retryLater.frame = NSRect(x: 314, y: 7, width: 110, height: 32)
         setFrameOrigin(CGPoint(x: visible.midX - frame.width / 2, y: visible.minY + 26))
         alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || isVisible ? 1 : 0
         orderFrontRegardless()
@@ -217,11 +228,11 @@ final class WindowLayoutUndoPanel: NSPanel {
                 self.animator().alphaValue = 1
             }
         }
-        timeout = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in self?.dismiss() }
+        timeout = Timer.scheduledTimer(withTimeInterval: offerMove ? 12 : 3.5, repeats: false) { [weak self] _ in self?.dismiss() }
     }
 
     @objc private func restore() { action?() }
-    func dismiss() {
+    @objc func dismiss() {
         timeout?.invalidate(); timeout = nil
         action = nil
         orderOut(nil)

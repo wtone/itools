@@ -12,27 +12,41 @@ function originalScreenshot(url) {
 
 function setupShare(tab, panel) {
   const share = document.querySelector('#tool-share').content.cloneNode(true);
-  const copy = share.querySelector('button');
-  const label = copy.querySelector('span');
+  const copy = share.querySelector('.copy-tool');
   const input = share.querySelector('input');
+  const url = toolLink(tab.id, location);
+  const tip = share.querySelector('.share-tip');
+  const caption = panel.querySelector('.caption');
+  const message = caption.dataset.share;
   copy.title = '复制「' + tab.textContent + '」说明链接';
-  let reset;
-  copy.addEventListener('click', async () => {
-    const url = toolLink(tab.id, location);
-    clearTimeout(reset);
-    try {
-      await navigator.clipboard.writeText(url);
-      input.hidden = true;
-      label.textContent = '已复制';
-    } catch {
-      label.textContent = '手动复制';
-      input.value = url;
-      input.hidden = false;
-      input.select();
-    }
-    reset = setTimeout(() => { label.textContent = '复制链接'; }, 2200);
-  });
-  panel.querySelector('.caption').append(share);
+  bindCopy(copy, url);
+  if (message) {
+    tip.querySelector('p').textContent = message;
+    bindCopy(tip.querySelector('.copy-tip'), message + ' → ' + url);
+  } else {
+    tip.remove();
+  }
+  caption.append(share);
+
+  function bindCopy(button, text) {
+    const label = button.querySelector('span');
+    const original = label.textContent;
+    let reset;
+    button.addEventListener('click', async () => {
+      clearTimeout(reset);
+      try {
+        await navigator.clipboard.writeText(text);
+        input.hidden = true;
+        label.textContent = '已复制';
+      } catch {
+        label.textContent = '手动复制';
+        input.value = text;
+        input.hidden = false;
+        input.select();
+      }
+      reset = setTimeout(() => { label.textContent = original; }, 2200);
+    });
+  }
 }
 
 function setupPreview() {
@@ -126,6 +140,11 @@ function setupPreview() {
     target.parentElement.scrollIntoView({behavior: 'instant'});
   }
   window.addEventListener('hashchange', followLink);
+  document.querySelector('a[href="#tool-pin"]').addEventListener('click', event => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    // Reveal the hidden anchor before the browser moves focus, even on a repeat visit.
+    activate(document.getElementById('pin'));
+  });
   followLink();
 
   for (const summary of document.querySelectorAll('#guide summary')) {
@@ -265,15 +284,16 @@ async function showDownloads() {
 
 function setupPinDemo() {
   const demo = document.querySelector('.pin-demo');
+  const address = demo.querySelector('.demo-sheet p strong').textContent;
   const next = demo.querySelector('.demo-control button');
   const edge = demo.querySelector('.demo-edge');
   const message = demo.querySelector('[role=status]');
   const steps = {
     start: ['pinned', '行程单已置顶', '收纳到右侧'],
     pinned: ['stored', '悬停 1 可预览', '展开贴图'],
-    stored: ['restored', '贴图已展开', '粘贴示例备注'],
-    restored: ['end', '已粘贴「出站口见」', '再试一次'],
-    end: ['start', '备注已复制', '试试仅贴图']
+    stored: ['restored', '贴图已展开', '粘贴示例地址'],
+    restored: ['end', '已粘贴「' + address + '」', '再试一次'],
+    end: ['start', '地址已复制', '试试仅贴图']
   };
   function advance() {
     const [state, status, label] = steps[demo.dataset.state];

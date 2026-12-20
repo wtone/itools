@@ -36,6 +36,28 @@ final class ClipboardTests: XCTestCase {
         b.payload[0].data.append(4)
         XCTAssertNotEqual(a.fingerprint, b.fingerprint)
     }
+    func testFingerprintCacheIsLocalToUnchangedPayloadAndNeverStored() throws {
+        let original = entry("abc")
+        let fingerprint = original.fingerprint
+        var copy = original
+        copy.pinned = true
+        copy.group = "示例"
+        XCTAssertEqual(copy.fingerprint, fingerprint)
+        copy.payload[0].data[0] = 65
+        XCTAssertEqual(copy.fingerprint, entry("Abc").fingerprint)
+        XCTAssertEqual(original.fingerprint, fingerprint)
+        copy.payload[0].type = "public.html"
+        XCTAssertNotEqual(copy.fingerprint, entry("Abc").fingerprint)
+
+        let data = try JSONEncoder().encode(original)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["id", "date", "kind", "text", "source", "pinned", "group", "payload"])
+        let parts = try XCTUnwrap(json["payload"] as? [[String: String]])
+        XCTAssertEqual(parts, [["type": "public.utf8-plain-text", "data": "YWJj"]])
+        json["fingerprint"] = copy.fingerprint
+        let reloaded = try JSONDecoder().decode(ClipEntry.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(reloaded.fingerprint, fingerprint)
+    }
     func testSnippetVariables() {
         let date = Date(timeIntervalSince1970: 0)
         let result = Snippet(title: "test", body: "{{date}} / {{time}} / {{clipboard}}").expanded(clipboard: "abc", date: date)
@@ -127,6 +149,14 @@ final class GeometryAndLinkTests: XCTestCase {
     func testCleansTrackingWithoutRemovingBusinessParametersOrFragment() {
         XCTAssertEqual(LinkTools.clean("https://example.com/a?utm_source=x&id=42&token=keep&fbclid=a#section"), "https://example.com/a?id=42&token=keep#section")
         XCTAssertEqual(LinkTools.clean("https://example.com?utm_source=x"), "https://example.com")
+    }
+    func testTrackingRemovalPreservesRawQueryFields() {
+        XCTAssertEqual(LinkTools.clean("https://example.test/?q=C%2B%2B&utm_source=x#demo"), "https://example.test/?q=C%2B%2B#demo")
+        XCTAssertEqual(LinkTools.clean("https://example.test/%2f?q=a+b&%75TM_x=a&q=%2F&q=&flag&gclid&v=a=b#?utm_x=x"),
+                       "https://example.test/%2f?q=a+b&q=%2F&q=&flag&v=a=b#?utm_x=x")
+        for input in ["纯文本", "https://example.test/#?utm_source=x", "https://example.test/?x=%26utm_x%3D&z=&&a=%2b"] {
+            XCTAssertEqual(LinkTools.clean(input), input)
+        }
     }
     func testUntouchedSignedAndNonWebInputs() {
         for input in ["file:///tmp/a?utm_x=a", "hello world", "https://example.com?a=%2F&signature=abc"] { XCTAssertEqual(LinkTools.clean(input),input) }

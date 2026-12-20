@@ -8,9 +8,26 @@ enum HistoryPreviewSmokeChecks {
         let capture = model.capture, original = capture.document
         let image = try RegionCaptureSmokeChecks.syntheticImage(width: 880, height: 512)
         let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
-        let url = destination.appendingPathComponent("recent-hover-\(UUID()).png")
+        let folder = destination.appendingPathComponent("recent-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let small = try RegionCaptureSmokeChecks.syntheticImage(width: 240, height: 180)
+        let old = NSBitmapImageRep(cgImage: small).representation(using: .png, properties: [:])!
+        let names = (0..<12).map { String(format: "Shot-20261220-120000-%03d.png", $0) }
+        for name in names + ["Long-20261220-120000-011.png"] {
+            let file = folder.appendingPathComponent(name)
+            try old.write(to: file)
+            try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: file.path)
+        }
+        let url = folder.appendingPathComponent("Long-20261220-120000-012.png")
         try data.write(to: url)
-        capture.recent = [url]
+        capture.recent = CaptureService.recentImages(in: folder)
+        let fallback = CaptureService.recentImages(in: folder, created: { _ in nil })
+        let byCreation = CaptureService.recentImages(in: folder, created: { $0 == url ? .distantPast : .distantFuture })
+        guard capture.recent.first == url, fallback.first == url, fallback.count == 14, byCreation.last == url,
+              fallback[1].lastPathComponent == names.last, fallback[2].lastPathComponent == "Long-20261220-120000-011.png" else {
+            throw UserFacingError("Smoke: mixed long and regular screenshot chronology")
+        }
         model.page = .capture
 
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 980, height: 700),
@@ -21,7 +38,6 @@ enum HistoryPreviewSmokeChecks {
         defer {
             capture.pins.forEach { $0.close() }
             window.close()
-            try? FileManager.default.removeItem(at: url)
         }
         func require(_ value: Bool, _ message: String) throws {
             if !value { throw UserFacingError("Smoke: history preview " + message) }
@@ -68,7 +84,8 @@ enum HistoryPreviewSmokeChecks {
         try require(recent.handle(space(.command), mouseLocation: point) != nil, "intercepted modified Space")
         try require(recent.handle(space(repeating: true), mouseLocation: point) == nil && capture.pins.isEmpty, "pinned on repeat")
         try require(recent.handle(space(), mouseLocation: point) == nil && capture.pins.count == 1 && recent.panel == nil, "did not pin the recent screenshot")
-        try require(capture.pins.first?.image.size.width == 880 && capture.document === original && capture.recent == [url], "pinned thumbnail or modified editor")
+        try require(capture.pins.first?.image.size.width == 880 && capture.document === original && capture.recent.first == url, "pinned thumbnail or modified editor")
+        print("PASS: newest long image leads 12 regular shots and an older long image by creation date, stable filename fallback and hover Space pins the original")
         capture.pins.first?.close()
         try require(recent.handle(space(), mouseLocation: CGPoint(x: -1, y: -1)) != nil, "stale pointer")
         _ = try hover(recent)

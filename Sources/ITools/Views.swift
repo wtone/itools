@@ -58,6 +58,11 @@ private struct PageShortcut: View {
     }
 }
 struct RootView: View {
+    static let utilityLinks = [
+        (id: "utility.note", title: "便笺", icon: "note.text"),
+        (id: "utility.link", title: "链接清理", icon: "link"),
+        (id: "utility.qr", title: "二维码", icon: "qrcode")
+    ]
     @ObservedObject var model: AppModel
     @State private var utilityDraft = UtilitiesDraft()
     @ObservedObject private var notices = NoticeCenter.shared
@@ -70,6 +75,14 @@ struct RootView: View {
                         Text(model.page.title).font(.system(size: 22, weight: .semibold))
                         if let action = model.page.overviewAction {
                             PageShortcut(action: action, shortcuts: model.shortcuts)
+                        }
+                        if model.page == .utilities {
+                            Spacer()
+                            ForEach(Self.utilityLinks, id: \.id) { link in
+                                Button { model.performCommand(link.id) } label: {
+                                    Label(link.title, systemImage: link.icon)
+                                }.buttonStyle(.bordered).controlSize(.small)
+                            }
                         }
                     }
                     Text(model.page.subtitle).font(.system(size: 12)).foregroundColor(InterfaceStyle.secondary)
@@ -135,6 +148,13 @@ struct RootView: View {
     }
 }
 
+extension AppModel {
+    func navigateOnHover(_ target: ToolPage) {
+        guard target != page, target != .clipboard || clipboard.showingSnippets else { return }
+        page = target
+    }
+}
+
 private struct MainSidebar: View {
     @ObservedObject var model: AppModel
     @ObservedObject var shortcuts: ShortcutManager
@@ -168,8 +188,8 @@ private struct MainSidebar: View {
             guard hoverWindow === window else { pendingPage = nil; return }
             if abs(window.mouseLocationOutsideOfEventStream.y - start) < 6 { break }
         }
-        pendingPage = nil
-        if model.page != page { model.page = page }
+        model.navigateOnHover(page)
+        if model.page == page { pendingPage = nil }
     }
 
     var body: some View {

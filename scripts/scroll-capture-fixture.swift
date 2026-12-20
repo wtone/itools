@@ -3,6 +3,7 @@ import AppKit
 final class ScrollFixtureDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow!
     private let scroll = NSScrollView()
+    private let card = NSBox()
     private var secondary: NSWindow?
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let screen = NSScreen.screens.first else { NSApp.terminate(nil); return }
@@ -50,7 +51,26 @@ final class ScrollFixtureDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(focusText(_:)), name: .init("app.itools.scrollfixturedebug.focusText"),
             object: String(ProcessInfo.processInfo.processIdentifier), suspensionBehavior: .deliverImmediately)
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(showCard(_:)), name: .init("app.itools.scrollfixturedebug.card"),
+            object: String(ProcessInfo.processInfo.processIdentifier), suspensionBehavior: .deliverImmediately)
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    }
+    @objc private func showCard(_ notification: Notification) {
+        guard let content = window.contentView, let color = notification.userInfo?["color"] as? String else { return }
+        if card.superview == nil {
+            card.boxType = .custom; card.titlePosition = .noTitle; card.borderWidth = 0
+            card.frame = CGRect(x: content.bounds.midX - 80, y: content.bounds.midY - 60, width: 160, height: 120)
+            content.addSubview(card)
+        }
+        switch color {
+        case "blue": card.fillColor = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+        case "red": card.fillColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+        case "green": card.fillColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
+        default: card.removeFromSuperview()
+        }
+        card.needsDisplay = true
+        window.displayIfNeeded()
     }
     @objc private func focusText(_ notification: Notification) {
         guard let text = scroll.documentView as? NSTextView, let editable = notification.userInfo?["editable"] as? Bool else { return }

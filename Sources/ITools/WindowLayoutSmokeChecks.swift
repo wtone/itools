@@ -5,6 +5,8 @@ enum WindowLayoutSmokeChecks {
     static func run() throws {
         guard let primary = NSScreen.screens.first else { throw UserFacingError("Smoke: no display for layout preview") }
         try checkRestoreFailures()
+        try checkDetachedDisplay()
+        try checkLayoutFeedback(in: primary.visibleFrame)
         try checkSnapshotTarget()
         let overlay = WindowLayoutOverlay()
         let hud = WindowLayoutUndoPanel()
@@ -71,7 +73,9 @@ enum WindowLayoutSmokeChecks {
             throw UserFacingError("Smoke: missing, position-only or fixed-size layout reported as successful")
         }
         let element = AXUIElementCreateSystemWide() // Only compared in memory; test never calls AX for it.
-        var history = [(element, rect), (element, moved)]
+        let first = WindowService.LayoutChange(target: element, original: rect)
+        let second = WindowService.LayoutChange(target: element, original: moved)
+        var history = [first, second]
         for error in [AXError.apiDisabled, .cannotComplete, .attributeUnsupported, .noValue] {
             let result = Result { try WindowService.restoreLast(&history) { _, _ in
                 try WindowService.check(error, fallback: "模拟拒绝")
@@ -85,12 +89,106 @@ enum WindowLayoutSmokeChecks {
             let result = try WindowService.restoreLast(&history) { _, _ in status }
             guard result == status, history.count == 2 else { throw UserFacingError("Smoke: unverified layout lost retry") }
         }
+        var scoped = history
+        var attempted = [CGRect]()
+        let stale = try WindowService.restoreLast(&scoped, operation: first.id) { _, frame in
+            attempted.append(frame); return .matched
+        }
+        guard stale == nil, attempted.isEmpty, scoped.count == 2 else {
+            throw UserFacingError("Smoke: stale undo touched a newer layout of the same window")
+        }
+        let closed = try WindowService.restoreLast(&scoped, operation: second.id) { _, frame in
+            attempted.append(frame)
+            if frame == moved { try WindowService.check(.invalidUIElement, fallback: "已关闭") }
+            return .matched
+        }
+        guard closed == nil, attempted == [moved], scoped.map(\.id) == [first.id] else {
+            throw UserFacingError("Smoke: closed-window undo consumed an earlier layout")
+        }
+        let next = try WindowService.restoreLast(&scoped) { _, frame in attempted.append(frame); return .matched }
+        guard next == .matched, attempted == [moved, rect], scoped.isEmpty else {
+            throw UserFacingError("Smoke: global restore did not retain the earlier layout after failed undo")
+        }
+        print("PASS: stale and closed-window undo never move an earlier window, global restore retains it")
         let restored = try WindowService.restoreLast(&history) { _, frame in
             if frame == moved { try WindowService.check(.invalidUIElement, fallback: "已关闭") }
             return WindowService.placement(frame, expected: rect)
         }
         guard restored == .matched, history.isEmpty else { throw UserFacingError("Smoke: closed window blocked undo") }
         print("PASS: layout compares position and size, skips only invalid windows, keeps uncertain/limited and AX failures retryable")
+    }
+
+    private static func checkDetachedDisplay() throws {
+        let primary = WindowLayoutDisplay.accessibilityFrame(CGRect(x: 0, y: 50, width: 1200, height: 825), primaryTop: 900)
+        let left = WindowLayoutDisplay.accessibilityFrame(CGRect(x: -1600, y: 160, width: 1600, height: 960), primaryTop: 900)
+        let original = CGRect(x: -1120, y: -190, width: 800, height: 520)
+        let element = AXUIElementCreateSystemWide()
+        let earlier = WindowService.LayoutChange(target: element, original: CGRect(x: 90, y: 60, width: 640, height: 400))
+        let latest = WindowService.LayoutChange(target: element, original: original)
+        var history = [earlier, latest], writes = [CGRect]()
+        var screens = [primary]
+        func restore(_ operation: UUID? = nil, move: Bool = false, status: WindowService.Placement = .matched) throws -> WindowService.Placement? {
+            try WindowService.restoreLast(&history, operation: operation) { _, saved in
+                let destination = try WindowService.restoreFrame(saved, visible: screens, moveTo: move ? primary : nil)
+                writes.append(destination)
+                return status
+            }
+        }
+        do {
+            _ = try restore()
+            throw UserFacingError("Smoke: disconnected screen silently moved the window")
+        } catch is WindowService.OffscreenRestore {}
+        guard writes.isEmpty, history.map(\.id) == [earlier.id, latest.id] else {
+            throw UserFacingError("Smoke: waiting for the display changed the window or history")
+        }
+        screens.append(left)
+        guard try restore() == .matched, writes == [original], history.map(\.id) == [earlier.id] else {
+            throw UserFacingError("Smoke: reconnect did not restore the negative original position")
+        }
+        screens = [primary]
+        history.append(latest)
+        let centered = CGRect(x: 200, y: 177.5, width: 800, height: 520)
+        guard try restore(latest.id, move: true, status: .limited) == .limited, history.last?.id == latest.id,
+              try restore(latest.id, move: true) == .matched, writes.last == centered,
+              try restore(latest.id, move: true) == nil, history.last?.id == earlier.id,
+              try restore() == .matched, writes.last == earlier.original, history.isEmpty else {
+            throw UserFacingError("Smoke: fallback lost a retry, consumed another undo or blocked the previous layout")
+        }
+        let partial = CGRect(x: -799, y: 30, width: 800, height: 500)
+        let large = CGRect(x: -1600, y: -200, width: 1500, height: 950)
+        guard try WindowService.restoreFrame(partial, visible: screens, moveTo: nil) == partial,
+              try WindowService.restoreFrame(large, visible: screens, moveTo: primary) == primary else {
+            throw UserFacingError("Smoke: partial overlap prompted or a large window exceeded the current visible frame")
+        }
+        print("PASS: synthetic left-screen disconnect, defer, reconnect, explicit fit, retry, stale undo and earlier global restore")
+    }
+
+    private static func checkLayoutFeedback(in visible: CGRect) throws {
+        let service = WindowService(application: { nil })
+        let hud = service.undo, key = NSApp.keyWindow
+        defer { hud.dismiss() }
+        var moves = 0, prompts = 0
+        hud.show("原位置已不在可见区域", in: visible, offerMove: true) { moves += 1 }
+        hud.retryLater.performClick(nil)
+        guard !hud.isVisible, moves == 0 else { throw UserFacingError("Smoke: waiting for reconnect moved the window") }
+        hud.show("原位置已不在可见区域", in: visible, offerMove: true) { moves += 1 }
+        hud.button.performClick(nil)
+        guard moves == 1 else { throw UserFacingError("Smoke: move to current display did not fire once") }
+        for status in [AXError.cannotComplete, .noValue, .apiDisabled] {
+            hud.dismiss()
+            do { try WindowService.check(status, fallback: "模拟没有窗口") }
+            catch { service.layoutFailed(error) { prompts += 1 } }
+            guard hud.isVisible == (status != .apiDisabled), NSApp.keyWindow === key else {
+                throw UserFacingError("Smoke: window shortcut failure did not use the expected feedback")
+            }
+        }
+        service.layoutFailed(WindowService.fullScreenError) { prompts += 1 }
+        guard prompts == 1, hud.isVisible, hud.button.isHidden, hud.retryLater.isHidden,
+              hud.contentView?.subviews.compactMap({ $0 as? NSTextField }).first?.stringValue.contains("退出全屏") == true,
+              !hud.canBecomeKey, !hud.canBecomeMain, hud.styleMask.contains(.nonactivatingPanel), NSApp.keyWindow === key else {
+            throw UserFacingError("Smoke: layout failure took focus, retained a stale action or failed to request permission")
+        }
+        print("PASS: simulated full-screen, missing and busy windows keep key focus; disabled AX alone routes to access guidance")
     }
 
     private static func runFixture() throws {
@@ -163,13 +261,27 @@ enum WindowLayoutSmokeChecks {
               close(try WindowService.frame(target), display.frame(for: .right)) else {
             throw UserFacingError("Smoke: second layout changed the wrong fixture window")
         }
+        windows.undo.button.performClick(nil)
+        guard close(try WindowService.frame(secondary), secondaryFrame),
+              close(try WindowService.frame(target), display.frame(for: .right)) else {
+            throw UserFacingError("Smoke: live undo failed to restore only the second window")
+        }
+        windows.apply(.left)
         _ = try toggleSecondary(open: false)
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        guard windows.undo.isVisible, !windows.undo.button.isHidden else {
+            throw UserFacingError("Smoke: missing undo for closed fixture window")
+        }
+        windows.undo.button.performClick(nil)
+        guard windows.undo.isVisible, windows.undo.button.isHidden,
+              close(try WindowService.frame(target), display.frame(for: .right)) else {
+            throw UserFacingError("Smoke: undo after closing B moved A or omitted the expiry notice")
+        }
         windows.restore()
         guard close(try WindowService.frame(target), original), !windows.undo.isVisible else {
             throw UserFacingError("Smoke: closing the second AX fixture blocked restoring the first")
         }
-        print("PASS: real two-window AX fixture restores A after closing B")
+        print("PASS: real two-window AX fixture undoes B only, closed B leaves A until global restore")
     }
 
     private static func showPicker(_ windows: WindowService, open: (() -> Void)? = nil) throws -> WindowLayoutPicker {

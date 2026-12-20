@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import IToolsCore
 
@@ -75,18 +76,18 @@ struct MenuBarSettingsView: View {
                 }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: MenuBarMonitor.metricGap) {
-                    Text("显示预览").font(.system(size: 11)).foregroundColor(.secondary).padding(.trailing, 8)
-                    ForEach(preferences.visibleMetrics) { metric in
-                        let reading = MenuBarReading.make(metric, snapshot: monitor.snapshot, running: monitor.enabled)
-                        Image(nsImage: MenuBarMonitor.image(for: reading, width: MenuBarMonitor.imageWidth(for: metric), metric: metric))
-                            .renderingMode(.template).foregroundColor(.primary)
-                            .frame(width: MenuBarMonitor.imageWidth(for: metric), height: 22)
-                            .accessibilityLabel(metric.title).accessibilityValue(reading.top + ", " + reading.bottom).help(reading.tooltip)
-                    }
-                    Spacer(minLength: 0)
-                }.padding(12)
+                    HStack(spacing: 8) {
+                        Text("显示预览").font(.system(size: 11)).foregroundColor(.secondary)
+                        ForEach(preferences.visibleMetrics) { metric in
+                            MenuBarMetricPreview(preferences: preferences, metric: metric,
+                                reading: .make(metric, snapshot: monitor.snapshot, running: monitor.enabled))
+                        }
+                    }.padding(10)
                 }.background(InterfaceStyle.raised.opacity(0.48)).cornerRadius(9)
+                if preferences.enabledMetrics.count > 1 {
+                    Text("按 Tab 聚焦预览中的指标，用 ← / → 调整顺序。读屏可用减小或增大动作。")
+                        .font(.system(size: 11)).foregroundColor(.secondary)
+                }
             }
             HStack {
                 Text(MenuBarDisplayScope.isSupported ? "默认显示在状态图标区最左侧，自动避开刘海。" : "位置由系统排列，按住 ⌘ 可拖动整个指标区。")
@@ -104,5 +105,59 @@ struct MenuBarSettingsView: View {
             Text("开启任意指标时隐藏「i」图标，全部关闭后恢复显示。指标始终相邻，可直接拖动或按住 ⌘ 拖动调整内部顺序；开关和重启保留排序。显示范围和目标屏幕自动保存，热插拔不改变指标选择。网速两行左对齐，点击打开快捷面板，右键打开菜单。指标区宽度随开关变化，邻近应用图标只随原生布局平移，排列顺序保持不变。")
                 .font(.system(size: 11)).foregroundColor(.secondary)
         }
+    }
+}
+
+struct MenuBarMetricPreview: View {
+    @ObservedObject var preferences: MenuBarPreferences
+    let metric: MenuBarMetric
+    let reading: MenuBarReading
+    var announce: (String) -> Void = { message in
+        NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    func adjust(_ direction: AccessibilityAdjustmentDirection) {
+        let visible = preferences.visibleMetrics
+        guard let index = visible.firstIndex(of: metric) else { return }
+        let target = index + (direction == .increment ? 1 : -1)
+        guard visible.indices.contains(target) else { return }
+        preferences.move(metric, to: visible[target])
+        announce("\(metric.title)，第 \(target + 1) 项，共 \(visible.count) 项")
+    }
+
+    func moveCommand(_ direction: MoveCommandDirection) {
+        if direction == .left { adjust(.decrement) }
+        if direction == .right { adjust(.increment) }
+    }
+
+    var body: some View {
+        let visible = preferences.visibleMetrics
+        let index = visible.firstIndex(of: metric) ?? 0
+        let position = "第 \(index + 1) 项，共 \(visible.count) 项"
+        VStack(spacing: 6) {
+            VStack(spacing: 4) {
+                Image(nsImage: MenuBarMonitor.image(for: reading, width: MenuBarMonitor.imageWidth(for: metric), metric: metric))
+                    .renderingMode(.template).foregroundColor(.primary)
+                    .frame(width: MenuBarMonitor.imageWidth(for: metric), height: 22)
+                Text("\(index + 1) · \(metric.title)").font(.system(size: 11, weight: .medium)).fixedSize()
+            }
+            .focusable(visible.count > 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(metric.title)
+            .accessibilityValue("\(position)，\(reading.top)，\(reading.bottom)")
+            .accessibilityAdjustableAction { adjust($0) }
+            .help(reading.tooltip)
+            if visible.count > 1 {
+                HStack(spacing: 8) {
+                    Button("前移") { adjust(.decrement) }.disabled(index == 0)
+                        .accessibilityLabel("\(metric.title)前移").accessibilityValue(position)
+                    Button("后移") { adjust(.increment) }.disabled(index == visible.count - 1)
+                        .accessibilityLabel("\(metric.title)后移").accessibilityValue(position)
+                }.buttonStyle(.borderless).font(.system(size: 12))
+            }
+        }
+        .padding(6).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+        .onMoveCommand { moveCommand($0) }
     }
 }

@@ -106,14 +106,86 @@ final class FileRenamePanel: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     func renderPreview() -> NSView { alert.layout(); return alert.window.contentView! }
 }
 
-final class FileDeletionConfirmation {
+final class RenameRecoveryPanel: NSObject, NSTextViewDelegate {
+    private let failure: RenameRollbackError
+    private let alert = NSAlert()
+    private let paths = NSTextView()
+
+    init(_ failure: RenameRollbackError) {
+        self.failure = failure
+        super.init()
+        alert.alertStyle = .warning
+        alert.messageText = "重命名失败，\(failure.unrestored.count) 项未能恢复原名"
+        alert.informativeText = failure.cause + "\n临时文件名以点开头。在访达中按 ⌘⇧. 可查看隐藏文件。"
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 240))
+        scroll.hasVerticalScroller = true
+        paths.frame = scroll.contentView.bounds
+        paths.isEditable = false; paths.isSelectable = true; paths.delegate = self
+        paths.isVerticallyResizable = true; paths.autoresizingMask = [.width]
+        paths.textContainer?.widthTracksTextView = true
+        paths.textContainerInset = NSSize(width: 8, height: 8)
+        scroll.documentView = paths
+        refresh()
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "关闭")
+    }
+    private func refresh() {
+        let lines = NSMutableAttributedString()
+        for item in failure.unrestored {
+            lines.append(NSAttributedString(string: "原名　" + item.original.path + "\n", attributes: [.foregroundColor: NSColor.labelColor]))
+            if let current = item.current {
+                lines.append(NSAttributedString(string: "当前位置　" + current.path + "\n", attributes: [.foregroundColor: NSColor.labelColor]))
+                lines.append(NSAttributedString(string: "在访达中显示", attributes: [.link: current, .toolTip: current.path]))
+            } else {
+                lines.append(NSAttributedString(string: "当前位置无法确认", attributes: [.foregroundColor: NSColor.systemRed]))
+            }
+            lines.append(NSAttributedString(string: "\n\n"))
+        }
+        paths.textStorage?.setAttributedString(lines)
+        paths.font = .systemFont(ofSize: 13)
+    }
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let url = link as? URL, failure.unrestored.contains(where: { $0.current == url }) else {
+            refresh()
+            return true
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        return true
+    }
+    func run() { Panels.activateIfNeeded(); alert.runModal() }
+    func renderPreview() -> NSView { alert.layout(); return alert.window.contentView! }
+}
+
+final class FileDeletionConfirmation: NSObject, NSTextViewDelegate {
     private let alert = NSAlert()
     init(files: [URL]) {
+        super.init()
         alert.alertStyle = .warning
         alert.messageText = "彻底删除 \(files.count) 项？"
-        alert.informativeText = "删除后无法从废纸篓恢复，请确认要删除以下项目。\n" + files.prefix(12).map(\.path).joined(separator: "\n") + (files.count > 12 ? "\n…共 \(files.count) 项" : "")
+        alert.informativeText = "删除后无法从废纸篓恢复，请确认要删除以下项目。"
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 470, height: min(240, 60 + CGFloat(files.count) * 24)))
+        scroll.hasVerticalScroller = true
+        let paths = NSTextView(frame: scroll.contentView.bounds)
+        paths.isEditable = false; paths.isSelectable = true; paths.delegate = self
+        paths.isVerticallyResizable = true; paths.autoresizingMask = [.width]
+        paths.textContainer?.widthTracksTextView = true
+        paths.textContainerInset = NSSize(width: 8, height: 8)
+        scroll.documentView = paths
+        let lines = NSMutableAttributedString()
+        for (index, file) in files.enumerated() {
+            if index > 0 { lines.append(NSAttributedString(string: "\n")) }
+            lines.append(NSAttributedString(string: "定位", attributes: [.link: file]))
+            lines.append(NSAttributedString(string: "　" + file.path, attributes: [.foregroundColor: NSColor.labelColor]))
+        }
+        paths.textStorage?.setAttributedString(lines)
+        paths.font = .systemFont(ofSize: 13)
+        alert.accessoryView = scroll
         alert.addButton(withTitle: "彻底删除").hasDestructiveAction = true
         alert.addButton(withTitle: "取消")
+    }
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        if let url = link as? URL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        return true
     }
     func run() -> Bool { Panels.activateIfNeeded(); return alert.runModal() == .alertFirstButtonReturn }
     func renderPreview() -> NSView { alert.layout(); return alert.window.contentView! }

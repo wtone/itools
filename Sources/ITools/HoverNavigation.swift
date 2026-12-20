@@ -76,6 +76,11 @@ struct HoverTabs: View {
     @Binding var selection: Bool
     var delay: UInt64 = 75
     var allowsHover: () -> Bool = { true }
+    @State private var previewTab: Bool?
+
+    static func clipboard(_ title: String, snippets: Binding<Bool>) -> HoverTabs {
+        HoverTabs(first: title, second: "快捷短语", selection: snippets, allowsHover: { !snippets.wrappedValue })
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -99,13 +104,17 @@ struct HoverTabs: View {
                 .lineLimit(1).frame(maxWidth: .infinity, minHeight: 21)
                 .background {
                     RoundedRectangle(cornerRadius: 5)
-                        .fill(selected ? Color(nsColor: .controlBackgroundColor) : .clear)
+                        .fill(selected ? Color(nsColor: .controlBackgroundColor) : previewTab == value ? Color.primary.opacity(0.08) : .clear)
                         .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: selected)
                 }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            if inside && !selected && !allowsHover() { previewTab = value }
+            else if previewTab == value { previewTab = nil }
+        }
         .modifier(HoverNavigation(delay: delay, allowed: !selected) {
             if allowsHover() { choose() }
         })

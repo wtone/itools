@@ -62,6 +62,18 @@ jobs:
           test "$(uname -m)" = "$ARCH"
           shasum -a 256 -c Vendor/7zip/SHA256SUMS.txt
           ./scripts/test.sh
+      - name: Test local installer and rollback on changes
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE_SHA" ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null &&
+             git diff --quiet "$BASE_SHA" HEAD -- scripts/install-local.sh scripts/install_local.py \
+               scripts/install-lifecycle.swift scripts/test-install-local.py .github/workflows/release.yml; then
+            echo "Local installer unchanged"
+          else
+            python3 scripts/test-install-local.py
+          fi
       - name: Test website on pull requests
         if: github.event_name == 'pull_request' && matrix.arch == 'arm64'
         run: |

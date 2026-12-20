@@ -16,9 +16,10 @@ struct FilesPage: View {
                 if service.working { ProgressView().controlSize(.small) }
             }
             FinderExtensionRow(preferences: menuPreferences)
-                .onAppear { menuPreferences.refreshExtension() }
+                .onAppear { menuPreferences.refreshExtension(); service.refreshFavorites() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     menuPreferences.refreshExtension()
+                    service.refreshFavorites()
                 }
             if service.selection.isEmpty {
                 EmptyState(icon: "folder.badge.gearshape", title: "让文件少绕路", detail: "选择文件或文件夹后，就能在这里使用下方工具。")
@@ -33,9 +34,13 @@ struct FilesPage: View {
                     if service.selection.count > 12 { Text("以及另外 \(service.selection.count-12) 项").font(.system(size: 11)).foregroundColor(.secondary) }
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading).instrumentSurface(radius: 12)
             }
-            if service.pendingFinderAction != nil {
+            if let prompt = service.pendingActionPrompt {
                 HStack {
-                    Text("访达请求：\(service.pendingActionTitle)").font(.system(size: 12)); Spacer()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("访达请求：\(service.pendingActionTitle)").font(.system(size: 12))
+                        Text(prompt).font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
                     Button("确认并执行") { service.executePending() }.disabled(service.working)
                     Button("取消") { service.pendingFinderAction = nil }
                 }
@@ -51,9 +56,14 @@ struct FilesPage: View {
                         } label: { Label(group.title, systemImage: group.icon) }
                         .disabled(service.selection.isEmpty && group.actions.allSatisfy(\.requiresPaths))
                     }
-                    Button("选择文件后扫描大小") { service.scanDisk() }
-                        .disabled(service.selection.isEmpty)
                 }.disabled(service.working)
+                let scope = service.scanScope
+                HStack(alignment: .top) {
+                    Button(scope.title) { service.scanDisk(preview: scope) }
+                        .disabled(service.working || scope.roots.isEmpty)
+                    Text(scope.detail).font(.caption).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
                 Text("压缩包括 ZIP / 7z、AES 加密和完整性校验。密码仅保留至退出应用。")
                     .font(.system(size: 11)).foregroundColor(.secondary)
             }
@@ -96,7 +106,9 @@ struct FilesPage: View {
                         Button(folder.lastPathComponent) { NSWorkspace.shared.open(folder) }
                         Text(folder.path).lineLimit(1).truncationMode(.middle).font(.system(size: 11)).foregroundColor(.secondary)
                         Spacer()
-                        Button("设为目标") { service.selection = [folder] }
+                        Button("选中此文件夹") { service.selection = [folder] }
+                            .disabled(service.working)
+                            .help("替换当前选择。复制或移动时仍会单独选择目的地。")
                         Button { service.removeFavorite(folder) } label: { Image(systemName: "minus.circle") }
                     }
                 }
@@ -113,6 +125,19 @@ struct MonitorPage: View {
     @ObservedObject var menuPreferences: MenuBarPreferences
     var restoreMenuPosition: (() -> Void)? = nil
     private var snapshot: MonitorSnapshot { service.snapshot }
+    var cpuValue: String {
+        snapshot.cpu.map { String(format: "%.1f%%", $0) } ?? (service.enabled ? snapshot.cpuReading : "—")
+    }
+    var memoryValue: String {
+        snapshot.memoryPercent.map { String(format: "%.1f%%", $0) } ?? (service.enabled ? "不可用" : "—")
+    }
+    var diskValue: String {
+        service.enabled || snapshot.diskPercent != nil ? snapshot.diskFreeReading : "—"
+    }
+    func rate(_ value: Double) -> String {
+        if let status = snapshot.networkStatus { return service.enabled ? status : "—" }
+        return MetricFormatting.rate(value)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             MenuBarSettingsView(preferences: menuPreferences, monitor: service, restorePosition: restoreMenuPosition)
@@ -123,20 +148,25 @@ struct MonitorPage: View {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 15) {
                     HStack {
-                        MetricView(title: "CPU", value: snapshot.cpu.map { String(format: "%.1f%%", $0) } ?? "采样中", detail: "所有核心的平均负载")
+                        MetricView(title: "CPU", value: cpuValue, detail: "所有核心的平均负载")
                         InstrumentIcon(name: "cpu", size: 42)
                     }
                     HistoryChart(values: service.cpuHistory, color: accent).frame(height: 105)
                 }.padding(20).instrumentSurface(tint: accent)
                 VStack(alignment: .leading, spacing: 15) {
                     HStack {
-                        MetricView(title: "内存", value: String(format: "%.1f%%", snapshot.memoryPercent), detail: "\(bytes(snapshot.memoryUsed)) / \(bytes(snapshot.memoryTotal))")
+                        MetricView(title: "内存", value: memoryValue,
+                                   detail: snapshot.memoryPercent != nil ? "\(bytes(snapshot.memoryUsed)) / \(bytes(snapshot.memoryTotal))" : "暂无读数")
                         InstrumentIcon(name: "memorychip", color: InterfaceStyle.cyan, size: 42)
                     }
                     HistoryChart(values: service.memoryHistory, color: InterfaceStyle.cyan).frame(height: 105)
                 }.padding(20).instrumentSurface(tint: InterfaceStyle.cyan)
             }
-            HStack { Text("最近 2 分钟").font(.system(size: 10)).foregroundColor(.secondary); Spacer(); Text("每 2 秒采样，传感器每 10 秒读取").font(.system(size: 10)).foregroundColor(.secondary) }
+            HStack {
+                Text(service.enabled ? "本轮最近 2 分钟" : "暂停前的曲线")
+                Spacer()
+                Text(service.enabled ? "每 2 秒采样，传感器每 10 秒读取" : "重新开启后从新样本开始")
+            }.font(.system(size: 10)).foregroundColor(.secondary)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 25) {
                     InstrumentIcon(name: "rectangle.3.offgrid", color: InterfaceStyle.violet, size: 42)
@@ -150,13 +180,14 @@ struct MonitorPage: View {
                 HStack(spacing: 25) {
                     MetricView(title: "CPU 温度", value: snapshot.cpuTemperature.map { String(format: "%.1f°C", $0) } ?? "不可用", detail: snapshot.cpuTemperature == nil ? "暂未读到温度" : snapshot.cpuTemperatureIsCoreMaximum ? "核心最高温度 · SMC 只读" : "SMC · 只读")
                     MetricView(title: "风扇", value: snapshot.fan.map { String(format: "%.0f", $0) } ?? "不可用", detail: "RPM" + (snapshot.fan2.map { String(format: " · 第二风扇 %.0f", $0) } ?? ""))
-                    MetricView(title: "磁盘可用", value: bytes(snapshot.diskFree), detail: "总容量 " + bytes(snapshot.diskTotal))
+                    MetricView(title: "磁盘可用", value: diskValue,
+                               detail: snapshot.diskPercent != nil ? "总容量 " + bytes(snapshot.diskTotal) : "暂无读数")
                 }
             }
             SectionBlock(title: "网络与交换空间") {
                 HStack(spacing: 25) {
-                    MetricView(title: "下载速率", value: MetricFormatting.rate(snapshot.networkAvailable ? snapshot.download : nil), detail: "物理网络接口汇总")
-                    MetricView(title: "上传速率", value: MetricFormatting.rate(snapshot.networkAvailable ? snapshot.upload : nil), detail: "排除回环与 VPN 重复计数")
+                    MetricView(title: "下载速率", value: rate(snapshot.download), detail: "物理网络接口汇总")
+                    MetricView(title: "上传速率", value: rate(snapshot.upload), detail: "排除回环与 VPN 重复计数")
                     MetricView(title: "交换空间", value: bytes(snapshot.swap), detail: "系统实际使用")
                 }
             }

@@ -70,12 +70,20 @@ public struct TranslationIdentifier {
 
 public enum LinkTools {
     public static func clean(_ input: String) -> String {
-        guard var url = URLComponents(string: input), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return input }
+        guard let url = URLComponents(string: input), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.host != nil, let question = input.firstIndex(of: "?") else { return input }
+        let end = input.firstIndex(of: "#") ?? input.endIndex
+        guard question < end else { return input }
         let tracking: Set<String> = ["fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid"]
-        let items = url.queryItems?.filter { !$0.name.lowercased().hasPrefix("utm_") && !tracking.contains($0.name.lowercased()) }
-        guard items != url.queryItems else { return input }
-        url.queryItems = (items?.isEmpty == true) ? nil : items
-        return url.string ?? input
+        let fields = input[input.index(after: question)..<end].split(separator: "&", omittingEmptySubsequences: false)
+        let kept = fields.filter { field in
+            let raw = field.prefix { $0 != "=" }
+            guard let name = raw.removingPercentEncoding?.lowercased() else { return true }
+            return !name.hasPrefix("utm_") && !tracking.contains(name)
+        }
+        guard kept.count != fields.count else { return input }
+        let query = kept.isEmpty ? "" : "?" + kept.joined(separator: "&")
+        return String(input[..<question]) + query + String(input[end...])
     }
     public static func translationURL(text: String, source: String = "auto", target: String = "zh-CN") -> URL? {
         var c = URLComponents(string: "https://translate.google.com/")!

@@ -21,7 +21,12 @@ final class ShortcutManager: ObservableObject {
     private var suspended = false
     var isEditing = false
     private var observer: AnyCancellable?
-    init() { observer = preferences.objectWillChange.sink { [weak self] in self?.objectWillChange.send() } }
+    private let hotKeys: HotKeyRegistering
+    private var registeredIDs = Set<UInt32>()
+    init(hotKeys: HotKeyRegistering = HotKeyCenter.shared) {
+        self.hotKeys = hotKeys
+        observer = preferences.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+    }
     func display(_ id: String) -> String { badge(id) ?? "未设置" }
     func badge(_ id: String) -> String? { failures[id] == nil ? hint(id) : "按键冲突" }
     func menuTitle(_ title: String, _ id: String) -> String {
@@ -31,18 +36,25 @@ final class ShortcutManager: ObservableObject {
         failures[id] == nil ? preferences.bindings[id]?.display : nil
     }
     func start() { started = true; rebuild() }
-    func stop() { started = false; HotKeyCenter.shared.stop() }
+    func stop() { started = false; unregisterBindings() }
     func suspend(_ value: Bool) { suspended = value; rebuild() }
+    private func unregisterBindings() {
+        registeredIDs.forEach(hotKeys.unregister)
+        registeredIDs.removeAll()
+    }
     private func number(_ id: String) -> UInt32 { UInt32((preferences.actions.firstIndex { $0.id == id } ?? 0) + 100) }
     private func register(_ chord: KeyChord, for id: String) -> OSStatus {
-        HotKeyCenter.shared.register(number(id), key: chord.key, modifiers: chord.carbonModifiers) { [weak self] in
+        let keyID = number(id)
+        let status = hotKeys.register(keyID, key: chord.key, modifiers: chord.carbonModifiers) { [weak self] in
             guard let self = self, !self.suspended, !self.isEditing,
                   NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil else { return }
             self.run?(id)
         }
+        if status == noErr { registeredIDs.insert(keyID) }
+        return status
     }
     func rebuild() {
-        HotKeyCenter.shared.stop()
+        unregisterBindings()
         guard started, !suspended else { return }
         var conflicts: [String: String] = [:]
         for action in preferences.actions {
@@ -61,7 +73,7 @@ final class ShortcutManager: ObservableObject {
                 let result = register(chord, for: id)
                 guard result == noErr else { return "无法注册这组按键（\(result)），请检查系统或其他应用的快捷键。原设置已保留。" }
             }
-        } else { HotKeyCenter.shared.unregister(number(id)) }
+        } else if let keyID = registeredIDs.remove(number(id)) { hotKeys.unregister(keyID) }
         preferences.set(chord, for: id); failures.removeValue(forKey: id); return nil
     }
     func reset() { preferences.reset(); rebuild() }
@@ -141,12 +153,15 @@ extension AppModel {
         if id == "capture.togglePins" { capture.togglePins(); return }
         if id.hasPrefix("capture.") || id.hasPrefix("record.") || id.hasPrefix("mark.") {
             let recording = id.hasPrefix("record.")
-            guard recording ? recordingEnabled : captureEnabled else {
-                navigate(.settings); NoticeCenter.shared.success(recording ? "请先启用录屏与录音" : "请先启用截图与标注"); return
-            }
+            if recording {
+                guard recordingEnabled else {
+                    navigate(.settings); NoticeCenter.shared.success("请先启用录屏与录音"); return
+                }
+            } else if !requireCaptureModule() { return }
             if id.hasPrefix("mark."), let tool = MarkTool(rawValue: String(id.dropFirst(5))) { navigate(.capture); capture.document.tool = tool; return }
             if id == "capture.pin" { capture.pin(); return }
             if id == "capture.temporaryPin" { capture.pin(temporary: true); return }
+            if id == "record.gif" && recorder.isActive { recorder.convertGIF(); return }
             if !["capture.full","capture.delay","record.pause","record.stop","record.region","record.full"].contains(id) { navigate(recording ? .recording : .capture) }
             switch id {
             case "capture.full": capture.capture(fullScreen: true)
@@ -173,7 +188,7 @@ extension AppModel {
         case "clipboard.next": clipboard.pasteNext()
         case "clipboard.record": clipboard.enabled.toggle()
         case "clipboard.import": navigate(.clipboard); clipboard.importHistory()
-        case "clipboard.export": navigate(.clipboard); clipboard.exportHistory()
+        case "clipboard.export": navigate(.clipboard); clipboard.chooseHistoryExport()
         case "clipboard.clear": navigate(.clipboard); clipboard.clear()
         case "monitor.toggle": monitor.enabled.toggle()
         case "files.choose": if filesEnabled { navigate(.files); files.choose() }

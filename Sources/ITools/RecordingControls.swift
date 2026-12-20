@@ -7,6 +7,8 @@ final class RecordingControls: NSObject, ObservableObject {
     static let setupSize = CGSize(width: 464, height: 164)
     static let barSize = CGSize(width: 330, height: 54)
     @Published private(set) var remaining: Int?
+    @Published private(set) var commandHint: String?
+    private var hideHint: DispatchWorkItem?
     @Published private(set) var confirming = false
     @Published private(set) var region: CGRect?
     private(set) var panel: NSPanel?
@@ -43,6 +45,7 @@ final class RecordingControls: NSObject, ObservableObject {
     private var area: CGRect? { region.flatMap { display?.globalPoints(from: $0) } }
 
     fileprivate var sourceTitle: String {
+        if let service, service.mode == .audio { return service.sourceTitle }
         if let source = service?.windowSource { return source.title }
         if let region { return "区域 · \(Int(region.width)) × \(Int(region.height))" }
         guard let screen, let index = NSScreen.screens.firstIndex(of: screen) else { return "整个屏幕" }
@@ -214,9 +217,10 @@ final class RecordingControls: NSObject, ObservableObject {
         remaining = nil
     }
 
-    func started() {
-        guard let service else { return }
+    func started(_ service: RecordingService) {
+        self.service = service
         hiddenMain = nil
+        if service.mode == .audio { showStatus(); return }
         guard let screen, let frame = floatingFrame(size: Self.barSize, visible: screen.visibleFrame) else {
             showStatus(); return
         }
@@ -225,7 +229,7 @@ final class RecordingControls: NSObject, ObservableObject {
         bar.hasShadow = false; bar.hidesOnDeactivate = false; bar.sharingType = .none
         bar.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; bar.isReleasedWhenClosed = false
         bar.isMovableByWindowBackground = service.windowSource != nil
-        bar.contentView = NSHostingView(rootView: RecordingBar(service: service, source: sourceTitle))
+        bar.contentView = NSHostingView(rootView: RecordingBar(service: service, controls: self, source: sourceTitle))
         bar.setFrame(frame, display: true)
         guard area?.intersects(bar.frame) != true else { bar.close(); showStatus(); return }
         panel = bar
@@ -244,9 +248,12 @@ final class RecordingControls: NSObject, ObservableObject {
         guard status == nil, let service else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
-        menu.addItem(withTitle: sourceTitle, action: nil, keyEquivalent: "")
-        let audio = service.microphone ? service.audioPreview.source?.name ?? "音频输入已开启" : "仅录画面"
-        menu.addItem(withTitle: "\(service.fps) fps · \(audio)", action: nil, keyEquivalent: "")
+        menu.autoenablesItems = false
+        menu.addItem(withTitle: sourceTitle, action: nil, keyEquivalent: "").isEnabled = false
+        if service.mode != .audio {
+            let audio = service.microphone ? service.audioPreview.source?.name ?? "音频输入已开启" : "仅录画面"
+            menu.addItem(withTitle: "\(service.fps) fps · \(audio)", action: nil, keyEquivalent: "").isEnabled = false
+        }
         menu.addItem(.separator())
         let pause = menu.addItem(withTitle: "", action: #selector(toggle), keyEquivalent: "")
         pause.target = self; pauseItem = pause
@@ -260,19 +267,34 @@ final class RecordingControls: NSObject, ObservableObject {
     }
     @objc private func toggle() { service?.pauseResume() }
     @objc private func stop() { service?.stop() }
+    func showGIFRestriction() {
+        hideHint?.cancel()
+        commandHint = "录制保存后再转 GIF"
+        updateStatus()
+        let hide = DispatchWorkItem { [weak self] in
+            self?.commandHint = nil
+            self?.updateStatus()
+        }
+        hideHint = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: hide)
+    }
     func updateStatus() {
         guard let service, let button = status?.button else { return }
         let paused = service.state == .paused
-        button.title = (paused ? "Ⅱ " : "● ") + service.elapsedLabel
+        let changing = service.state == .pausing || service.state == .resuming
+        let prefix = changing ? service.state.rawValue + " " : (paused ? "Ⅱ " : "● ")
+        button.title = prefix + service.elapsedLabel + (commandHint.map { " · " + $0 } ?? "")
         button.toolTip = "\(sourceTitle) · \(service.state.rawValue)\n" + service.controlHint("停止并保存", "record.stop")
         button.setAccessibilityLabel("\(sourceTitle) · \(service.state.rawValue) · \(service.elapsedLabel)")
-        let action = service.controlHint(paused ? "继续录制" : "暂停录制", "record.pause")
+        pauseItem?.isEnabled = !changing
+        let action = changing ? service.state.rawValue : service.controlHint(paused ? "继续录制" : "暂停录制", "record.pause")
         if pauseItem?.title != action {
             pauseItem?.title = action
             pauseItem?.image = NSImage(systemSymbolName: paused ? "play.circle" : "pause.circle", accessibilityDescription: nil)
         }
     }
     func dismiss(restore: Bool = false) {
+        hideHint?.cancel(); hideHint = nil; commandHint = nil
         NotificationCenter.default.removeObserver(self)
         removeSetup()
         if let status { NSStatusBar.system.removeStatusItem(status); self.status = nil }
@@ -336,6 +358,7 @@ struct RecordingSetup: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var hint: String {
+        if let hint = controls.commandHint { return hint }
         if controls.region != nil && !controls.confirming { return "方向键微调 · ⌘ 扩大 · ⇧ 缩小" }
         if let keys = service.shortcut("record.stop") { return "录制时按 \(keys) 停止并保存" }
         return controls.hasFloatingBar ? "录制时用浮条暂停或停止" : "录制时用菜单栏暂停或停止"
@@ -436,6 +459,7 @@ struct RecordingLevelView: View {
 
 private struct RecordingBar: View {
     @ObservedObject var service: RecordingService
+    @ObservedObject var controls: RecordingControls
     let source: String
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var visible = false
@@ -446,9 +470,9 @@ private struct RecordingBar: View {
                 HStack(spacing: 6) {
                     Circle().fill(paused ? RecordingColors.amber : RecordingColors.coral).frame(width: 8, height: 8)
                     Text(service.elapsedLabel).font(.system(size: 15, weight: .semibold)).monospacedDigit()
-                    if paused { Text("已暂停").font(.system(size: 11)).foregroundColor(RecordingColors.amber) }
+                    if paused || service.state == .pausing || service.state == .resuming { Text(service.state.rawValue).font(.system(size: 11)).foregroundColor(RecordingColors.amber) }
                 }
-                Text(source).lineLimit(1).truncationMode(.middle)
+                Text(controls.commandHint ?? source).lineLimit(1).truncationMode(.middle)
                     .font(.system(size: 11)).foregroundColor(CaptureStyle.tool)
             }.frame(maxWidth: .infinity, alignment: .leading).help(source)
             Image(systemName: service.microphone ? "mic.fill" : "mic.slash")
@@ -458,7 +482,7 @@ private struct RecordingBar: View {
             Divider().frame(height: 20)
             RecordingButton(title: paused ? "继续" : "暂停", symbol: paused ? "play.fill" : "pause.fill", tone: .accent) {
                 service.pauseResume()
-            }.help(service.controlHint(paused ? "继续录制" : "暂停录制", "record.pause"))
+            }.disabled(service.state != .recording && !paused).help(service.controlHint(paused ? "继续录制" : "暂停录制", "record.pause"))
             RecordingButton(title: "停止", symbol: "stop.fill", tone: .record) { service.stop() }
                 .help(service.controlHint("停止并保存", "record.stop"))
         }.padding(.horizontal, 12).frame(maxWidth: .infinity, maxHeight: .infinity)

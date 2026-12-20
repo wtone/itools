@@ -1,7 +1,109 @@
 import AppKit
 import IToolsCore
+import SwiftUI
 
 enum MenuBarRenderingSmokeChecks {
+    static func verifyMetricReordering(destination: URL) throws {
+        let suite = "itools.monitor.order." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = MenuBarPreferences(defaults: defaults)
+        let monitor = MonitorService(defaults: defaults)
+        for metric in [MenuBarMetric.cpu, .memory, .network] { preferences.set(metric, enabled: true) }
+        var announcements = [String]()
+        let preview = MenuBarMetricPreview(preferences: preferences, metric: .network,
+            reading: .make(.network, snapshot: monitor.snapshot, running: true),
+            announce: { announcements.append($0) })
+        preview.moveCommand(.right)
+        preview.moveCommand(.left)
+        preview.moveCommand(.left)
+        preview.moveCommand(.left)
+        let wanted: [MenuBarMetric] = [.network, .cpu, .memory]
+        guard preferences.visibleMetrics == wanted,
+              announcements == ["网速，第 2 项，共 3 项", "网速，第 1 项，共 3 项"] else {
+            throw UserFacingError("Smoke: keyboard movement did not skip hidden metrics, announce positions or stop at boundaries")
+        }
+        preview.adjust(.increment)
+        guard preferences.visibleMetrics == [.cpu, .network, .memory], announcements.last == "网速，第 2 项，共 3 项" else {
+            throw UserFacingError("Smoke: accessibility increment did not move the metric later")
+        }
+        preview.adjust(.decrement)
+        preferences.set(.network, enabled: false)
+        preview.adjust(.increment)
+        let restarted = MenuBarPreferences(defaults: defaults)
+        guard restarted.visibleMetrics == [.cpu, .memory], announcements.count == 4 else {
+            throw UserFacingError("Smoke: hidden metric was movable or its setting failed to reload")
+        }
+        restarted.set(.network, enabled: true)
+        guard restarted.visibleMetrics == wanted, MenuBarPreferences(defaults: defaults).visibleMetrics == wanted else {
+            throw UserFacingError("Smoke: toggling or relaunch changed the adjusted metric order")
+        }
+        try ShortcutSmokeChecks.export(MenuBarSettingsView(preferences: restarted, monitor: monitor),
+                                       size: NSSize(width: 670, height: 640), name: "menu-metric-order", destination: destination)
+        print("PASS: keyboard and accessibility move visible metrics, announce positions, respect edges and retain order across toggles and reload")
+    }
+
+    static func verifySampling(destination: URL) throws {
+        let suite = "itools.monitor.display." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = MonitorService(defaults: defaults)
+        let preferences = MenuBarPreferences(defaults: defaults, persistChanges: false)
+        let page = MonitorPage(service: monitor, menuPreferences: preferences)
+        func check(_ expected: String) throws {
+            let snapshot = monitor.snapshot
+            for metric in [MenuBarMetric.cpu, .network] {
+                let reading = MenuBarReading.make(metric, snapshot: snapshot, running: monitor.enabled)
+                let width = MenuBarMonitor.imageWidth(for: metric)
+                let image = MenuBarMonitor.image(for: reading, width: width, metric: metric)
+                guard reading.top == expected, reading.bottom == metric.label,
+                      reading.tooltip.contains(monitor.enabled ? expected : "监控已暂停"),
+                      image.size.width == width, image.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil else {
+                    throw UserFacingError("Smoke: wrong \(metric.title) menu bar state for \(expected)")
+                }
+            }
+        }
+        for sampling in [true, false] {
+            let expected = sampling ? "采样中" : "不可用"
+            monitor.snapshot = MonitorSnapshot(cpuSampling: sampling, networkSampling: sampling)
+            try check(expected)
+            guard page.cpuValue == expected, page.rate(0) == expected,
+                  monitor.snapshot.cpuReading == expected, monitor.snapshot.networkStatus == expected else {
+                throw UserFacingError("Smoke: CPU and network waiting or unavailable states diverged")
+            }
+            let host = NSHostingView(rootView: QuickStatusCards(monitor: monitor, navigate: { _ in })
+                .padding(12).frame(width: 390, height: 380).background(InterfaceStyle.canvas))
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 390, height: 380),
+                                  styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw UserFacingError("Smoke: monitor cards did not render") }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let name = sampling ? "monitor-sampling.png" : "monitor-unavailable.png"
+            try rep.representation(using: .png, properties: [:])!.write(to: destination.appendingPathComponent(name))
+        }
+        var valid = MonitorSnapshot()
+        valid.cpu = 25; valid.networkAvailable = true; valid.download = 1_000_000
+        monitor.snapshot = valid
+        let network = MenuBarReading.make(.network, snapshot: valid, running: true)
+        guard network.top == "↑ 0 B/s", network.bottom == "↓ 1.0 MB/s", valid.networkStatus == nil,
+              MenuBarReading.make(.cpu, snapshot: valid, running: true).top == "25%" else {
+            throw UserFacingError("Smoke: valid CPU, zero upload or live download mislabeled")
+        }
+        monitor.enabled = false
+        try check("—")
+        guard page.cpuValue == "25.0%", page.rate(valid.download) == "1.0 MB/s" else {
+            throw UserFacingError("Smoke: paused monitor page lost its last readings")
+        }
+        monitor.snapshot = MonitorSnapshot(cpuSampling: true, networkSampling: true)
+        guard page.cpuValue == "—", page.rate(0) == "—" else {
+            throw UserFacingError("Smoke: paused monitor still reported sampling")
+        }
+        print("PASS: monitor page, quick cards and menu bar distinguish sampling, unavailable, zero traffic and paused last readings")
+    }
+
     static func run(destination: URL) throws {
         func firstInk(_ bitmap: NSBitmapImageRep, rows: Range<Int>) -> Int? {
             for x in 0..<bitmap.pixelsWide {

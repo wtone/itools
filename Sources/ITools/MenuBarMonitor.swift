@@ -3,6 +3,23 @@ import Combine
 import SystemBridge
 import IToolsCore
 
+extension MonitorSnapshot {
+    var cpuReading: String {
+        if let cpu { return MetricFormatting.percent(cpu) }
+        return cpuSampling ? "采样中" : "不可用"
+    }
+    var memoryReading: String { memoryPercent.map { MetricFormatting.percent($0) } ?? "不可用" }
+    var diskReading: String { diskPercent.map { MetricFormatting.percent($0) } ?? "不可用" }
+    var diskFreeReading: String {
+        guard let diskFree, diskPercent != nil else { return "不可用" }
+        return diskFree == 0 ? "0 B" : bytes(diskFree)
+    }
+    var networkStatus: String? {
+        if networkAvailable { return nil }
+        return networkSampling ? "采样中" : "不可用"
+    }
+}
+
 struct MenuBarReading {
     let top: String
     let bottom: String
@@ -12,16 +29,17 @@ struct MenuBarReading {
         let value: String
         var detail = metric.detail
         switch metric {
-        case .cpu: value = MetricFormatting.percent(s.cpu)
-        case .memory: value = MetricFormatting.percent(s.memoryAvailable ? s.memoryPercent : nil)
+        case .cpu: value = s.cpuReading
+        case .memory: value = s.memoryReading
         case .gpu:
             value = MetricFormatting.percent(s.gpu)
             detail = s.gpuDevices.isEmpty ? "当前显卡驱动未提供可用的使用率" : s.gpuDevices.joined(separator: "\n")
-        case .disk: value = MetricFormatting.percent(MetricFormatting.diskPercent(free: s.diskFree, total: s.diskTotal))
+        case .disk: value = s.diskReading
         case .network:
-            return .init(top: "↑ " + MetricFormatting.rate(s.networkAvailable ? s.upload : nil),
-                         bottom: "↓ " + MetricFormatting.rate(s.networkAvailable ? s.download : nil),
-                         tooltip: "网速\n上传：\(MetricFormatting.rate(s.networkAvailable ? s.upload : nil))\n下载：\(MetricFormatting.rate(s.networkAvailable ? s.download : nil))\n物理网络接口汇总；点击打开 iTools 快捷面板。")
+            if let status = s.networkStatus { value = status; break }
+            let upload = MetricFormatting.rate(s.upload), download = MetricFormatting.rate(s.download)
+            return .init(top: "↑ " + upload, bottom: "↓ " + download,
+                         tooltip: "网速\n上传：\(upload)\n下载：\(download)\n物理网络接口汇总；点击打开 iTools 快捷面板。")
         case .temperature:
             value = s.cpuTemperature.map { String(format: "%.0f°", $0) } ?? "—"
             detail = s.cpuTemperatureIsCoreMaximum ? "已读取的 CPU 核心最高温度 · SMC 只读" : "CPU 温度 · SMC 只读"
@@ -146,7 +164,8 @@ final class MenuBarMonitor {
         statusItem.button?.image = combined; statusItem.button?.title = ""
         statusItem.button?.imagePosition = .imageOnly; statusItem.button?.toolTip = nil
         statusItem.button?.setAccessibilityLabel(metrics.isEmpty ? "iTools 工具箱" : "iTools 系统指标")
-        statusItem.button?.setAccessibilityValue(metrics.map { "\($0.title)：\(readings[$0]!.top) \(readings[$0]!.bottom)" }.joined(separator: "，"))
+        let values = metrics.map { "\($0.title)：\(readings[$0]!.top) \(readings[$0]!.bottom)" }.joined(separator: "，")
+        statusItem.button?.setAccessibilityValue(running || metrics.isEmpty ? values : "监控已暂停，" + values)
         var x: CGFloat = 0
         var columns = metrics.map { metric -> MenuBarMetricsView.Column in
             let width = Self.imageWidth(for: metric)

@@ -117,6 +117,29 @@ final class AppUpdateWindow: NSObject, ObservableObject, NSWindowDelegate {
     }
 }
 
+extension AppUpdateWindow {
+    static func verifyReleasePreview(destination: URL) throws {
+        // Model the v0.19.1 example from the release guide without contacting GitHub or opening a DMG.
+        let notes = """
+            默认按 ⌃⌥空格打开快捷面板，点「编辑」就能把常用工具拖到第一排。升级会保留自定义排序。默认布局的第二项改为录屏。
+
+            ## 下载和安装
+
+            1. 从苹果菜单打开「关于本机」查看芯片。M 系列下载以 `arm64.dmg` 结尾的文件，Intel 选 `x86_64.dmg`。需 macOS 12 或更新版本。
+            """
+        let updater = AppUpdateWindow(version: "0.19.0")
+        let update = AppUpdate(version: "0.19.1", notes: notes)!
+        let example = destination.appendingPathComponent(update.fileName)
+        for (name, phase) in [("available", Phase.available(update)), ("ready", Phase.ready(example))] {
+            updater.phase = phase
+            let preview = AppUpdateView(updater: updater).background(Color(nsColor: .windowBackgroundColor))
+            try ShortcutSmokeChecks.export(preview, size: NSSize(width: 460, height: 332),
+                                           name: "update-" + name, destination: destination)
+        }
+        print("PASS: rendered offline update summary and verified-installer guidance")
+    }
+}
+
 private struct AppUpdateView: View {
     @ObservedObject var updater: AppUpdateWindow
 
@@ -148,7 +171,11 @@ private struct AppUpdateView: View {
             case .downloading(let update):
                 progress("正在下载并校验 " + update.fileName + "…")
             case .ready(let url):
-                message("已下载并通过 SHA‑256 校验", detail: "发布包使用临时签名，替换后可能需要重新授权。退出旧版，再将 iTools 拖到「应用程序」替换并重新打开。若提示 Apple 无法验证，先点「完成」。")
+                message("已下载并通过 SHA‑256 校验", detail: """
+                    点「打开安装包」。右键点击菜单栏的「i」图标或监控数字，选择「退出 iTools」。只关闭窗口，旧版仍会运行。
+                    将 iTools 拖到「应用程序」替换，再从那里打开。
+                    发布包使用临时签名，替换后可能需要重新授权。若提示 Apple 无法验证，先点「完成」。
+                    """)
                 HStack(spacing: 16) {
                     Link("首次打开与授权图解 ↗", destination: URL(string: "https://wtone.github.io/itools/#install")!)
                     Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.link)

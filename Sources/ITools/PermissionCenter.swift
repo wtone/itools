@@ -35,6 +35,28 @@ private final class PermissionPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+struct PermissionLocation {
+    let application: URL
+    let isInstaller: Bool
+
+    init(application: URL, volume: URL?, name: String?, readOnly: Bool, applicationsLink: String?) {
+        self.application = application
+        // Match the read-only release image layout, not every app outside /Applications.
+        isInstaller = readOnly && name?.hasPrefix("iTools ") == true && applicationsLink == "/Applications"
+            && application.lastPathComponent == "iTools.app"
+            && application.deletingLastPathComponent().standardizedFileURL.path == volume?.standardizedFileURL.path
+    }
+
+    static var current: Self {
+        let app = Bundle.main.bundleURL
+        let values = try? app.resourceValues(forKeys: [.volumeURLKey, .volumeIsReadOnlyKey, .volumeNameKey])
+        let readOnly = values?.volumeIsReadOnly == true
+        let link = app.deletingLastPathComponent().appendingPathComponent("Applications")
+        let target = readOnly ? (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) : nil
+        return Self(application: app, volume: values?.volume, name: values?.volumeName, readOnly: readOnly, applicationsLink: target)
+    }
+}
+
 // Only reversible navigation and a new user-confirmed selection can follow a grant.
 enum PermissionReturn: String {
     case select, text, capture, recording, audio, clipboard, layout, files, tools, lock
@@ -95,6 +117,8 @@ enum PermissionReturn: String {
 final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = PermissionCenter()
     let signing = SigningDiagnostics()
+    let location: PermissionLocation
+    weak var shortcuts: ShortcutManager?
     @Published private(set) var accessibility = false
     @Published private(set) var eventPosting = false
     @Published private(set) var screen = false
@@ -102,7 +126,13 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var kind = PermissionKind.accessibility
     @Published private(set) var operation = ""
     @Published private(set) var feedback = ""
-    @Published private(set) var nextStep: PermissionReturn?
+    @Published private(set) var requestedStep: PermissionReturn?
+    private var afterRestart = false
+    var nextStep: PermissionReturn? {
+        // System Settings might be frontmost after a restart. Never start a new selection there.
+        if afterRestart && (requestedStep == .select || requestedStep == .text) { return .capture }
+        return requestedStep
+    }
     private var originalApp: NSRunningApplication?
     var onContinue: ((PermissionReturn, NSRunningApplication?) -> Void)?
     private(set) var visitingSettings = false {
@@ -123,7 +153,8 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     var readStatus: () -> (Bool, Bool, Bool, AVAuthorizationStatus) = {
         (AXIsProcessTrusted(), CGPreflightPostEventAccess(), CGPreflightScreenCaptureAccess(), AVCaptureDevice.authorizationStatus(for: .audio))
     }
-    override init() {
+    init(location: PermissionLocation = .current) {
+        self.location = location
         super.init()
         refresh()
         observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -143,6 +174,8 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     private var needsAppInList: Bool {
         (kind == .screen && !screen) || (kind == .accessibility && !accessibility)
     }
+    var reviewInstallation: Bool { location.isInstaller && needsAppInList }
+    var canOpenSettingsDirectly: Bool { needsAppInList && !reviewInstallation }
     func didReturnToApp() {
         refresh()
         if visitingSettings {
@@ -150,13 +183,17 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
             presentGuide()
         } else if panel?.isVisible == true { panel?.makeKeyAndOrderFront(nil) }
     }
-    func show(_ kind: PermissionKind, operation: String = "", next: PermissionReturn? = nil,
-              afterRestart: Bool = false, openIfNeeded: Bool = false) {
-        // After a relaunch the foreground app may be System Settings, not the previous target.
-        nextStep = afterRestart && (next == .select || next == .text) ? .capture : next
-        originalApp = next == nil || afterRestart ? nil : AppFocus.shared.captureFrontmost()
+    func prepare(_ kind: PermissionKind, operation: String, next: PermissionReturn?, afterRestart: Bool) {
+        self.afterRestart = afterRestart
+        requestedStep = next
+        originalApp = nil
         visitingSettings = false
         self.kind = kind; self.operation = operation; feedback = ""; refresh()
+    }
+    func show(_ kind: PermissionKind, operation: String = "", next: PermissionReturn? = nil,
+              afterRestart: Bool = false, openIfNeeded: Bool = false) {
+        prepare(kind, operation: operation, next: next, afterRestart: afterRestart)
+        if next != nil && !afterRestart { originalApp = AppFocus.shared.captureFrontmost() }
         if panel == nil {
             let window = PermissionPanel(contentRect: NSRect(origin: .zero, size: PermissionHelpView.size), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "iTools · 权限与运行状态"; window.isReleasedWhenClosed = false
@@ -168,7 +205,7 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
             window.contentView = NSHostingView(rootView: PermissionHelpView(center: self))
             panel = window
         }
-        if openIfNeeded && needsAppInList { openSettings() }
+        if openIfNeeded && canOpenSettingsDirectly { openSettings() }
         else { preparePresentation?(); presentGuide() }
     }
     private func presentGuide() {
@@ -186,7 +223,7 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
         onContinue?(step, target)
     }
     private func clearRequest() {
-        visitingSettings = false; nextStep = nil; originalApp = nil
+        visitingSettings = false; requestedStep = nil; originalApp = nil
         timer?.invalidate(); timer = nil
     }
     func close() { panel?.orderOut(nil); clearRequest() }
@@ -233,7 +270,7 @@ final class PermissionCenter: NSObject, ObservableObject, NSWindowDelegate {
     }
     func revealApplication() {
         visitingSettings = true; panel?.orderOut(nil); timer?.invalidate(); timer = nil
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        NSWorkspace.shared.activateFileViewerSelecting([location.application])
     }
     var windowForChecks: NSWindow? { panel }
     deinit { timer?.invalidate(); if let observer = observer { NotificationCenter.default.removeObserver(observer) } }
@@ -248,6 +285,7 @@ struct PermissionHelpView: View {
     private var permission: String { english ? center.kind.englishTitle : center.kind.systemTitle }
     private var restricted: Bool { center.kind == .microphone && center.microphone == .restricted }
     var mainAction: String? {
+        if center.reviewInstallation { return copy("在访达中显示", "Show in Finder") }
         if center.allowed, let next = center.nextStep { return next.button(english: english) }
         if restricted { return nil }
         if center.kind == .microphone && center.microphone == .notDetermined {
@@ -257,10 +295,13 @@ struct PermissionHelpView: View {
     }
 
     private var purpose: String {
+        if center.reviewInstallation {
+            return copy("你正在从安装镜像运行 iTools。先安装再授权，避免给镜像中的副本授权。", "iTools is running from the disk image. Install it first so you grant access to the installed copy.")
+        }
         if restricted { return copy("这台 Mac 限制了麦克风访问。请联系管理员。", "Microphone access is restricted. Contact your Mac administrator.") }
         switch center.kind {
         case .screen:
-            switch center.nextStep {
+            switch center.requestedStep {
             case .select, .capture: return copy("截图需要读取屏幕画面，框选时无需打开麦克风。", "Screenshots need access to your display. The microphone can stay off.")
             case .text: return copy("屏幕取字需要读取你框选的画面。", "Text recognition needs to capture the area you select.")
             case .recording: return copy("录屏需要读取屏幕画面，录制声音可另行选择。", "Screen recording needs access to your display. Audio is optional.")
@@ -281,6 +322,13 @@ struct PermissionHelpView: View {
 
     var steps: [String] {
         if center.allowed || restricted { return [] }
+        if center.reviewInstallation {
+            return [
+                copy("点「在访达中显示」，把 iTools.app 拖到「应用程序」。", "Click Show in Finder and drag iTools.app to Applications."),
+                copy("右键点击菜单栏的「i」或监控数字，选择「退出 iTools」。", "Right-click the iTools icon or metrics in the menu bar and choose 退出 iTools (Quit)."),
+                copy("在访达按 ⇧⌘A，打开「应用程序」里的 iTools，再使用刚才的功能并授权。", "In Finder, press ⇧⌘A and open iTools from Applications. Try the feature again to grant access.")
+            ]
+        }
         if center.kind == .microphone && center.microphone == .notDetermined {
             return [copy("点下方「请求麦克风权限」。", "Choose Request microphone access below."),
                     copy("在 macOS 弹窗中点「允许」，再回到 iTools。", "Choose Allow in the macOS prompt, then return to iTools.")]
@@ -315,8 +363,21 @@ struct PermissionHelpView: View {
         return [path, enable, copy("按系统提示重新打开，或切回 iTools 自动检测。", "Reopen iTools if prompted, or return for an automatic check.")]
     }
 
-    private var hint: String? {
+    var hint: String? {
+        if center.reviewInstallation { return nil }
         if center.allowed {
+            if center.requestedStep == .text && center.nextStep == .capture {
+                let action = "quick.ocr"
+                let menu = copy("右键点击菜单栏的「i」或监控数字，选择「屏幕文字识别」。无需先保存截图。",
+                                "Right-click the iTools icon or metrics in the menu bar and choose 屏幕文字识别 (Recognize Text). No saved screenshot is needed.")
+                if let key = center.shortcuts?.hint(action) {
+                    return copy("切回原窗口后按 \(key) 框选文字。也可以", "Switch back to the original window and press \(key) to select text. Alternatively, use the menu bar. ") + menu
+                }
+                let reason = center.shortcuts?.failures[action] == nil
+                    ? copy("屏幕取字快捷键未设置。", "No shortcut is set. ")
+                    : copy("屏幕取字快捷键冲突。", "The shortcut is in use. ")
+                return reason + copy("切回原窗口后，", "Switch back to the original window. ") + menu
+            }
             switch center.nextStep {
             case .select, .text: return copy("点下方按钮后，拖动选择要读取的区域。", "Continue below, then drag to select an area.")
             case .recording, .audio: return copy("返回设置后，请手动开始录制。", "Start recording manually when you return to settings.")
@@ -338,7 +399,7 @@ struct PermissionHelpView: View {
     private var recovery: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(copy("核对当前运行的 iTools", "Check the running copy of iTools") + " · " + AppBuild.title).fontWeight(.semibold)
-            Text(Bundle.main.bundleURL.path).textSelection(.enabled).font(.system(size: 12, design: .monospaced))
+            Text(center.location.application.path).textSelection(.enabled).font(.system(size: 12, design: .monospaced))
             if !english {
                 Text(center.signing.identity.kind.rawValue + " · " + center.signing.comparison.rawValue)
                     .foregroundColor(center.signing.comparison == .changed ? .orange : .secondary)
@@ -370,7 +431,7 @@ struct PermissionHelpView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if troubleshooting && center.kind != .automation {
+                    if troubleshooting && center.kind != .automation && !center.reviewInstallation {
                         recovery
                     } else {
                         if !steps.isEmpty {
@@ -410,7 +471,9 @@ struct PermissionHelpView: View {
             }
             if !center.feedback.isEmpty { Text(center.feedback).foregroundColor(.red) }
             HStack(spacing: 12) {
-                if !center.allowed && !restricted && center.kind != .automation {
+                if center.reviewInstallation {
+                    Button(copy("仍要打开系统设置", "Open System Settings anyway")) { center.openSettings() }.buttonStyle(.link)
+                } else if !center.allowed && !restricted && center.kind != .automation {
                     Button(troubleshooting ? copy("返回授权步骤", "Back to steps") : copy("找不到应用或开关已开启？", "Missing or already enabled?")) {
                         troubleshooting.toggle()
                     }.buttonStyle(.link)
@@ -418,7 +481,11 @@ struct PermissionHelpView: View {
                 Spacer()
                 Button(copy("关闭", "Close")) { center.close() }.keyboardShortcut(.cancelAction)
                 if let title = mainAction {
-                    if center.allowed && center.nextStep != nil {
+                    if center.reviewInstallation {
+                        Button(title) { center.revealApplication() }
+                            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                            .accessibilityIdentifier("permission.reveal")
+                    } else if center.allowed && center.nextStep != nil {
                         Button(title) { center.continueTask() }
                             .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                             .accessibilityIdentifier("permission.continue")

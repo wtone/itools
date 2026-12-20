@@ -1,12 +1,32 @@
 import SwiftUI
 import AppKit
 
+struct RecordingTargetSelection {
+    var target: RecordingTarget?
+    var query = ""
+    private var chosen = false
+    var allowsHover: Bool { !chosen && query.isEmpty }
+
+    mutating func choose(_ choice: RecordingTarget) {
+        target = choice
+        chosen = true
+    }
+    mutating func modeChanged(to mode: RecordingMode) {
+        chosen = false
+        query = ""
+        if mode == .audio || mode == .region || (mode == .window) != (target?.window != nil) { target = nil }
+    }
+    mutating func restore(_ previous: String?, from choices: [RecordingTarget]) {
+        target = choices.first { $0.id == previous }
+    }
+}
+
 struct RecordingTargetPicker: View {
     let mode: RecordingMode
-    @Binding var target: RecordingTarget?
+    @Binding var selection: RecordingTargetSelection
     @State private var choices: [RecordingTarget] = []
     @State private var revision = 0
-    @State private var query = ""
+    private var query: String { selection.query }
     @State private var loading = false
     @State private var message: String?
     @State private var needsPermission = false
@@ -24,7 +44,7 @@ struct RecordingTargetPicker: View {
                     Text("\(results.count)").font(.system(size: 11, weight: .medium)).foregroundColor(InterfaceStyle.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 2).background(.primary.opacity(0.06), in: Capsule())
                 }
-                if mode == .window, let selected = target?.window {
+                if mode == .window, let selected = selection.target?.window {
                     Label(selected.title, systemImage: "checkmark.circle.fill")
                         .lineLimit(1).truncationMode(.middle).foregroundColor(accent).help(selected.title).layoutPriority(-1)
                 } else if results.count > 3 {
@@ -33,8 +53,8 @@ struct RecordingTargetPicker: View {
                 }
                 Spacer(minLength: 0)
                 if mode == .window && !choices.isEmpty {
-                    TextField("搜索应用或窗口", text: $query).textFieldStyle(.roundedBorder).frame(width: 175)
-                        .onChange(of: query) { _ in target = nil; rememberedWindow = nil }
+                    TextField("搜索应用或窗口", text: $selection.query).textFieldStyle(.roundedBorder).frame(width: 175)
+                        .onChange(of: query) { _ in selection.target = nil; rememberedWindow = nil }
                 }
                 Button { revision += 1 } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .disabled(loading).fixedSize().help("刷新可录制内容和缩略图")
@@ -52,7 +72,7 @@ struct RecordingTargetPicker: View {
                         }
                     }.foregroundColor(InterfaceStyle.secondary)
                 } else {
-                    RecordingTargetStrip(choices: results, target: $target, revision: revision)
+                    RecordingTargetStrip(choices: results, selection: $selection, revision: revision)
                 }
             }.frame(height: 166)
         }
@@ -66,19 +86,19 @@ struct RecordingTargetPicker: View {
     }
 
     @MainActor private func refresh() async {
-        let previous = target?.id
+        let previous = selection.target?.id
         message = nil; needsPermission = false
         if mode == .display {
             choices = RecordingTarget.displays()
-            if let previous, target?.window == nil {
-                target = choices.first { $0.id == previous }
+            if let previous, selection.target?.window == nil {
+                selection.restore(previous, from: choices)
             } else if revision == 0 {
-                target = choices.first { $0.displayID == CGMainDisplayID() }
+                selection.target = choices.first { $0.displayID == CGMainDisplayID() }
             }
             if choices.isEmpty { message = "没有连接的显示器" }
         } else {
-            if let previous, target?.window != nil { rememberedWindow = previous }
-            target = nil
+            if let previous, selection.target?.window != nil { rememberedWindow = previous }
+            selection.target = nil
             loading = true
             do {
                 guard #available(macOS 12.3, *) else { throw UserFacingError("应用窗口录制需要 macOS 12.3 或更高版本。") }
@@ -89,10 +109,10 @@ struct RecordingTargetPicker: View {
                 let windows = try await RecordingWindowSource.available()
                 guard !Task.isCancelled else { return }
                 choices = windows.compactMap(RecordingTarget.application)
-                target = matches.first { $0.id == rememberedWindow }
+                selection.restore(rememberedWindow, from: matches)
             } catch {
                 guard !Task.isCancelled else { return }
-                target = nil; choices = []; message = error.localizedDescription
+                selection.target = nil; choices = []; message = error.localizedDescription
             }
             rememberedWindow = nil; loading = false
         }
@@ -101,7 +121,8 @@ struct RecordingTargetPicker: View {
 
 struct RecordingTargetStrip: View {
     let choices: [RecordingTarget]
-    @Binding var target: RecordingTarget?
+    @Binding var selection: RecordingTargetSelection
+    private var target: RecordingTarget? { selection.target }
     let revision: Int
     @State private var host = RecordingPreviewHost.Anchor()
 
@@ -117,7 +138,7 @@ struct RecordingTargetStrip: View {
                     LazyHStack(spacing: gap) {
                         ForEach(choices) { choice in
                             RecordingTargetTile(choice: choice, selected: target?.id == choice.id, revision: revision, host: host) {
-                                target = choice
+                                selection.choose(choice)
                             }
                             .frame(width: width, height: overflow ? 150 : 166)
                             .id(choice.id)

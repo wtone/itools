@@ -179,7 +179,11 @@ final class AppFocus {
     }
     deinit { if let observer = observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) } }
 }
-final class HotKeyCenter {
+protocol HotKeyRegistering: AnyObject {
+    func register(_ id: UInt32, key: UInt32, modifiers: UInt32, action: @escaping () -> Void) -> OSStatus
+    func unregister(_ id: UInt32)
+}
+final class HotKeyCenter: HotKeyRegistering {
     static let shared = HotKeyCenter()
     private var handler: EventHandlerRef?
     private var refs: [UInt32: EventHotKeyRef] = [:]

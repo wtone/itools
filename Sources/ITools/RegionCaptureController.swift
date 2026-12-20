@@ -148,25 +148,21 @@ final class RegionCaptureController {
                 if !event.isARepeat && !view.canvas.imageText.dismiss() { self.cancel() }
                 return nil
             }
-            if view.handleCaptureShortcut(event) { return nil }
-            if event.keyCode == 36 || event.keyCode == 76 {
-                if view.selection != nil { view.onComplete?(.saveAndCopy) }
-                return nil
-            }
-            return event
+            return view.handleCaptureShortcut(event) ? nil : event
         }
     }
 
     static func makeWindows(displays: [CaptureDisplayGeometry], snapshots: [CGImage], allowScrolling: Bool = true) -> [SelectionWindow] {
         guard displays.count == snapshots.count else { return [] }
-        return zip(displays, snapshots).map { display, snapshot in
+        return zip(displays, snapshots).enumerated().map { index, pair in
+            let (display, snapshot) = pair
             let window = SelectionWindow(contentRect: display.frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.level = .screenSaver; window.isOpaque = false; window.backgroundColor = .clear
             window.hasShadow = false; window.isReleasedWhenClosed = false; window.sharingType = .none
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.acceptsMouseMovedEvents = true
             window.title = "区域截图工作区"
-            let view = RegionCaptureWorkspace(display: display, snapshot: snapshot, allowScrolling: allowScrolling)
+            let view = RegionCaptureWorkspace(display: display, snapshot: snapshot, allowScrolling: allowScrolling, screenNumber: index + 1)
             window.contentView = view; window.makeFirstResponder(view)
             return window
         }
@@ -230,15 +226,33 @@ final class RegionCaptureWorkspace: NSView {
     fileprivate enum SpaceAction { case pin, move }
     fileprivate var spaceAction: SpaceAction?
     var spaceToMove: Bool { spaceAction != nil }
-    var windowPickMode = false { didSet { clearHover() } }
+    var windowPickMode = false {
+        didSet {
+            clearHover()
+            windowIndex = windowPickMode ? pickableWindows.indices.first : nil
+        }
+    }
     var controlPicker: CaptureControlPicker?
     private static let lookupQueue = DispatchQueue(label: "app.itools.capture-controls", qos: .userInitiated)
     private var lookup: DispatchWorkItem?
     private var hoverSequence = 0
     private(set) var hoveredControl: CGRect?
     private var clickCandidate: CGRect?
-    var windowCandidates: [CGRect] = []
-    private var hoveredWindow: CGRect?
+    var windowCandidates: [CGRect] = [] {
+        didSet {
+            pickableWindows = windowCandidates.filter {
+                let rect = pixels($0).integral
+                return rect.width >= 8 && rect.height >= 8
+            }
+        }
+    }
+    private let screenNumber: Int
+    private var pickableWindows: [CGRect] = []
+    private var windowIndex: Int?
+    private var hoveredWindow: CGRect? {
+        guard let windowIndex, pickableWindows.indices.contains(windowIndex) else { return nil }
+        return pickableWindows[windowIndex]
+    }
     private let chrome = RegionCaptureChrome(frame: .zero)
     private var lastPromptSelection: CGRect?
     private(set) var scrollPrompt: NSView?
@@ -264,7 +278,8 @@ final class RegionCaptureWorkspace: NSView {
                width: rect.width * pixelScaleX, height: rect.height * pixelScaleY)
     }
 
-    init(display: CaptureDisplayGeometry, snapshot: CGImage, allowScrolling: Bool = true) {
+    init(display: CaptureDisplayGeometry, snapshot: CGImage, allowScrolling: Bool = true, screenNumber: Int = 1) {
+        self.screenNumber = screenNumber
         self.display = display; self.snapshot = snapshot; self.allowScrolling = allowScrolling
         let image = NSImage(cgImage: snapshot, size: NSSize(width: snapshot.width, height: snapshot.height))
         let document = AnnotationDocument(image: image)
@@ -272,7 +287,9 @@ final class RegionCaptureWorkspace: NSView {
         document.tool = .select; document.lineWidth = Double(captureScale * 3)
         self.document = document; canvas = RegionAnnotationCanvas(document: document)
         super.init(frame: CGRect(origin: .zero, size: display.frame.size))
-        setAccessibilityRole(.group); setAccessibilityLabel("区域截图工作区")
+        setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityLabel("区域截图工作区")
+        setAccessibilityHelp("空格选窗口，方向键切换，回车建立选区，再按回车完成。Esc 取消。")
+        updateSelectionAccessibility()
         canvas.imageText.imageFrame = { [weak self] in self?.canvas.bounds ?? .zero }
         canvas.imageText.renderImage = { [weak self] in self?.selectedDocument()?.imageForRecognition() }
         let prepareText = canvas.imageText.prepare
@@ -314,7 +331,7 @@ final class RegionCaptureWorkspace: NSView {
     }
     private func clearHover() {
         lookup?.cancel(); lookup = nil; hoverSequence += 1
-        hoveredControl = nil; hoveredWindow = nil; needsDisplay = true
+        hoveredControl = nil; windowIndex = nil; needsDisplay = true
     }
     // A background control can extend behind the front window during the AX lookup delay.
     func controlCandidate(_ rect: CGRect?, at point: CGPoint) -> CGRect? {
@@ -346,7 +363,12 @@ final class RegionCaptureWorkspace: NSView {
         let p = convert(event.locationInWindow, from: nil)
         if !toolbar.isHidden, toolbar.frame.contains(p) { NSCursor.arrow.set(); return }
         if windowPickMode, selection == nil {
-            hoveredWindow = windowRect(at: p); needsDisplay = true; NSCursor.crosshair.set(); return
+            if event.type == .mouseMoved || windowIndex == nil {
+                windowIndex = pickableWindows.firstIndex { $0.contains(p) }
+                updateSelectionAccessibility()
+                needsDisplay = true
+            }
+            NSCursor.crosshair.set(); return
         }
         if selection == nil { findControl(at: p) }
         if let rect = selection, let index = handle(at: p, in: rect) {
@@ -367,6 +389,7 @@ final class RegionCaptureWorkspace: NSView {
             toolbar.frame = Self.toolbarFrame(selection: rect, bounds: bounds)
         }
         updateScrollPrompt()
+        if dragStart == nil { updateSelectionAccessibility() }
         window?.invalidateCursorRects(for: self)
         needsDisplay = true; chrome.needsDisplay = true
     }
@@ -431,7 +454,8 @@ final class RegionCaptureWorkspace: NSView {
             let outline = NSBezierPath(rect: rect); outline.lineWidth = 2; outline.stroke()
         }
         if selection == nil {
-            let text = windowPickMode ? "单击选择窗口 · 空格返回框选 · Esc 取消" :
+            let number = windowIndex.map { "窗口 \($0 + 1)/\(pickableWindows.count)" } ?? (pickableWindows.isEmpty ? "本屏无可选窗口" : "选择窗口")
+            let text = windowPickMode ? "\(number) · 方向键切换 · 回车或单击选取 · 空格返回 · Esc 取消" :
                 (controlPicker == nil ? "拖动框选截图区域" : "单击选择高亮控件 · 拖动自由框选") + " · 空格选窗口 · Esc 取消"
             let attrs: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor(CaptureStyle.ink), .font: NSFont.systemFont(ofSize: 14, weight: .medium)]
             let size = (text as NSString).size(withAttributes: attrs)
@@ -480,9 +504,7 @@ final class RegionCaptureWorkspace: NSView {
         document.commitTextEditing()
         let p = convert(event.locationInWindow, from: nil)
         if windowPickMode, selection == nil, let rect = windowRect(at: p) {
-            document.beginEditing(); document.captureRegion = pixels(rect).integral
-            document.endEditing(changed: true); windowPickMode = false; hoveredWindow = nil
-            refreshSelection(); window?.makeFirstResponder(canvas); return
+            selectWindow(rect); return
         }
         clickCandidate = selection == nil ? controlCandidate(hoveredControl, at: p) : nil
         clearHover()
@@ -569,7 +591,7 @@ final class RegionCaptureWorkspace: NSView {
     }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { onCancel?(); return }
-        if event.keyCode == 36 || event.keyCode == 76 { if selection != nil { onComplete?(.saveAndCopy) }; return }
+        if handleCaptureShortcut(event) { return }
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "z" {
             if event.modifierFlags.contains(.shift) { document.redo() } else { document.undo() }
             refreshSelection(); return
@@ -583,6 +605,27 @@ final class RegionCaptureWorkspace: NSView {
     }
     private func windowRect(at point: CGPoint) -> CGRect? {
         windowCandidates.first { $0.contains(point) }
+    }
+    private func selectWindow(_ rect: CGRect) {
+        document.beginEditing(); document.captureRegion = pixels(rect).integral
+        document.endEditing(changed: true); windowPickMode = false
+        refreshSelection(); window?.makeFirstResponder(canvas)
+    }
+    private func updateSelectionAccessibility(announce: Bool = false) {
+        var text = "屏幕 \(screenNumber)"
+        if let region = document.captureRegion {
+            text += "，选区宽 \(Int(region.width.rounded())) 像素，高 \(Int(region.height.rounded())) 像素"
+        } else if windowPickMode, let windowIndex, let window = hoveredWindow {
+            let rect = pixels(window).integral
+            text += "，第 \(windowIndex + 1) 个窗口，共 \(pickableWindows.count) 个，宽 \(Int(rect.width)) 像素，高 \(Int(rect.height)) 像素"
+        } else if windowPickMode && pickableWindows.isEmpty {
+            text += "，没有可选窗口，按空格返回框选"
+        } else { text += "，未建立选区" }
+        setAccessibilityValue(text)
+        if announce, window?.isKeyWindow == true {
+            NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
+                                 userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
     }
     func pinSelection(as disposition: CaptureDisposition) {
         guard allowScrolling, selection != nil, document.editingTextID == nil, dragStart == nil else { return }
@@ -605,9 +648,30 @@ final class RegionCaptureWorkspace: NSView {
             guard !event.isARepeat, dragStart == nil else { return true }
             if selection == nil {
                 windowPickMode.toggle(); needsDisplay = true
+                updateSelectionAccessibility(announce: true)
             } else if isActive {
                 spaceAction = allowScrolling && NSEvent.pressedMouseButtons == 0 ? .pin : .move
             }
+            return true
+        }
+        if event.keyCode == 36 || event.keyCode == 76 {
+            guard !event.isARepeat else { return true }
+            if selection != nil { onComplete?(.saveAndCopy) }
+            else if windowPickMode, canvasFocused, dragStart == nil, let rect = hoveredWindow {
+                onActivate?(); isActive = true
+                selectWindow(rect)
+                updateSelectionAccessibility(announce: true)
+            }
+            return true
+        }
+        if windowPickMode, selection == nil, dragStart == nil, canvasFocused, (123...126).contains(event.keyCode),
+           event.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty {
+            let count = pickableWindows.count
+            guard count > 0 else { return true }
+            let delta = event.keyCode == 123 || event.keyCode == 126 ? -1 : 1
+            windowIndex = ((windowIndex ?? (delta < 0 ? 0 : -1)) + delta + count) % count
+            needsDisplay = true
+            updateSelectionAccessibility(announce: true)
             return true
         }
         guard selection != nil else { return false }
@@ -638,6 +702,7 @@ final class RegionCaptureWorkspace: NSView {
         guard bounds.contains(rect), rect.width >= 8, rect.height >= 8 else { return true }
         document.beginEditing(); document.captureRegion = rect; document.endEditing(changed: true)
         clearScrollIntent(); refreshSelection()
+        updateSelectionAccessibility(announce: true)
         return true
     }
     func startScrolling(disposition: CaptureDisposition = .saveAndCopy, wheel: CGEvent? = nil) {

@@ -58,6 +58,7 @@ final class ClipboardPanelState: ObservableObject {
     @Published var searchFocused = false
     @Published var feedback = ""
     @Published var copiedID: UUID?
+    private(set) var snippetSession = ClipboardService.SnippetSession()
     let service: ClipboardService
     init(service: ClipboardService) { self.service = service }
     var items: [ClipEntry] {
@@ -75,7 +76,11 @@ final class ClipboardPanelState: ObservableObject {
     }
     func modeChanged() { group = "全部"; kind = "全部类型"; feedback = ""; copiedID = nil; select(items.first?.id) }
     var selected: ClipEntry? { items.first { $0.id == selectedID } ?? items.first }
-    func reset(snippets: Bool) { self.snippets = snippets; query = ""; group = "全部"; kind = "全部类型"; select(items.first?.id); searchFocused = false; feedback = ""; copiedID = nil }
+    func reset(snippets: Bool) {
+        snippetSession = ClipboardService.SnippetSession()
+        self.snippets = snippets; query = ""; group = "全部"; kind = "全部类型"
+        select(items.first?.id); searchFocused = false; feedback = ""; copiedID = nil
+    }
     func reconcile() { if !items.contains(where: { $0.id == selectedID }) { select(items.first?.id) } }
     func selectFilter(kind nextKind: String, group nextGroup: String) {
         kind = nextKind; group = nextGroup; select(items.first?.id)
@@ -172,8 +177,15 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
                               },
                               use: { [weak self] entry, paste, plain in self?.use(entry, paste: paste, plain: plain) },
                               clickRecord: { [weak self] entry, paste in self?.clickRecord(entry, paste: paste) },
+                              pinSelectedImage: { [weak self] id in self?.pinSelectedImage(id) },
                               close: { [weak self] in self?.dismissPanel() },
-                              manage: { [weak self] in self?.close(); self?.model.navigate(.clipboard) },
+                              manage: { [weak self] in
+                                  guard let self else { return }
+                                  let snippets = self.state.snippets
+                                  self.close()
+                                  self.model.clipboard.showingSnippets = snippets
+                                  self.model.navigate(.clipboard)
+                              },
                               guide: { [weak self] in self?.close(); self?.model.showShortcutSettings?(.clipboard) },
                               showRules: { [weak self] in self?.close(); self?.model.showHistoryRules() })
     }
@@ -232,7 +244,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         let copied: Bool
         if state.snippets {
             guard let snippet = model.clipboard.snippets.first(where: { $0.id == entry.id }) else { return }
-            copied = model.clipboard.useSnippet(snippet, paste: paste, target: destination)
+            copied = model.clipboard.useSnippet(snippet, paste: paste, target: destination, session: state.snippetSession)
         } else if paste {
             AppFocus.shared.paste(to: destination, prepare: { self.model.clipboard.copy(entry, plain: plain) })
             return
@@ -243,6 +255,13 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             if keepOpen { state.feedback = ""; state.copiedID = entry.id }
             else { close(returnFocus: true) }
         }
+    }
+    @discardableResult private func pinSelectedImage(_ id: UUID) -> Bool {
+        guard showing, !state.snippets, state.selectedID == id, let content = panel.contentView,
+              let entry = state.items.first(where: { $0.id == id && $0.kind == .image }) else { return false }
+        let frame = ClipboardImageTarget.image(in: content, matching: { $0.id == id })?.frame ?? panel.frame
+        _ = model.capture.pinClipboardImage(entry, from: frame)
+        return true
     }
     func handle(_ event: NSEvent, mouseLocation: CGPoint? = nil) -> NSEvent? {
         guard let window = event.window ?? NSApp.keyWindow, window.isKeyWindow, window.attachedSheet == nil else { return event }
@@ -280,6 +299,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             if let selected = state.selected { use(selected, paste: model.clipboardPanel.quickUse == .paste, plain: chord.modifiers == 2) }; return nil
         }
         if !editing {
+            if chord == KeyChord(17, 1), !state.searchFocused, let id = state.selectedID, pinSelectedImage(id) { return nil }
             if [123,124,125,126].contains(chord.key) && chord.modifiers == 0 { state.move(chord.key == 123 || chord.key == 126 ? -1 : 1); return nil }
             if chord.key == 8 && (chord.modifiers == 1 || chord.modifiers == 3) {
                 if let selected = state.selected { use(selected, paste: false, plain: chord.modifiers == 3) }; return nil

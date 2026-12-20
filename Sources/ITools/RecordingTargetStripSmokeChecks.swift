@@ -8,13 +8,15 @@ enum RecordingTargetStripSmokeChecks {
                                                app: "示例", name: "窗口 \(index)", frame: .zero)
             return RecordingTarget(displayID: 1, name: source.app, detail: source.name, window: source)
         }
-        var selected: RecordingTarget? = choices[7]
-        let target = Binding(get: { selected }, set: { selected = $0 })
+        var selection = RecordingTargetSelection()
+        selection.target = choices[7]
+        var selected: RecordingTarget? { selection.target }
+        let target = Binding(get: { selection }, set: { selection = $0 })
         let frame = NSRect(x: 0, y: 0, width: 680, height: 166)
         let panel = NSPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         defer { panel.close() }
-        let view = NSHostingView(rootView: RecordingTargetStrip(choices: choices, target: target, revision: 0)
+        let view = NSHostingView(rootView: RecordingTargetStrip(choices: choices, selection: target, revision: 0)
             .frame(width: frame.width, height: frame.height))
         panel.contentView = view; view.frame = frame
         func layout() {
@@ -53,5 +55,30 @@ enum RecordingTargetStripSmokeChecks {
             throw UserFacingError("Smoke: window click, reverse scroll or native horizontal gesture failed")
         }
         print("PASS: nine window cards in one row, selection restore, wheel both ways, click after scrolling and native horizontal gestures")
+        guard !selection.allowsHover else { throw UserFacingError("Smoke: clicking a window did not lock the mode") }
+        let window = choices[1]
+        selection.choose(window)
+        for mode in RecordingMode.allCases where mode != .window {
+            if selection.allowsHover { selection.modeChanged(to: mode) }
+            guard selected?.id == window.id else { throw UserFacingError("Smoke: hover discarded the selected window") }
+        }
+        selection.target = nil
+        guard !selection.allowsHover else { throw UserFacingError("Smoke: window refresh unlocked mode switching") }
+        selection.restore(window.id, from: choices)
+        guard selected?.id == window.id else { throw UserFacingError("Smoke: refresh dropped a live target") }
+        selection.restore(window.id, from: choices.filter { $0.id != window.id })
+        guard selected == nil else { throw UserFacingError("Smoke: a closed window was replaced or remained selected") }
+        selection.choose(window)
+        selection.modeChanged(to: .display)
+        guard selected == nil, selection.allowsHover else { throw UserFacingError("Smoke: explicit mode switch failed") }
+        let display = RecordingTarget(displayID: 1, name: "主屏幕", detail: "", window: nil)
+        selection.target = display
+        guard selection.allowsHover else { throw UserFacingError("Smoke: automatic display blocked hover") }
+        selection.choose(display)
+        guard !selection.allowsHover else { throw UserFacingError("Smoke: hover could replace a chosen display") }
+        selection.modeChanged(to: .window)
+        selection.query = "课件"
+        guard selected == nil, !selection.allowsHover else { throw UserFacingError("Smoke: hover could lose a window search") }
+        print("PASS: chosen window survives all three hover routes and refresh, closed target invalidates, explicit mode change and chosen/default screens differ")
     }
 }

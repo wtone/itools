@@ -57,14 +57,10 @@ extension FileService {
                     if self.finderDirect { self.reveal([destination]) }
                     if removeOriginals {
                         guard unchanged else { self.result += "\n压缩过程中原件有变化，已保留全部原件。"; self.operationIssues = [self.result]; return }
-                        guard self.finderDirect || Panels.confirm("压缩包已校验，移除原件？", detail: "请确保压缩包符合需要。以下原件将移到废纸篓：\n" + sources.map(\.path).joined(separator: "\n"), action: "移到废纸篓") else { return }
-                        // Check again after the user reviewed the confirmation.
-                        self.working = true
-                        self.queue.async {
-                            do {
-                                guard try FileSnapshot.capture(sources) == initial else { throw UserFacingError("原件已改变，已保留原文件。") }
-                                DispatchQueue.main.async { self.recycle(sources) }
-                            } catch { DispatchQueue.main.async { self.working = false }; NoticeCenter.shared.report(error) }
+                        self.recycleArchivedSources(sources, initial: initial, preset: preset) {
+                            Panels.confirm("压缩包已校验，移除原件？",
+                                           detail: "请先检查压缩包 \(destination.path)\n以下原件将移到废纸篓\n" + sources.map(\.path).joined(separator: "\n"),
+                                           action: "移到废纸篓")
                         }
                     }
                 }
@@ -72,6 +68,16 @@ extension FileService {
                 DispatchQueue.main.async { self.working = false; self.result = "压缩未完成，原件保留。" }
                 NoticeCenter.shared.report(error)
             }
+        }
+    }
+    func recycleArchivedSources(_ sources: [URL], initial: [String: String], preset: String?, confirm: () -> Bool) {
+        guard (finderDirect && preset?.hasSuffix("-trash") == true) || confirm() else { return }
+        working = true
+        queue.async {
+            do {
+                guard try FileSnapshot.capture(sources) == initial else { throw UserFacingError("原件已改变，已保留原文件。") }
+                DispatchQueue.main.async { self.recycle(sources) }
+            } catch { DispatchQueue.main.async { self.working = false }; NoticeCenter.shared.report(error) }
         }
     }
     func testArchive() {

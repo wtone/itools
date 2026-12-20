@@ -6,6 +6,7 @@ import IToolsCore
 struct ClipboardHistoryCard: View {
     let entry: ClipEntry
     let service: ClipboardService
+    let repeatedFileNames: Set<String>
     let index: Int
     let selected: Bool
     let snippets: Bool
@@ -58,7 +59,7 @@ struct ClipboardHistoryCard: View {
                     } else if entry.kind == .files {
                         VStack(alignment: .leading, spacing: 9) {
                             Image(systemName: "doc.on.doc").font(.system(size: 24, weight: .light)).foregroundColor(accent)
-                            Text(entry.text).font(.system(size: 12)).lineLimit(5)
+                            Text(entry.previewText(showFoldersFor: repeatedFileNames)).font(.system(size: 12)).lineLimit(5)
                             Spacer(minLength: 0)
                         }.padding(11).frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                     } else {

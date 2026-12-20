@@ -6,6 +6,10 @@ final class PinnedImagePanel: NSPanel {
     var listNote = ""
     let temporary: Bool
     var onClose: (() -> Void)?
+    var choosePNGDestination: () -> URL? = {
+        NSApp.activate(ignoringOtherApps: true)
+        return Panels.save(name: "iTools-" + CaptureService.timestamp() + ".png", types: ["png"])
+    }
     private let baseImage: NSImage
     private var marks: [Annotation]
     private let pasteboard: NSPasteboard
@@ -42,6 +46,7 @@ final class PinnedImagePanel: NSPanel {
         picture.toolTip = "拖到屏幕左右边缘收纳 · 拖选文字可复制或翻译 · 右键提取文字 · 按住 ⌥ 拖动图片 · 滚轮缩放 · ⌘ 滚轮调透明度 · 双击重置"
         let menu = NSMenu()
         for (title, action, symbol) in [("复制", #selector(copyPin), "doc.on.doc"), ("编辑", #selector(editPin), "pencil.tip"),
+                                        ("另存为 PNG…", #selector(savePin), "square.and.arrow.down"),
                                         ("提取文字", #selector(extractText), "text.viewfinder"), ("翻译", #selector(translateText), "character.bubble")] {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             item.target = self
@@ -220,19 +225,32 @@ final class PinnedImagePanel: NSPanel {
         CaptureService.copyImage(image, to: pasteboard)
     }
 
-    func editCopy(_ save: @escaping (AnnotationDocument, Bool) -> Void) {
-        saveCopy = save
-        editPin()
+    @objc private func savePin() {
+        guard let url = choosePNGDestination() else { return }
+        NoticeCenter.shared.perform {
+            guard let data = image.png else { throw UserFacingError("无法生成贴图 PNG，请重试。") }
+            try data.write(to: url, options: .atomic)
+            NoticeCenter.shared.success("贴图已另存为 PNG")
+        }
     }
 
-    @objc private func editPin() {
+    func editCopy(recovering: AnnotationDocument? = nil, _ save: @escaping (AnnotationDocument, Bool) -> Void) {
+        saveCopy = save
+        startEditing(recovering: recovering)
+    }
+
+    @objc private func editPin() { startEditing() }
+
+    private func startEditing(recovering: AnnotationDocument? = nil) {
         guard presentation == nil, let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
-        let draft = AnnotationDocument()
-        draft.image = baseImage
-        draft.marks = marks
         let width = min(visible.width - 48, max(min(420, image.size.width * 3), image.size.width / backingScaleFactor))
         let scale = image.size.width / width
-        draft.lineWidth = max(1, 3 * scale)
+        let draft = recovering ?? AnnotationDocument()
+        if recovering == nil {
+            draft.image = baseImage
+            draft.marks = marks
+            draft.lineWidth = max(1, 3 * scale)
+        }
         presentation = (frame, alphaValue)
         let center = CGPoint(x: frame.midX, y: frame.midY)
         contentView = nil
@@ -243,20 +261,33 @@ final class PinnedImagePanel: NSPanel {
         var rect = frameRect(forContentRect: CGRect(origin: .zero, size: size))
         rect.origin.x = min(visible.maxX - rect.width, max(visible.minX, floor(center.x - rect.width / 2)))
         rect.origin.y = min(visible.maxY - rect.height, max(visible.minY, floor(center.y - rect.height / 2)))
-        let mode: ScrollingAnnotationWorkspace.Mode = saveCopy == nil
-            ? .pinned(completeAndCopy: { [weak self] in self?.finishEditing(copy: true) })
-            : .result(pin: { [weak self] in self?.finishEditing(pin: true) })
+        let mode: ScrollingAnnotationWorkspace.Mode
+        if recovering != nil {
+            mode = .recovery(copy: { [weak self] in self?.copyDraft() })
+            title = "截图未保存 · 请另存或复制，关闭将放弃这张截图"
+        } else if saveCopy != nil {
+            mode = .result(pin: { [weak self] in self?.finishEditing(pin: true) })
+            title = "补标注 · 保存为副本"
+        } else {
+            mode = .pinned(completeAndCopy: { [weak self] in self?.finishEditing(copy: true) })
+            title = "编辑贴图"
+        }
         let workspace = ScrollingAnnotationWorkspace(frame: CGRect(origin: .zero, size: size), document: draft, pixelScale: scale,
             mode: mode,
             complete: { [weak self] in self?.finishEditing() }, cancel: { [weak self] in self?.restorePin() })
         workspace.canvas.imageText.pasteboard = pasteboard
         alphaValue = 1
-        title = saveCopy == nil ? "编辑贴图" : "补标注 · 保存为副本"
         setFrame(rect, display: false)
         contentView = workspace
         acceptsMouseMovedEvents = true
         makeKeyAndOrderFront(nil)
         makeFirstResponder(workspace.canvas)
+    }
+
+    func copyDraft() {
+        guard let canvas = editor?.canvas else { return }
+        canvas.commitInlineTextEditing()
+        CaptureService.copyImage(canvas.document.render(), to: pasteboard)
     }
 
     private func finishEditing(copy: Bool = false, pin: Bool = false) {
@@ -309,7 +340,7 @@ final class PinnedImagePanel: NSPanel {
         }
         if let editor = editor {
             if event.type == .keyDown, editor.canvas.document.editingTextID == nil {
-                if saveCopy != nil, event.isCapturePinShortcut {
+                if editor.canvas.onSpacePin != nil, event.isCapturePinShortcut {
                     if !event.isARepeat { finishEditing(pin: true) }
                     return
                 }

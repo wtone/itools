@@ -10,9 +10,7 @@ struct CaptureTextLine {
 struct CaptureTextRecognition {
     let lines: [CaptureTextLine]
     let codes: [String]
-    var text: String {
-        ([lines.map(\.text).joined(separator: "\n")] + codes).filter { !$0.isEmpty }.joined(separator: "\n\n")
-    }
+    var text: String { lines.map(\.text).joined(separator: "\n") }
 
     static func recognize(_ image: CGImage, includeCodes: Bool, cancelled: () -> Bool = { false }) throws -> CaptureTextRecognition {
         var lines: [CaptureTextLine] = [], codes: [String] = []

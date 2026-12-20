@@ -31,7 +31,8 @@ public final class ClipboardPanelPreferences: ObservableObject {
 public enum ClipboardPanelRules {
     public static func matches(_ entry: ClipEntry, query: String, kind: ClipKind?, group: String) -> Bool {
         (kind == nil || entry.kind == kind) && (group == "全部" || (group == "收藏" && entry.pinned) || entry.group == group) &&
-        (query.isEmpty || entry.text.localizedCaseInsensitiveContains(query) || entry.source.localizedCaseInsensitiveContains(query))
+        (query.isEmpty || entry.text.localizedCaseInsensitiveContains(query) || entry.source.localizedCaseInsensitiveContains(query) ||
+         entry.fileURLs?.contains { $0.deletingLastPathComponent().lastPathComponent.localizedCaseInsensitiveContains(query) } == true)
     }
     /// Never consume bare numbers from an editor or an active IME composition.
     public static func numberIndex(key: UInt32, modifiers: UInt32, configured: ClipboardNumberModifier, editing: Bool, composing: Bool) -> Int? {

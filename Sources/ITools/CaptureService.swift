@@ -30,6 +30,7 @@ final class CaptureService: ObservableObject {
     private var textWasEdited = false
     private(set) var recognitionBoxes: [CGRect] = []
     @Published private(set) var recognizedText = ""
+    @Published private(set) var recognizedCodes: [String] = []
     @Published private(set) var recognitionOutdated = false
     @Published var previousTextDraft: String?
     @Published var busy = false
@@ -44,6 +45,7 @@ final class CaptureService: ObservableObject {
     private(set) weak var lessonPin: PinnedImagePanel?
     private(set) var resultPanel: QuickResultPanel?
     private(set) var resultEditors: [PinnedImagePanel] = []
+    var chooseExportDestination = CaptureService.exportDestination
     private(set) var recognitionPanel: FloatingToolPanel?
     private var panelFollowsEditor = false
     var onShow: (() -> Void)?
@@ -63,12 +65,14 @@ final class CaptureService: ObservableObject {
         editorRevision &+= 1
         recognitionBoxes = []
         if panelFollowsEditor {
+            if recognitionPanel?.isVisible == true { NoticeCenter.shared.success("图片已修改，请重新识别并核对") }
             recognitionPanel?.close()
             recognitionPanel = nil
             panelFollowsEditor = false
         }
-        guard !recognizedText.isEmpty else { return }
-        if textWasEdited { previousTextDraft = recognizedText }
+        guard !recognizedText.isEmpty || !recognizedCodes.isEmpty else { return }
+        recognizedCodes = []
+        if textWasEdited && !recognizedText.isEmpty { previousTextDraft = recognizedText }
         textWasEdited = false
         recognizedText = ""
         recognitionOutdated = true
@@ -80,10 +84,27 @@ final class CaptureService: ObservableObject {
         recognizedText = text
         textWasEdited = true
     }
-    func refreshRecent() {
-        recent = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])) ?? [])
-            .filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    func refreshRecent() { recent = Self.recentImages(in: folder) }
+
+    static func recentImages(in directory: URL, created: (URL) -> Date? = {
+        try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate
+    }) -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        let fallback = DateFormatter()
+        fallback.locale = Locale(identifier: "en_US_POSIX")
+        fallback.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let dated: [(URL, Date)] = files.filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
+            .map { url -> (URL, Date) in
+                if let date = created(url) { return (url, date) }
+                let name = url.deletingPathExtension().lastPathComponent
+                let timestamp = name.hasPrefix("Long-") || name.hasPrefix("Shot-") ? String(name.dropFirst(5)) : ""
+                return (url, fallback.date(from: timestamp) ?? .distantPast)
+            }
+        let ordered = dated.sorted { a, b in
+            if a.1 == b.1 { return a.0.lastPathComponent > b.0.lastPathComponent }
+            return a.1 > b.1
+        }
+        return ordered.map { $0.0 }
     }
     func capture(fullScreen: Bool = false, delay: Int = 0, ocr: Bool = false, pasteboard: NSPasteboard = .general) {
         guard !busy, Permissions.requireScreen(for: fullScreen || delay > 0 ? .capture : ocr ? .text : .select) else { return }
@@ -103,11 +124,8 @@ final class CaptureService: ObservableObject {
                 do {
                     try self.acceptRegionCapture(document, scrollingFrames: result.scrollingFrames, disposition: disposition,
                                                  pasteboard: pasteboard, sourceFrame: result.frame, showResult: !ocr)
-                    if ocr && disposition != .recognitionOnly { self.recognize(presentResult: true, source: document) }
-                } catch {
-                    if disposition != .temporaryPin, disposition != .recognitionOnly, self.document !== document { self.receiveCapture(document, saved: false) }
-                    NoticeCenter.shared.report(error)
-                }
+                    if ocr && disposition != .recognitionOnly { self.recognize(presentResult: true, source: document, pasteboard: pasteboard) }
+                } catch { NoticeCenter.shared.report(error) }
             }
             return
         }
@@ -131,7 +149,7 @@ final class CaptureService: ObservableObject {
                         if FileManager.default.fileExists(atPath: url.path), let image = NSImage(contentsOf: url) {
                             self.refreshRecent()
                             guard let result = self.acceptScreenshot(image, pasteboard: pasteboard) else { return }
-                            if ocr { self.recognize(presentResult: true, source: result) }
+                            if ocr { self.recognize(presentResult: true, source: result, pasteboard: pasteboard) }
                             else if let screen = NSScreen.screens.first {
                                 self.offerResult(image: image, file: url, source: result, pasteboard: pasteboard,
                                                  frame: screen.frame, frames: nil)
@@ -152,34 +170,67 @@ final class CaptureService: ObservableObject {
     }
     /// Preserve editable objects after finishing the overlay; only the saved/clipboard PNG is flattened.
     func acceptRegionCapture(_ result: AnnotationDocument, scrollingFrames: Int? = nil, disposition: CaptureDisposition = .saveAndCopy,
-                             pasteboard: NSPasteboard = .general, sourceFrame: CGRect? = nil, showResult: Bool = true) throws {
+                             pasteboard: NSPasteboard = .general, sourceFrame: CGRect? = nil, showResult: Bool = true,
+                             write: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) },
+                             copy: (Data, NSPasteboard) -> Bool = { $1.clearContents(); return $1.setData($0, forType: .png) }) throws {
         if disposition == .recognitionOnly {
-            recognize(presentResult: true, source: result)
+            recognize(presentResult: true, source: result, pasteboard: pasteboard)
             return
         }
-        guard let image = result.render() else { throw UserFacingError("无法生成截图，请重试。") }
-        if disposition == .temporaryPin {
-            showPin(image, source: result, pasteboard: pasteboard, from: sourceFrame, temporary: true)
-            NoticeCenter.shared.success("已临时贴图，未保存或复制")
-            return
-        }
-        guard let data = image.png else { throw UserFacingError("无法生成截图，请重试。") }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let prefix = (scrollingFrames ?? 1) > 1 ? "Long-" : "Shot-"
         let url = folder.appendingPathComponent(prefix + Self.timestamp() + ".png")
-        try data.write(to: url, options: .atomic)
+        let image: NSImage, data: Data
+        do {
+            guard let rendered = result.render() else { throw UserFacingError("无法生成截图，请重试。") }
+            image = rendered
+            if disposition == .temporaryPin {
+                showPin(image, source: result, pasteboard: pasteboard, from: sourceFrame, temporary: true)
+                NoticeCenter.shared.success("已临时贴图，未保存或复制")
+                return
+            }
+            guard let png = image.png else { throw UserFacingError("无法生成截图，请重试。") }
+            data = png
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try write(data, url)
+        } catch {
+            if disposition != .temporaryPin, let original = result.image {
+                let editor = resultEditor(image: original, source: result, pasteboard: pasteboard, frame: sourceFrame)
+                editor.editCopy(recovering: result) { [weak self, weak editor] draft, _ in
+                    guard let url = self?.chooseExportDestination() else { return }
+                    NoticeCenter.shared.perform {
+                        try Self.exportImage(draft, to: url)
+                        editor?.close()
+                    }
+                }
+            }
+            throw error
+        }
         resultPanel?.close()
         receiveCapture(result, saved: true)
         refreshRecent()
         if disposition == .pin { showPin(image, source: result, pasteboard: pasteboard, from: sourceFrame) }
-        pasteboard.clearContents()
-        guard pasteboard.setData(data, forType: .png) else { throw UserFacingError("截图已保存，但复制失败；可在编辑器重新复制。") }
+        guard copy(data, pasteboard) else {
+            let panel = QuickResultPanel(image: image, file: url, title: "截图已保存，复制失败", primary: "访达中显示",
+                                         primarySymbol: "folder", secondary: "重新复制", secondarySymbol: "doc.on.doc", duration: 15)
+            panel.onPrimary = { _ in NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            panel.onSecondary = { _ in Self.copyImage(image, to: pasteboard) }
+            panel.onDismiss = { [weak self] in self?.resultPanel = nil }
+            resultPanel = panel
+            panel.present(from: sourceFrame, avoiding: pins.filter(\.isVisible).map(\.frame))
+            throw UserFacingError("复制失败，截图已保存到 \(url.path)")
+        }
         if disposition == .saveAndCopy, showResult, let sourceFrame {
             offerResult(image: image, file: url, source: result, pasteboard: pasteboard, frame: sourceFrame, frames: scrollingFrames)
         }
         if let frames = scrollingFrames {
             NoticeCenter.shared.success(frames > 1 ? "长截图已保存并复制（\(frames) 段）" : "已保存并复制当前区域；尚未追加滚动画面")
         } else { NoticeCenter.shared.success("截图已保存并复制，标注仍可编辑") }
+    }
+    private func resultEditor(image: NSImage, source: AnnotationDocument, pasteboard: NSPasteboard, frame: CGRect?) -> PinnedImagePanel {
+        let editor = PinnedImagePanel(image: image, source: source, pasteboard: pasteboard, sourceFrame: frame)
+        resultEditors.append(editor)
+        editor.onClose = { [weak self, weak editor] in self?.resultEditors.removeAll { $0 === editor } }
+        return editor
     }
     private func offerResult(image: NSImage, file: URL, source: AnnotationDocument, pasteboard: NSPasteboard,
                              frame: CGRect, frames: Int?) {
@@ -192,16 +243,14 @@ final class CaptureService: ObservableObject {
         panel.onPrimary = { [weak self] rect in self?.showPin(image, source: snapshot, pasteboard: pasteboard, from: rect) }
         panel.onSecondary = { [weak self] rect in
             guard let self else { return }
-            let editor = PinnedImagePanel(image: image, source: snapshot, pasteboard: pasteboard, sourceFrame: rect)
-            self.resultEditors.append(editor)
-            editor.onClose = { [weak self, weak editor] in self?.resultEditors.removeAll { $0 === editor } }
+            let editor = self.resultEditor(image: image, source: snapshot, pasteboard: pasteboard, frame: rect)
             editor.editCopy { [weak self, weak editor] draft, pin in
                 guard let self, let editor else { return }
-                do {
+                NoticeCenter.shared.perform {
                     try self.acceptRegionCapture(draft, scrollingFrames: frames, disposition: pin ? .pin : .saveAndCopy,
                                                  pasteboard: pasteboard, sourceFrame: editor.frame)
-                    editor.close()
-                } catch { NoticeCenter.shared.report(error) }
+                }
+                editor.close()
             }
         }
         resultPanel = panel
@@ -215,11 +264,11 @@ final class CaptureService: ObservableObject {
         return Self.copyImage(result.render(), to: pasteboard) ? result : nil
     }
     func cancelLongCapture() { scrollingController?.cancel() }
-    func openImage(_ url: URL? = nil) {
+    func openImage(_ url: URL? = nil, decide: () -> ReplacementChoice = { CaptureService.confirmReplacement() }) {
         guard !busy else { return }
         guard let file = url ?? Panels.chooseFiles(types: ["png", "jpg", "jpeg", "tiff", "heic", "gif"], multiple: false).first else { return }
         guard let image = NSImage(contentsOf: file), image.isValid else { NoticeCenter.shared.report(UserFacingError("无法打开这张图片。")); return }
-        NoticeCenter.shared.perform { try replaceEditor(with: image, saved: true) }
+        NoticeCenter.shared.perform { try replaceEditor(with: image, saved: true, decide: decide) }
     }
 
     enum ReplacementChoice { case export(URL), discard, cancel }
@@ -280,17 +329,20 @@ final class CaptureService: ObservableObject {
         Panels.save(name: "iTools-" + timestamp() + ".png", types: ["png", "jpg"])
     }
     func exportImage() {
-        guard document.image != nil, let url = Self.exportDestination() else { return }
+        guard document.image != nil, let url = chooseExportDestination() else { return }
         NoticeCenter.shared.perform { try exportImage(to: url) }
     }
     func exportImage(to url: URL) throws {
+        try Self.exportImage(document, to: url)
+        savedImage = document.image
+        savedMarks = document.marks
+    }
+    private static func exportImage(_ document: AnnotationDocument, to url: URL) throws {
         guard let cg = document.render()?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw UserFacingError("图片无法导出。") }
         let rep = NSBitmapImageRep(cgImage: cg)
         let data = rep.representation(using: url.pathExtension.lowercased() == "jpg" ? .jpeg : .png, properties: [.compressionFactor: 0.92])
         guard let data = data else { throw UserFacingError("图片编码失败。") }
         try data.write(to: url, options: .atomic)
-        savedImage = document.image
-        savedMarks = document.marks
         NoticeCenter.shared.success("图片已导出")
     }
     func pin() { pin(temporary: false) }
@@ -391,7 +443,7 @@ final class CaptureService: ObservableObject {
         }
         hiddenPins.removeAll()
     }
-    func recognize(presentResult: Bool = false, source: AnnotationDocument? = nil) {
+    func recognize(presentResult: Bool = false, source: AnnotationDocument? = nil, pasteboard: NSPasteboard = .general, translate: Bool = false) {
         let target = source ?? document
         guard !busy, let image = target.render()?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         // Screen OCR can run separately when the main editor has an unsaved draft.
@@ -413,23 +465,36 @@ final class CaptureService: ObservableObject {
                         self.recognitionOutdated = false
                         self.textWasEdited = false
                         self.recognizedText = text
+                        self.recognizedCodes = recognition.codes
                     }
-                    if presentResult { self.presentRecognition(text, translate: false, followsEditor: followsEditor, boxes: boxes, source: image) }
-                    NoticeCenter.shared.success(text.isEmpty ? "未识别到文字或二维码，试试更清晰的图片" : "文字识别完成，内容仅在本机处理")
+                    if presentResult {
+                        self.presentRecognition(text, codes: recognition.codes, translate: translate && !text.isEmpty, followsEditor: followsEditor,
+                                                allowCorrection: source == nil, boxes: boxes, source: image, pasteboard: pasteboard)
+                    }
+                    NoticeCenter.shared.success(text.isEmpty && recognition.codes.isEmpty ? "未识别到文字或二维码，试试更清晰的图片" : "识别完成，内容仅在本机处理")
                 case .failure(let error): NoticeCenter.shared.report(error)
                 }
             }
         }
     }
-    func showRecognitionResult(translate: Bool = false) {
-        guard !recognizedText.isEmpty, !recognitionOutdated else { return }
+    func showRecognitionResult(translate: Bool = false, pasteboard: NSPasteboard = .general) {
+        guard !recognizedText.isEmpty || !recognizedCodes.isEmpty, !recognitionOutdated else { return }
         let image = document.imageForRecognition()?.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        presentRecognition(recognizedText, translate: translate, followsEditor: true, boxes: recognitionBoxes, source: image)
+        presentRecognition(recognizedText, codes: recognizedCodes, translate: translate && !recognizedText.isEmpty, followsEditor: true,
+                           allowCorrection: true, boxes: recognitionBoxes, source: image, pasteboard: pasteboard)
     }
-    private func presentRecognition(_ text: String, translate: Bool, followsEditor: Bool, boxes: [CGRect], source: CGImage?) {
+    private func presentRecognition(_ text: String, codes: [String], translate: Bool, followsEditor: Bool,
+                                    allowCorrection: Bool, boxes: [CGRect], source: CGImage?, pasteboard: NSPasteboard) {
         recognitionPanel?.close()
         panelFollowsEditor = followsEditor
-        recognitionPanel = CaptureRecognitionPanel.makePanel(text: text, translate: translate, boxes: boxes, source: source)
+        let revision = editorRevision
+        let apply: ((String, String) -> Bool)? = allowCorrection && !text.isEmpty ? { [weak self] original, corrected in
+            guard let self, revision == self.editorRevision, !self.recognitionOutdated, self.recognizedText == original else { return false }
+            self.editRecognizedText(corrected, revision: revision)
+            return true
+        } : nil
+        recognitionPanel = CaptureRecognitionPanel.makePanel(text: text, translate: translate, boxes: boxes, source: source,
+                                                             codes: codes, pasteboard: pasteboard, applyCorrection: apply)
         recognitionPanel?.makeKeyAndOrderFront(nil)
     }
     func pickColor() {

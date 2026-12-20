@@ -93,6 +93,7 @@ struct ClipboardFloatingView: View {
     let pasteNext: () -> Void
     let use: (ClipEntry, Bool, Bool) -> Void
     let clickRecord: (ClipEntry, Bool) -> Void
+    let pinSelectedImage: (UUID) -> Void
     let close: () -> Void, manage: () -> Void, guide: () -> Void
     let showRules: () -> Void
     @Environment(\.colorScheme) private var scheme
@@ -153,7 +154,7 @@ struct ClipboardFloatingView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: "doc.on.clipboard.fill").foregroundColor(accent)
-            HoverTabs(first: "剪贴板", second: "快捷短语", selection: $state.snippets).frame(width: 178)
+            HoverTabs.clipboard("剪贴板", snippets: $state.snippets).frame(width: 178)
             Spacer(minLength: 0)
             settingsMenu
             Button(action: close) { Image(systemName: "xmark").font(.system(size: 12)) }.buttonStyle(.plain).help("关闭 Esc")
@@ -186,7 +187,7 @@ struct ClipboardFloatingView: View {
                     Text(state.snippets ? "\(state.items.count) 条短语" : "\(state.items.count) 条记录 · " + (!service.enabled ? "已暂停" : service.lastSkip == nil ? "记录中" : "上次已跳过"))
                     Spacer(minLength: 0)
                     Text(state.copiedID == state.selected?.id && state.copiedID != nil ? "已复制 · 双击粘贴" : "单击复制 · 双击粘贴")
-                    if !state.snippets && !state.searchFocused { Text("·  悬停图片按空格贴图  ·  点 ＋ 加入队列") }
+                    if !state.snippets && !state.searchFocused { Text("·  空格贴悬停图  ·  ⌘T 贴选中图  ·  ＋ 加入队列") }
                     if geometry.size.width >= 1000 { Text(state.searchFocused ? "  ·  直接输入搜索  ·  ↓ 浏览记录  ·  ↩ \(preferences.quickUse.rawValue)" : "  ·  \(preferences.numberModifier.symbol)1–9 / ↩：\(preferences.quickUse.rawValue)  ·  方向键选择  ·  ⌘F 搜索") }
                     Spacer(minLength: 0)
                     Text(state.searchFocused ? "Esc 返回列表" : "Esc 关闭")
@@ -198,7 +199,7 @@ struct ClipboardFloatingView: View {
     private func bottomToolbar(wide: Bool) -> some View {
         VStack(spacing: 6) {
             HStack(spacing: 10) {
-                HoverTabs(first: "剪贴板", second: "快捷短语", selection: $state.snippets).frame(width: 150)
+                HoverTabs.clipboard("剪贴板", snippets: $state.snippets).frame(width: 150)
                 if wide { Spacer(minLength: 0) }
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundColor(.secondary)
@@ -230,21 +231,27 @@ struct ClipboardFloatingView: View {
         ClipboardGroupTabs(groups: state.groups, selection: $state.group, snippets: state.snippets)
             .frame(maxWidth: 182)
     }
+    private func pinAction(for entry: ClipEntry) -> (() -> Void)? {
+        guard entry.kind == .image, state.selectedID == entry.id else { return nil }
+        return { pinSelectedImage(entry.id) }
+    }
     private var bottomEntries: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 GlassScrollView(.horizontal, softIndicators: true, horizontalWheel: true) {
+                    let repeated = service.repeatedFileNames
                     LazyHStack(spacing: 12) {
                         ForEach(Array(state.items.enumerated()), id: \.element.id) { index, entry in
-                            ClipboardHistoryCard(entry: entry, service: service, index: index, selected: state.selected?.id == entry.id,
+                            ClipboardHistoryCard(entry: entry, service: service, repeatedFileNames: repeated, index: index, selected: state.selected?.id == entry.id,
                                 snippets: state.snippets, numberModifier: preferences.numberModifier,
                                 use: { paste, plain in use(entry, paste, plain) },
                                 clickRecord: { paste in clickRecord(entry, paste) })
                                 .frame(width: 264, height: max(100, geometry.size.height - 20))
-                                .clipboardImageTarget(entry).id(entry.id)
+                                .clipboardImageTarget(entry, pinSelected: pinAction(for: entry)).id(entry.id)
                                 .contextMenu {
                                     Button("复制") { use(entry, false, false) }; Button("粘贴") { use(entry, true, false) }
                                     if entry.kind == .text { Button("复制为纯文本") { use(entry, false, true) }; Button("粘贴为纯文本") { use(entry, true, true) } }
+                                    ClipboardAttachmentPaths(entry: entry)
                                     if !state.snippets {
                                         Divider(); Button(entry.pinned ? "取消收藏" : "加入收藏") { service.pin(entry) }
                                         Button("加入粘贴队列") { service.enqueue(entry) }; Button("删除记录") { service.delete(entry) }
@@ -278,14 +285,17 @@ struct ClipboardFloatingView: View {
     private var entries: some View {
         ScrollViewReader { proxy in
             GlassScrollView(.vertical, softIndicators: true) {
+                let repeated = service.repeatedFileNames
                 LazyVStack(spacing: 7) {
-                    ForEach(Array(state.items.enumerated()), id: \.element.id) { index, item in row(item, index: index).id(item.id) }
+                    ForEach(Array(state.items.enumerated()), id: \.element.id) { index, item in
+                        row(item, index: index, repeatedFileNames: repeated).id(item.id)
+                    }
                 }.padding(12)
             }
             .onChange(of: state.scrollTargetID) { id in if let id = id { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { proxy.scrollTo(id) } } }
         }
     }
-    private func row(_ entry: ClipEntry, index: Int) -> some View {
+    private func row(_ entry: ClipEntry, index: Int, repeatedFileNames: Set<String>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Image(systemName: entry.kind == .image ? "photo" : entry.kind == .files ? "folder" : "text.alignleft")
@@ -298,7 +308,7 @@ struct ClipboardFloatingView: View {
             if entry.kind == .image, let data = entry.payload.first?.data, let image = NSImage(data: data) {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity).frame(height: 76)
             } else {
-                Text(String(entry.text.prefix(1200))).font(.system(size: 13)).lineLimit(2).frame(maxWidth: .infinity, alignment: .topLeading).padding(.horizontal, 12)
+                Text(String(entry.previewText(showFoldersFor: repeatedFileNames).prefix(1200))).font(.system(size: 13)).lineLimit(2).frame(maxWidth: .infinity, alignment: .topLeading).padding(.horizontal, 12)
             }
             HStack(spacing: 6) {
                 Text(state.snippets ? entry.group : entry.source.components(separatedBy: ".").last ?? entry.source).lineLimit(1).truncationMode(.middle)
@@ -307,7 +317,8 @@ struct ClipboardFloatingView: View {
             }.font(.system(size: 10)).foregroundColor(ClipboardPanelPalette.secondary).padding(.horizontal, 12).padding(.bottom, 10)
         }.frame(maxWidth: .infinity, alignment: .leading)
             .clipboardRecordActions(copy: { clickRecord(entry, false) }, paste: { clickRecord(entry, true) })
-            .clipboardImageTarget(entry)
+            .accessibilityElement(children: .contain)
+            .clipboardImageTarget(entry, pinSelected: pinAction(for: entry))
             .overlay(alignment: .topTrailing) {
                 if !state.snippets {
                     HStack(spacing: 5) {
@@ -321,6 +332,7 @@ struct ClipboardFloatingView: View {
             .contextMenu {
                 Button("复制") { use(entry, false, false) }; Button("粘贴") { use(entry, true, false) }
                 if entry.kind == .text { Button("复制为纯文本") { use(entry, false, true) }; Button("粘贴为纯文本") { use(entry, true, true) } }
+                ClipboardAttachmentPaths(entry: entry)
                 if !state.snippets { Divider(); Button(entry.pinned ? "取消收藏" : "加入收藏") { service.pin(entry) }; Button("加入粘贴队列") { service.enqueue(entry) }; Button("删除记录") { service.delete(entry) } }
             }
     }
@@ -332,7 +344,7 @@ struct ClipboardFloatingView: View {
                 Button("复制 ⌘C") { if let selected = state.selected { use(selected, false, false) } }.disabled(state.selected == nil)
                 Button("粘贴") { if let selected = state.selected { use(selected, true, false) } }.disabled(state.selected == nil)
             }
-            Text(state.copiedID == state.selected?.id && state.copiedID != nil ? "已复制 · 可继续选择或双击粘贴" : ClipboardRecordInteraction.hint + (state.snippets || state.searchFocused ? "" : " · 悬停图片按空格贴图 · 点 ＋ 加入队列"))
+            Text(state.copiedID == state.selected?.id && state.copiedID != nil ? "已复制 · 可继续选择或双击粘贴" : ClipboardRecordInteraction.hint + (state.snippets || state.searchFocused ? "" : " · 空格贴悬停图 · ⌘T 贴选中图 · ＋ 加入队列"))
                 .font(.system(size: 11)).foregroundColor(accent)
             Text(state.searchFocused ? "直接输入搜索 · ↓ 浏览记录 · 回车使用 · Esc 返回列表" : "\(preferences.numberModifier.symbol)1–9 / ↩：\(preferences.quickUse.rawValue)  ·  方向键选择  ·  ⌘F 搜索")
                 .font(.system(size: 10)).foregroundColor(.secondary).lineLimit(2)

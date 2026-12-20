@@ -169,7 +169,12 @@ h1 strong { color: var(--blue); font-weight: inherit; }
   color: var(--muted);
   padding-block: 7px;
 }
-.manual-link { width: 100%; margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+.share-tip { margin-top: 12px; padding: 10px 14px; border-left: 3px solid #a6bffd; background: #edf3ff; border-radius: 0 9px 9px 0; font-size: 14px; }
+.share-tip p { color: var(--ink); }
+.share-tip button, .share-tip a { display: inline-block; padding-top: 6px; color: var(--blue); font-weight: 600; }
+.share-tip a { margin-left: 16px; }
+.share-tip :is(button, a):hover, .chip-guide a:hover { text-decoration: underline; text-underline-offset: .2em; }
+.manual-link { width: 100%; min-width: 0; margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
 .tool-tabs, #guide details { scroll-margin-top: 16px; }
 @media (prefers-reduced-motion: no-preference) {
   .lesson, .preview, details[open] > :not(summary) { animation: reveal .14s ease-out; }
@@ -228,7 +233,8 @@ kbd { font: 500 .9em -apple-system,BlinkMacSystemFont,sans-serif; white-space: n
 #assets p { grid-column: 1/-1; font-size: 13px; }
 #chip-hint { margin-top: 4px; }
 #assets .release-links { color: var(--blue); font-size: 14px; }
-.notice { font-size: 13px; margin-top: 9px; }
+.chip-guide, .notice { font-size: 13px; margin-top: 9px; }
+.chip-guide a { color: var(--blue); white-space: nowrap; }
 .start-links { margin-top: 6px; gap: 5px 15px; }
 .start-links .text-link { font-size: 14px; white-space: nowrap; }
 .start { margin-bottom: clamp(36px,5vw,74px); border-top: 1px solid var(--line); }

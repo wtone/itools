@@ -5,8 +5,8 @@ import ImageIO
 import UniformTypeIdentifiers
 import IToolsCore
 
-final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate {
-    enum State: String { case idle = "未录制", preparing = "准备中", starting = "正在启动", recording = "录制中", paused = "已暂停", stopping = "正在保存" }
+final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate, AVCaptureFileOutputDelegate {
+    enum State: String { case idle = "未录制", preparing = "准备中", starting = "正在启动", recording = "录制中", pausing = "正在暂停", paused = "已暂停", resuming = "正在继续", stopping = "正在保存" }
     @Published var state: State = .idle
     @Published var elapsed: TimeInterval = 0
     @Published var microphone = false
@@ -18,19 +18,43 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     private(set) var windowSource: RecordingWindowSource?
     private(set) var sourceTitle = ""
     var shortcut: (String) -> String? = { _ in nil }
-    enum RecoveryReason: String { case moveFailed = "无法移到保存位置", interrupted = "录制不完整" }
+    var showRecovery: (() -> Void)?
+    enum RecoveryReason: String {
+        case moveFailed = "无法移到保存位置", interrupted = "录制不完整"
+        case destinationChanged = "保存位置已变化，未覆盖原文件"
+    }
     enum Outcome {
         case saved(URL)
         case retained(URL, RecoveryReason, playable: Bool, detail: String)
         case failed(String)
+        case checkFiles(URL, URL)
 
         func copyRetained(to target: URL) throws {
             guard case .retained(let file, _, true, _) = self else { throw UserFacingError("没有可播放的录制副本。") }
-            guard !AdvancedFiles.exists(target) else { throw UserFacingError("请使用新文件名，原件和已有文件不会被覆盖。") }
-            try FileManager.default.copyItem(at: file, to: target)
+            try RecordingRecovery(file, playable: true).copy(to: target)
         }
     }
     @Published private(set) var outcome: Outcome?
+    @Published private(set) var recoveries: [RecordingRecovery]
+    private let recoveryStore: String
+
+    init(recoveryStore: String = "recording-recoveries.json") {
+        self.recoveryStore = recoveryStore
+        let stored = Storage.load([RecordingRecovery].self, recoveryStore, fallback: [])
+        recoveries = stored
+        super.init()
+        guard !stored.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            for item in stored where item.other == nil {
+                guard item.isOriginal, Self.canPlay(item.file) else { continue }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let index = self.recoveries.firstIndex(of: item) else { return }
+                    self.recoveries[index].playable = true
+                }
+            }
+        }
+    }
+
     var latest: URL? {
         guard case .saved(let url) = outcome else { return nil }
         return url
@@ -45,12 +69,24 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     private(set) lazy var audioPreview = RecordingAudioPreview(queue: queue)
     private var session: AVCaptureSession?
     private var output: AVCaptureFileOutput?
+    private let resumeLock = NSLock()
+    struct ResumeBoundary {
+        let time: CMTime
+        var tracks: Set<CMMediaType>
+
+        mutating func accepts(_ type: CMMediaType, at timestamp: CMTime) -> Bool {
+            guard timestamp.isNumeric, timestamp >= time else { return false }
+            tracks.remove(type)
+            return tracks.isEmpty
+        }
+    }
+    private var pendingResume: (output: AVCaptureFileOutput, boundary: ResumeBoundary)?
     private var windowSession: WindowRecordingSession?
     private var ticker: Timer?
     private var started: Date?
     private var pausedAt: Date?
     private var pausedDuration: TimeInterval = 0
-    private var currentURL: URL?
+    private var currentDestination: RecordingDestination?
     private var observer: NSObjectProtocol?
     var audioDevices: [AVCaptureDevice] {
         AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInMicrophone, .externalUnknown], mediaType: .audio, position: .unspecified).devices
@@ -69,6 +105,9 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     func prepare(destination: URL, audioOnly: Bool, region: CGRect?, displayID: CGDirectDisplayID,
                  window: RecordingWindowSource? = nil) {
         guard state == .idle else { return }
+        let target: RecordingDestination
+        do { target = try RecordingDestination(destination) }
+        catch { NoticeCenter.shared.report(error); return }
         windowSource = window
         sourceTitle = window?.title ?? (audioOnly ? "仅录音" : "自定义区域")
         mode = audioOnly ? .audio : window != nil ? .window : region != nil ? .region : .display
@@ -78,7 +117,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         let begin: (CGRect?) -> Void = { [weak self] area in
             guard let self, self.preparation == token else { return }
             self.preparation = nil; self.state = .starting
-            self.record(destination: destination, audioOnly: audioOnly, region: area, displayID: displayID, audioInput: confirmedInput)
+            self.record(destination: target, audioOnly: audioOnly, region: area, displayID: displayID, audioInput: confirmedInput)
         }
         let confirm = { [weak self] in
             guard let self, self.preparation == token else { return }
@@ -114,18 +153,18 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         controls.present(self, display: display, region: region, confirm: confirm, begin: begin)
     }
 
-    private func record(destination: URL, audioOnly: Bool, region: CGRect?, displayID: CGDirectDisplayID, audioInput: String?) {
+    private func record(destination: RecordingDestination, audioOnly: Bool, region: CGRect?, displayID: CGDirectDisplayID, audioInput: String?) {
         // Keep any existing destination until the recording has finished successfully.
-        let temporary = destination.deletingLastPathComponent().appendingPathComponent(".itools-recording-" + UUID().uuidString + (audioOnly ? ".m4a" : ".mov"))
+        let temporary = destination.url.deletingLastPathComponent().appendingPathComponent(".itools-recording-" + UUID().uuidString + (audioOnly ? ".m4a" : ".mov"))
         let fps = fps, cursor = showCursor
-        currentURL = destination
+        currentDestination = destination
         let geometry = NSScreen.screens.first { $0.captureGeometry?.id == displayID }?.captureGeometry
         let window = windowSource
         resultSource = window?.frame ?? region.flatMap { geometry?.globalPoints(from: $0) }
         // RegionSelector returns backing pixels, AVCaptureScreenInput requires display-local points.
         let crop = region == nil ? nil : resultSource.flatMap { geometry?.localPoints(fromGlobal: $0) }
         guard audioOnly || (geometry != nil && (region == nil || crop != nil)) else {
-            controls.dismiss(restore: true); currentURL = nil; windowSource = nil; state = .idle
+            controls.dismiss(restore: true); currentDestination = nil; windowSource = nil; state = .idle
             NoticeCenter.shared.report(UserFacingError("所选显示区域已变化，请重新框选。")); return
         }
         self.queue.async {
@@ -164,6 +203,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
                 }
                 let fileOutput: AVCaptureFileOutput = audioOnly ? AVCaptureAudioFileOutput() : AVCaptureMovieFileOutput()
                 guard session.canAddOutput(fileOutput) else { throw UserFacingError("无法创建录制文件。") }
+                fileOutput.delegate = self
                 session.addOutput(fileOutput); session.commitConfiguration()
                 self.session = session; self.output = fileOutput
                 self.observer = NotificationCenter.default.addObserver(forName: .AVCaptureSessionRuntimeError, object: session, queue: .main) { [weak self] note in
@@ -180,7 +220,7 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
             } catch {
                 self.cleanup()
                 DispatchQueue.main.async {
-                    self.controls.dismiss(restore: true); self.currentURL = nil; self.windowSource = nil
+                    self.controls.dismiss(restore: true); self.currentDestination = nil; self.windowSource = nil
                     self.state = .idle; NoticeCenter.shared.report(error)
                 }
             }
@@ -192,15 +232,88 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     }
     func pauseResume() {
         guard state == .recording || state == .paused else { return }
-        if state == .recording {
-            state = .paused; pausedAt = Date()
-            queue.async { self.windowSession?.pause(); self.output?.pauseRecording() }
-        } else {
-            if let pause = pausedAt { pausedDuration += Date().timeIntervalSince(pause) }
-            pausedAt = nil; state = .recording
-            queue.async { self.windowSession?.resume(); self.output?.resumeRecording() }
-        }
+        let pausing = state == .recording
+        state = pausing ? .pausing : .resuming
         controls.updateStatus()
+        queue.async {
+            if let window = self.windowSession {
+                if pausing { window.pause() } else { window.resume() }
+                self.confirmPause(pausing)
+            } else if pausing { self.output?.pauseRecording() }
+            else { self.resumeWhenCurrent() }
+        }
+    }
+
+    // File outputs can deliver buffered samples captured while paused, even after didPause.
+    // Resume only at a sample boundary once all recorded tracks have reached the new time.
+    private func resumeWhenCurrent() {
+        guard let output, let session else { return }
+        let clock: CMClock?
+        if #available(macOS 12.3, *) { clock = session.synchronizationClock }
+        else { clock = session.masterClock }
+        let tracks = Set(output.connections.flatMap(\.inputPorts).compactMap { port -> CMMediaType? in
+            switch port.mediaType { case .video: return kCMMediaType_Video; case .audio: return kCMMediaType_Audio; default: return nil }
+        })
+        guard let clock, !tracks.isEmpty else { resumeFailed(); return }
+        let time = CMClockGetTime(clock)
+        resumeLock.lock()
+        pendingResume = (output, ResumeBoundary(time: time, tracks: tracks))
+        resumeLock.unlock()
+        queue.asyncAfter(deadline: .now() + 3) { [weak self, weak output] in
+            guard let self, let output else { return }
+            self.resumeLock.lock()
+            let pending = self.pendingResume?.output === output && self.pendingResume?.boundary.time == time
+            if pending { self.pendingResume = nil }
+            self.resumeLock.unlock()
+            if pending { self.resumeFailed() }
+        }
+    }
+    private func resumeFailed() {
+        DispatchQueue.main.async {
+            guard self.state == .resuming else { return }
+            self.state = .paused
+            self.controls.updateStatus()
+            NoticeCenter.shared.report(UserFacingError("无法确认输入已恢复，录制仍暂停。请检查设备后重试或停止保存。"))
+        }
+    }
+    func fileOutputShouldProvideSampleAccurateRecordingStart(_ output: AVCaptureFileOutput) -> Bool { true }
+    func fileOutput(_ output: AVCaptureFileOutput, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        resumeLock.lock()
+        guard pendingResume?.output === output,
+              let type = sampleBuffer.formatDescription?.mediaType,
+              pendingResume?.boundary.accepts(type.rawValue, at: sampleBuffer.presentationTimeStamp) == true
+        else { resumeLock.unlock(); return }
+        pendingResume = nil
+        resumeLock.unlock()
+        output.resumeRecording()
+    }
+    private func cancelResume() {
+        resumeLock.lock()
+        pendingResume = nil
+        resumeLock.unlock()
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didPauseRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
+        confirmPause(true, output: output)
+    }
+    func fileOutput(_ output: AVCaptureFileOutput, didResumeRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
+        confirmPause(false, output: output)
+    }
+    func confirmPause(_ paused: Bool, output: AVCaptureFileOutput? = nil) {
+        DispatchQueue.main.async {
+            guard self.state == (paused ? .pausing : .resuming),
+                  output == nil || output === self.output else { return }
+            if paused {
+                let now = Date()
+                self.pausedAt = now
+                if let start = self.started { self.elapsed = now.timeIntervalSince(start) - self.pausedDuration }
+            } else if let pause = self.pausedAt {
+                self.pausedDuration += Date().timeIntervalSince(pause)
+                self.pausedAt = nil
+            }
+            self.state = paused ? .paused : .recording
+            self.controls.updateStatus()
+        }
     }
     func stop() {
         if state == .preparing {
@@ -212,23 +325,30 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
             queue.async { self.windowSession?.stop() }
             return
         }
-        guard state == .recording || state == .paused else { return }
+        guard state == .recording || state == .paused || state == .pausing || state == .resuming else { return }
         state = .stopping; ticker?.invalidate(); ticker = nil; controls.dismiss()
-        queue.async { self.windowSession?.stop(); self.output?.stopRecording() }
+        queue.async { self.cancelResume(); self.windowSession?.stop(); self.output?.stopRecording() }
     }
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
-        recordingStarted()
+        let port = connections.flatMap(\.inputPorts).first { $0.mediaType == .audio }
+        let input = port?.input as? AVCaptureDeviceInput
+        recordingStarted(audioDevice: input?.device.localizedName)
     }
-    private func recordingStarted() {
+    func recordingStarted(audioDevice: String? = nil) {
         DispatchQueue.main.async {
             if self.state == .stopping { self.queue.async { self.output?.stopRecording() }; return }
+            if self.mode == .audio {
+                self.sourceTitle = "仅录音 · " + (audioDevice ?? "音频输入已开启")
+            }
             self.state = .recording; self.started = Date(); self.pausedDuration = 0; self.elapsed = 0
-            self.controls.started()
-            self.ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self.controls.started(self)
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
                 guard let self = self, self.state == .recording, let start = self.started else { return }
                 self.elapsed = Date().timeIntervalSince(start) - self.pausedDuration
                 self.controls.updateStatus()
             }
+            self.ticker = timer
+            RunLoop.main.add(timer, forMode: .common)
         }
     }
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
@@ -239,28 +359,36 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
             self.ticker?.invalidate(); self.ticker = nil; self.controls.dismiss(restore: self.state == .starting)
             self.windowSource = nil
             self.state = .stopping
-            let destination = self.currentURL
-            self.currentURL = nil
+            let destination = self.currentDestination
+            self.currentDestination = nil
             self.queue.async {
                 self.cleanup()
                 let result = Self.finish(outputFileURL, destination: destination, error: error)
-                DispatchQueue.main.async {
-                    self.outcome = result; self.state = .idle
-                    switch result {
-                    case .saved(let url):
-                        NoticeCenter.shared.success("录制已保存：" + url.lastPathComponent)
-                        if movie { self.showResult(url) }
-                    case .retained(let url, let reason, _, let detail):
-                        NoticeCenter.shared.report(UserFacingError("\(reason.rawValue)。\(detail)\n已保留原件：\(url.path)"))
-                    case .failed(let detail):
-                        NoticeCenter.shared.report(UserFacingError("录制失败，未生成文件。\(detail)"))
-                    }
-                }
+                DispatchQueue.main.async { self.presentCompletion(result, movie: movie) }
             }
         }
     }
 
-    static func finish(_ file: URL, destination: URL?, error: Error?) -> Outcome {
+    func presentCompletion(_ result: Outcome, movie: Bool) {
+        outcome = result; state = .idle
+        switch result {
+        case .saved(let url):
+            NoticeCenter.shared.success("录制已保存：" + url.lastPathComponent)
+            if movie { showResult(url) }
+        case .retained(let url, let reason, let playable, let detail):
+            let warning = rememberRecovery(RecordingRecovery(url, playable: playable))
+            if reason == .destinationChanged || reason == .moveFailed { showRecovery?() }
+            NoticeCenter.shared.report(UserFacingError("\(reason.rawValue)。\(detail)\n已保留原件：\(url.path)" + warning))
+        case .checkFiles(let target, let other):
+            let warning = rememberRecovery(RecordingRecovery(other, other: target))
+            showRecovery?()
+            NoticeCenter.shared.report(UserFacingError("保存时文件发生冲突，无法确认最终位置。请核对两份文件。\n\(target.path)\n\(other.path)" + warning))
+        case .failed(let detail):
+            NoticeCenter.shared.report(UserFacingError("录制失败，未生成文件。\(detail)"))
+        }
+    }
+
+    static func finish(_ file: URL, destination: RecordingDestination?, error: Error?) -> Outcome {
         let fm = FileManager.default
         guard fm.fileExists(atPath: file.path) else { return .failed(error?.localizedDescription ?? "请检查磁盘空间与权限。") }
         let playable = canPlay(file)
@@ -269,12 +397,13 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
             return .retained(file, .interrupted, playable: playable, detail: error?.localizedDescription ?? "无法确认录制内容完整。")
         }
         do {
-            var isDirectory: ObjCBool = false
-            if fm.fileExists(atPath: destination.path, isDirectory: &isDirectory) {
-                guard !isDirectory.boolValue else { throw UserFacingError("目标位置是文件夹。") }
-                _ = try fm.replaceItemAt(destination, withItemAt: file)
-            } else { try fm.moveItem(at: file, to: destination) }
-            return .saved(destination)
+            switch try destination.save(file) {
+            case .saved: return .saved(destination.url)
+            case .changed:
+                return .retained(file, .destinationChanged, playable: true,
+                                 detail: "请在主窗口的「录屏」页点「另存副本」，使用新的文件名。")
+            case .checkBothFiles: return .checkFiles(destination.url, file)
+            }
         } catch {
             return .retained(file, .moveFailed, playable: true, detail: error.localizedDescription)
         }
@@ -291,16 +420,45 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
         return (try? generator.copyCGImage(at: .zero, actualTime: nil)) != nil
     }
 
-    func saveRecoveryCopy() {
-        guard !converting, !isActive, let outcome, case .retained(let file, _, true, _) = outcome,
-              let target = Panels.save(name: "Recovered-" + CaptureService.timestamp() + "." + file.pathExtension,
-                                       types: [file.pathExtension]) else { return }
+    private func rememberRecovery(_ item: RecordingRecovery) -> String {
+        recoveries = [item] + recoveries.filter { $0.id != item.id }
+        do { try Storage.save(recoveries, recoveryStore); return "" }
+        catch { return "\n恢复提示未能保存，请记下文件位置。\(error.localizedDescription)" }
+    }
+
+    func dismissRecovery(_ item: RecordingRecovery) {
+        guard !converting, !isActive, recoveries.contains(item) else { return }
+        let remaining = recoveries.filter { $0.id != item.id }
+        do {
+            try Storage.save(remaining, recoveryStore)
+            recoveries = remaining
+            switch outcome {
+            case .retained(let file, _, _, _) where file == item.file: outcome = nil
+            case .checkFiles(_, let other) where other == item.file: outcome = nil
+            default: break
+            }
+        } catch { NoticeCenter.shared.report(UserFacingError("移除恢复提示失败，原件仍保留。\(error.localizedDescription)")) }
+    }
+
+    func verifyRecovery(_ item: RecordingRecovery) -> Bool {
+        guard recoveries.contains(item), item.playable, item.isOriginal else {
+            NoticeCenter.shared.report(UserFacingError("原件已变化或无法确认可播放，请在访达中核对。"))
+            return false
+        }
+        return true
+    }
+
+    func saveRecoveryCopy(_ item: RecordingRecovery, to destination: URL? = nil) {
+        guard !converting, !isActive, verifyRecovery(item),
+              let target = destination ?? Panels.save(name: "Recovered-" + CaptureService.timestamp() + "." + item.file.pathExtension,
+                                                       types: [item.file.pathExtension]) else { return }
         converting = true
         queue.async {
             do {
-                try outcome.copyRetained(to: target)
+                try item.copy(to: target)
                 DispatchQueue.main.async {
                     self.converting = false
+                    self.dismissRecovery(item)
                     self.outcome = .saved(target)
                     NoticeCenter.shared.success("已另存副本，原件保留在原位置。")
                 }
@@ -335,12 +493,21 @@ final class RecordingService: NSObject, ObservableObject, AVCaptureFileOutputRec
     }
     private func cleanup() {
         windowSession = nil
-        session?.stopRunning(); session = nil; output = nil
+        cancelResume(); session?.stopRunning(); output?.delegate = nil; session = nil; output = nil
         if let observer = observer { NotificationCenter.default.removeObserver(observer); self.observer = nil }
     }
+    var gifDestinations: () -> (URL, URL)? = {
+        guard let input = Panels.chooseFiles(types: ["mov", "mp4", "m4v"], multiple: false).first,
+              let url = Panels.save(name: input.deletingPathExtension().lastPathComponent + ".gif", types: ["gif"]) else { return nil }
+        return (input, url)
+    }
     func convertGIF() {
-        guard !converting, let input = Panels.chooseFiles(types: ["mov", "mp4", "m4v"], multiple: false).first,
-              let url = Panels.save(name: input.deletingPathExtension().lastPathComponent + ".gif", types: ["gif"]) else { return }
+        guard !isActive else {
+            controls.showGIFRestriction()
+            NoticeCenter.shared.success("请等待录制停止并保存完成后再转为 GIF")
+            return
+        }
+        guard !converting, let (input, url) = gifDestinations(), !isActive, !converting else { return }
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".itools-gif-" + UUID().uuidString + ".gif")
         converting = true
         queue.async {

@@ -9,7 +9,9 @@ struct RecordingPage: View {
     var standalone = false
     let togglePanel: () -> Void
     let editShortcuts: () -> Void
-    @State private var target: RecordingTarget?
+    @State private var selection = RecordingTargetSelection()
+    @State private var hoveredMode: RecordingMode?
+    private var target: RecordingTarget? { selection.target }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var tabs
     static let coral = Color(red: 0.835, green: 0.208, blue: 0.263)
@@ -25,11 +27,11 @@ struct RecordingPage: View {
                     modeTabs
                     switch service.mode {
                     case .display, .window:
-                        RecordingTargetPicker(mode: service.mode, target: $target).id(service.mode)
+                        RecordingTargetPicker(mode: service.mode, selection: $selection).id(service.mode)
                     case .region:
                         instructions("在任意一块屏幕上拖动框选", detail: "选好后用方向键微调位置，按住 ⌘ 或 ⇧ 加方向键调整边界。")
                     case .audio:
-                        instructions("只录制所选音频输入", detail: "保存为 M4A，无需屏幕录制权限。选择保存位置后开始录音。")
+                        instructions("只录制所选音频输入", detail: "选好 M4A 保存位置后开始录音，无需屏幕录制权限。点菜单栏计时器可暂停。")
                     }
                     options
                     Divider()
@@ -46,11 +48,10 @@ struct RecordingPage: View {
                 .padding(18).background(InterfaceStyle.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 18))
                 .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(InterfaceStyle.border.opacity(0.55)))
                 .accentColor(accent)
-                .onChange(of: service.mode) { mode in
-                    if mode == .audio || mode == .region || (mode == .window) != (target?.window != nil) { target = nil }
-                }
+                .onChange(of: service.mode) { selection.modeChanged(to: $0) }
                 if !standalone {
-                    if service.outcome != nil { outcome.padding(14).instrumentSurface() }
+                    outcome
+                    ForEach(service.recoveries) { item in recovery(item).padding(14).instrumentSurface() }
                     videoTools
                 }
             }
@@ -104,7 +105,7 @@ struct RecordingPage: View {
                 Button { service.mode = mode } label: {
                     Label(mode.rawValue, systemImage: mode.symbol)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(selected ? accent : InterfaceStyle.secondary)
+                        .foregroundColor(selected || hoveredMode == mode ? accent : InterfaceStyle.secondary)
                         .frame(maxWidth: .infinity, minHeight: 35)
                         .background {
                             if selected {
@@ -114,7 +115,13 @@ struct RecordingPage: View {
                             }
                         }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                    .modifier(HoverNavigation(allowed: !selected) { service.mode = mode })
+                    .onHover { inside in
+                        if inside { hoveredMode = mode }
+                        else if hoveredMode == mode { hoveredMode = nil }
+                    }
+                    .modifier(HoverNavigation(allowed: !selected && selection.allowsHover) {
+                        if selection.allowsHover { service.mode = mode }
+                    })
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }.padding(4).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
@@ -234,33 +241,60 @@ struct RecordingPage: View {
                 Image(systemName: "checkmark.circle").foregroundColor(.green)
                 Text(url.lastPathComponent).lineLimit(1); Spacer()
                 fileActions(url, playable: true)
-            }
-        case .retained(let url, let reason, let playable, _):
-            VStack(alignment: .leading, spacing: 8) {
-                Label(reason.rawValue, systemImage: "exclamationmark.triangle.fill").foregroundColor(.orange)
-                Text(playable ? "原件已保留，请先播放检查，再另存副本。" : "原件已保留，但无法确认可播放。请在访达中检查文件。")
-                    .foregroundColor(.secondary).font(.system(size: 12))
-                HStack {
-                    Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle).help(url.path)
-                    Spacer()
-                    if playable {
-                        Button("另存副本…") { service.saveRecoveryCopy() }.disabled(service.converting || service.isActive)
-                    }
-                    fileActions(url, playable: playable)
-                }
-            }
+            }.padding(14).instrumentSurface()
         case .failed:
             Label("录制失败，未生成文件", systemImage: "exclamationmark.triangle.fill").foregroundColor(.orange)
-        case nil: EmptyView()
+                .padding(14).instrumentSurface()
+        case .retained, .checkFiles, nil: EmptyView()
         }
     }
 
-    @ViewBuilder private func fileActions(_ url: URL, playable: Bool) -> some View {
+    private func recovery(_ item: RecordingRecovery) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                if case .retained(let file, let reason, _, _) = service.outcome, file == item.file {
+                    Label(reason.rawValue, systemImage: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                } else {
+                    Label("待核对的录制文件", systemImage: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                }
+                if let date = item.date { Text(date, format: .dateTime.month().day().hour().minute()).foregroundColor(.secondary) }
+                Spacer()
+                Button("仅移除提示") { service.dismissRecovery(item) }
+                    .help("保留磁盘上的文件，只从此列表移除").disabled(service.converting || service.isActive)
+            }
+            if let target = item.other {
+                Text("无法确认保存结果，请在访达中核对两份文件。")
+                ForEach([target, item.file], id: \.self) { url in
+                    HStack {
+                        Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle).help(url.path)
+                        Spacer()
+                        fileActions(url, playable: false)
+                    }
+                }
+            } else {
+                let playable = item.playable && item.isOriginal
+                Text(playable ? "原件已保留，请先播放检查，再另存副本。" : "无法确认原件或播放状态，请在访达中核对原路径。")
+                    .foregroundColor(.secondary).font(.system(size: 12))
+                HStack {
+                    Text(item.file.path).lineLimit(1).truncationMode(.middle).help(item.file.path)
+                    Spacer()
+                    if playable {
+                        Button("另存副本…") { service.saveRecoveryCopy(item) }.disabled(service.converting || service.isActive)
+                    }
+                    fileActions(item.file, playable: playable, recovery: item)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func fileActions(_ url: URL, playable: Bool, recovery: RecordingRecovery? = nil) -> some View {
         if playable {
             if ["mov", "mp4", "m4v"].contains(url.pathExtension.lowercased()) {
-                Button("裁剪副本") { service.showTrim(url) }.disabled(service.converting || service.isActive)
+                Button("裁剪副本") {
+                    if recovery.map(service.verifyRecovery) ?? true { service.showTrim(url) }
+                }.disabled(service.converting || service.isActive)
             }
-            Button("打开") { NSWorkspace.shared.open(url) }
+            Button("打开") { if recovery.map(service.verifyRecovery) ?? true { NSWorkspace.shared.open(url) } }
         }
         Button("在访达显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }

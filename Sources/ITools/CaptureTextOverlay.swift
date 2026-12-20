@@ -3,12 +3,27 @@ import SwiftUI
 
 struct CaptureTextButtons: View {
     @ObservedObject var overlay: CaptureTextOverlay
+    var editor: CaptureService? = nil
+
+    func show(translate: Bool) {
+        guard let editor, !translate || overlay.selectedText.isEmpty else {
+            overlay.showText(translate: translate)
+            return
+        }
+        overlay.prepare()
+        overlay.hideActions()
+        if editor.recognitionOutdated || (editor.recognizedText.isEmpty && editor.recognizedCodes.isEmpty) {
+            editor.recognize(presentResult: true, pasteboard: overlay.pasteboard, translate: translate)
+        } else {
+            editor.showRecognitionResult(translate: translate, pasteboard: overlay.pasteboard)
+        }
+    }
 
     var body: some View {
-        Button { overlay.showText(translate: false) } label: {
+        Button { show(translate: false) } label: {
             Label(overlay.recognizing ? "识别中…" : "提取文字", systemImage: "text.viewfinder")
         }.help("提取整张图片的文字，也可以用选择工具直接拖选文字")
-        Button { overlay.showText(translate: true) } label: {
+        Button { show(translate: true) } label: {
             Label("翻译", systemImage: "character.bubble")
         }.help("翻译选中文字，未选择时翻译全部文字")
     }

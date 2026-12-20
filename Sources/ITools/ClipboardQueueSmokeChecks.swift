@@ -3,7 +3,58 @@ import SwiftUI
 import IToolsCore
 
 enum ClipboardQueueSmokeChecks {
+    private static func checkAttachments() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        let board = NSPasteboard.withUniqueName(), service = ClipboardService(pasteboard: board)
+        let presenter = NoticeCenter.shared.errorPresenter
+        defer {
+            NoticeCenter.shared.errorPresenter = presenter
+            service.stop()
+            board.releaseGlobally()
+            try? manager.removeItem(at: root)
+        }
+        let a = try FileOperations.create(in: root, name: "附件 A.txt")
+        let b = try FileOperations.create(in: root, name: "附件 B.txt")
+        let moved = root.appendingPathComponent("已改名.txt")
+        let paths = try JSONEncoder().encode([a.absoluteString, b.absoluteString])
+        let group = ClipEntry(kind: .files, text: "附件 A.txt\n附件 B.txt", source: "fixture",
+                              payload: [.init(type: "com.itools.file-list", data: paths)])
+        service.enqueue(group)
+        service.enqueue(ClipEntry(kind: .text, text: "C", source: "fixture", payload: []))
+        let ids = service.stack.map(\.id)
+        board.clearContents()
+        board.setString("原剪贴板", forType: .string)
+        let before = board.changeCount
+        var warning: String?, sent = 0
+        NoticeCenter.shared.errorPresenter = { warning = $0 }
+        func attempt() {
+            service.submitNext { item, finish in
+                let prepared = service.copy(item.entry, to: board, queued: true)
+                if prepared { sent += 1 }
+                finish(prepared)
+            }
+        }
+        try manager.moveItem(at: b, to: moved)
+        attempt()
+        let deadline = Date().addingTimeInterval(2)
+        while warning == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        guard warning?.contains(b.lastPathComponent) == true, sent == 0, board.changeCount == before,
+              board.string(forType: .string) == "原剪贴板", service.stack.map(\.id) == ids, service.lastSent == nil else {
+            throw UserFacingError("Clipboard queue smoke: missing attachment replaced the clipboard, submitted a partial group or consumed an item")
+        }
+        try manager.moveItem(at: moved, to: b)
+        attempt()
+        let written = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        guard written == [a, b], sent == 1, service.stack.map(\.id) == [ids[1]], service.lastSent?.id == ids[0] else {
+            throw UserFacingError("Clipboard queue smoke: restored attachment did not advance exactly once with both URLs")
+        }
+        print("PASS: renamed attachment preserves private clipboard and both queue items; retry submits both files and advances once")
+    }
+
     static func run(model: AppModel, destination: URL) throws {
+        try checkAttachments()
         func require(_ condition: Bool, _ message: String) throws {
             if !condition { throw UserFacingError("Clipboard queue smoke: " + message) }
         }
@@ -102,11 +153,11 @@ enum ClipboardQueueSmokeChecks {
         let a = service.entries[0], b = service.entries[1], c = service.entries[2]
         service.enqueue(a); service.enqueue(b); service.enqueue(a)
         var prompts: [Int] = []
-        service.delete(c) { prompts.append($0); return .cancel }
+        service.delete(c) { prompts.append($0.pending.count); return .cancel }
         try require(prompts.isEmpty && service.entries == [a, b], "unrelated history deletion prompted")
-        service.delete(a) { prompts.append($0); return .cancel }
+        service.delete(a) { prompts.append($0.pending.count); return .cancel }
         try require(prompts == [2] && service.entries == [a, b] && service.stackCount == 3, "cancel or duplicate count")
-        service.delete(b) { prompts.append($0); return .historyOnly }
+        service.delete(b) { prompts.append($0.pending.count); return .historyOnly }
         try require(prompts == [2, 1] && service.entries == [a] && service.stack.map(\.entry) == [a, b, a],
                     "history-only deletion consumed a queued item")
         let pending = service.stack.first?.id, before = board.changeCount
@@ -136,7 +187,7 @@ enum ClipboardQueueSmokeChecks {
                     !QueuePasteTarget.isReadOnly(role: nil, enabled: nil, editable: nil,
                                                  valueSettable: nil, selectionSettable: nil),
                     "read-only, editable or unknown target misclassified")
-        service.delete(a) { prompts.append($0); return .includingQueue }
+        service.delete(a) { prompts.append($0.pending.count); return .includingQueue }
         try require(prompts == [2, 1, 2] && service.entries.isEmpty && service.stack.map(\.entry) == [b],
                     "including queue did not remove exactly the matching copies")
         sendToPrivateBoard()

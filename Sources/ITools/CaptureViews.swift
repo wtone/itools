@@ -39,6 +39,7 @@ struct CapturePage: View {
             }.disabled(capture.busy)
             HStack(spacing: 16) {
                 HStack(spacing: 5) { ShortcutBadge(keys: "空格"); Text("框选前选窗口") }
+                    .help("按空格后用方向键切换窗口，回车建立选区，再按回车完成")
                 HStack(spacing: 5) { ShortcutBadge(keys: "方向键"); Text("微调选区") }
                     .help("每次移动 1 像素，⌘ 加方向键扩大边界，⇧ 加方向键缩小边界")
                 Label("向下滚动截长图", systemImage: "arrow.down")
@@ -68,6 +69,14 @@ struct CapturePage: View {
                         Button("翻译") { capture.showRecognitionResult(translate: true) }
                     }
                 }
+            }
+            if !capture.recognitionOutdated && !capture.recognizedCodes.isEmpty {
+                let revision = capture.editorRevision
+                CaptureCodeResults(text: capture.recognizedText, codes: capture.recognizedCodes) { value, label in
+                    guard revision == capture.editorRevision else { return }
+                    if copyText(value) { NoticeCenter.shared.success("已复制" + label) }
+                    else { NoticeCenter.shared.report(UserFacingError("复制失败，请重试")) }
+                }.id(revision).padding(14).instrumentSurface()
             }
             if let draft = capture.previousTextDraft {
                 DisclosureGroup("查看修改前的手动草稿（可能包含已遮盖内容）") {
@@ -109,7 +118,7 @@ enum CaptureRecognitionPanel {
         if let previousFrame {
             panel.setFrame(previousFrame, display: true)
         } else {
-            place(panel, size: NSSize(width: 460, height: 340), owner: owner)
+            place(panel, size: NSSize(width: 460, height: result.codes.isEmpty ? 340 : 440), owner: owner)
         }
     }
 
@@ -174,13 +183,15 @@ enum CaptureRecognitionPanel {
         return best
     }
 
-    static func makePanel(text: String, translate: Bool = false, boxes: [CGRect] = [], source: CGImage? = nil) -> FloatingToolPanel {
+    static func makePanel(text: String, translate: Bool = false, boxes: [CGRect] = [], source: CGImage? = nil,
+                          codes: [String] = [], pasteboard: NSPasteboard = .general,
+                          applyCorrection: ((String, String) -> Bool)? = nil) -> FloatingToolPanel {
         let panel = FloatingToolPanel(title: "屏幕识别结果")
         let close = { [weak panel] in
             panel?.close()
             panel?.contentView = nil
         }
-        if text.isEmpty {
+        if text.isEmpty && codes.isEmpty {
             panel.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 12) {
                 Label("屏幕识别结果", systemImage: "text.viewfinder").font(.headline)
                 Text("未识别到文字或二维码，试试更清晰的图片。").foregroundColor(.secondary)
@@ -189,8 +200,8 @@ enum CaptureRecognitionPanel {
                 .capturePanel())
             panel.place(size: NSSize(width: 460, height: 130))
         } else {
-            setResult(CaptureTextResult(text: text, translate: translate, pasteboard: .general,
-                                        closeAfterCopy: true, boxes: boxes, source: source) { close() }, in: panel)
+            setResult(CaptureTextResult(text: text, translate: translate, pasteboard: pasteboard, closeAfterCopy: true,
+                                        boxes: boxes, source: source, codes: codes, applyCorrection: applyCorrection) { close() }, in: panel)
         }
         return panel
     }
@@ -267,7 +278,7 @@ struct EditorView: View {
             }
             HStack {
                 Spacer()
-                CaptureTextButtons(overlay: imageText).labelStyle(.titleOnly)
+                CaptureTextButtons(overlay: imageText, editor: capture).labelStyle(.titleOnly)
                 Button("文字与二维码") { capture.recognize() }.disabled(capture.busy)
                 Button("贴图") { capture.pin() }.help("图片画布获得焦点时，按空格贴图")
                 CaptureCopyButton { capture.copyImage() }.disabled(capture.busy)

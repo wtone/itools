@@ -5,11 +5,13 @@ enum ScrollingCaptureSmokeChecks {
     private final class Feed {
         private let lock = NSLock()
         private var image: CGImage
+        private var reads = 0
+        var readCount: Int { lock.lock(); defer { lock.unlock() }; return reads }
         var delay: TimeInterval = 0
         init(offset: Int = 0) { image = ScrollingCaptureSmokeChecks.image(offset: offset) }
         func set(_ image: CGImage) { lock.lock(); self.image = image; lock.unlock() }
         func read() -> CGImage {
-            lock.lock(); let image = image, delay = delay; lock.unlock()
+            lock.lock(); reads += 1; let image = image, delay = delay; lock.unlock()
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             return image
         }
@@ -31,12 +33,14 @@ enum ScrollingCaptureSmokeChecks {
         guard condition() else { throw UserFacingError("Smoke: scrolling controller did not advance in time") }
     }
     static func run(destination: URL) throws {
+        try checkCaptureShortcuts()
         try checkNativeLayout(destination: destination)
         try checkSelectionHistory()
         try checkLiveAnnotations()
         try checkFooterRedactions()
         try checkTemporaryPins()
         try checkPartialCapture()
+        try checkPauseAndLimits()
         let directFeed = Feed(offset: 65)
         let firstViewport = AnnotationDocument(image: NSImage(cgImage: image(offset: 0), size: .zero))
         let direct = ScrollingCaptureController(document: firstViewport, disposition: .pin, frameProvider: { _, _ in directFeed.read() })
@@ -131,6 +135,160 @@ enum ScrollingCaptureSmokeChecks {
         try wait { final != nil }
         guard final?.frames == 2, final?.document.image?.size.height == 305 else { throw UserFacingError("Smoke: finish during sampling used a stale frame") }
         print("PASS: finishing during an in-flight sample waits and captures a fresh final frame; no desktop or general pasteboard accessed")
+    }
+
+    private final class TestHotKeys: HotKeyRegistering {
+        var bindings: [UInt32: (key: UInt32, modifiers: UInt32, run: () -> Void)] = [:]
+        var pinRegistrations = 0
+        let pin = KeyChord(17, 1)
+        func register(_ id: UInt32, key: UInt32, modifiers: UInt32, action: @escaping () -> Void) -> OSStatus {
+            if key == pin.key && modifiers == pin.carbonModifiers { pinRegistrations += 1 }
+            bindings[id] = (key, modifiers, action)
+            return noErr
+        }
+        func unregister(_ id: UInt32) { bindings.removeValue(forKey: id) }
+        var pinAction: (() -> Void)? {
+            bindings.values.first { $0.key == pin.key && $0.modifiers == pin.carbonModifiers }?.run
+        }
+    }
+
+    private static func checkCaptureShortcuts() throws {
+        let keys = TestHotKeys(), manager = ShortcutManager(hotKeys: keys)
+        manager.preferences.reset()
+        manager.start()
+        let persistent = Set(keys.bindings.keys)
+        let editor = ShortcutEditor(manager: manager)
+        let feed = Feed(), document = AnnotationDocument()
+        let controller = ScrollingCaptureController(document: document, frameProvider: { _, _ in feed.read() })
+        let board = NSPasteboard.withUniqueName()
+        defer { controller.cancel(); manager.stop(); board.releaseGlobally() }
+        board.clearContents()
+        board.setString("original", forType: .string)
+        let before = board.changeCount
+        var activePID = 41, outputs: [CaptureDisposition] = []
+        controller.prepareSyntheticCheck(autoStart: true, shortcuts: (keys, { activePID == 41 })) { output in
+            guard let output else { return }
+            outputs.append(output.disposition)
+            board.clearContents()
+            board.setData(output.document.render()!.png!, forType: .png)
+        }
+        try wait { controller.started && !controller.processing }
+        guard let stale = keys.pinAction, let action = manager.preferences.actions.first,
+              !persistent.isEmpty, keys.bindings.count == persistent.count + 3 else {
+            throw UserFacingError("Smoke: missing temporary pin, space or escape shortcut")
+        }
+        editor.begin(action)
+        guard keys.bindings.count == 3, keys.pinAction != nil else {
+            throw UserFacingError("Smoke: editing a permanent shortcut unregistered a capture shortcut")
+        }
+        editor.cancel()
+        controller.updateCaptureShortcuts()
+        guard keys.pinRegistrations == 1, keys.bindings.count == persistent.count + 3 else {
+            throw UserFacingError("Smoke: shortcut rebuild or same-application focus change duplicated a binding")
+        }
+        activePID = 42
+        stale() // A queued callback can arrive before the activation observer runs.
+        controller.updateCaptureShortcuts()
+        guard keys.pinAction == nil, Set(keys.bindings.keys) == persistent, !controller.finishing,
+              outputs.isEmpty, board.changeCount == before else {
+            throw UserFacingError("Smoke: another application lost Command-T or received the capture")
+        }
+        activePID = 41
+        controller.updateCaptureShortcuts()
+        controller.updateCaptureShortcuts()
+        guard let restored = keys.pinAction, keys.pinRegistrations == 2 else {
+            throw UserFacingError("Smoke: returning to the source did not restore Command-T exactly once")
+        }
+        controller.togglePause()
+        controller.annotate()
+        try wait { controller.editorWindow != nil }
+        document.beginTextEditing()
+        restored()
+        controller.pinSelection(as: .pin)
+        guard keys.pinAction == nil, !controller.finishing, outputs.isEmpty, board.changeCount == before else {
+            throw UserFacingError("Smoke: inline editing triggered capture delivery")
+        }
+        document.commitTextEditing(cancelled: true)
+        controller.resumeCapture()
+        guard let pin = keys.pinAction else { throw UserFacingError("Smoke: leaving annotation did not restore Command-T") }
+        pin(); pin()
+        try wait { !outputs.isEmpty }
+        guard outputs == [.pin], board.data(forType: .png) != nil, Set(keys.bindings.keys) == persistent else {
+            throw UserFacingError("Smoke: repeated pin delivered twice or leaked temporary shortcuts")
+        }
+        print("PASS: synthetic app switch releases Command-T, Space and Esc; shortcut editing, text editing and repeated activation preserve one pin")
+    }
+
+    private static func checkPauseAndLimits() throws {
+        let feed = Feed()
+        let service = CaptureService(), board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let controller = ScrollingCaptureController(frameProvider: { _, _ in feed.read() })
+        defer { controller.cancel() }
+        var time: TimeInterval = 0
+        var writes = 0, copies = 0
+        var output: ScrollingCaptureController.Output?
+        var exportError: Error?
+        controller.prepareSyntheticCheck(autoStart: true, now: { time }) { result in
+            guard let result else { return }
+            output = result
+            do {
+                try service.acceptRegionCapture(result.document, scrollingFrames: result.frames, disposition: result.disposition,
+                                                pasteboard: board, write: { _, _ in writes += 1 },
+                                                copy: { _, _ in copies += 1; return true })
+            } catch { exportError = error }
+        }
+        try wait { controller.started && !controller.processing }
+        time = 179
+        controller.togglePause()
+        let reads = feed.readCount, preview = controller.preview
+        feed.set(image(offset: 65))
+        time += 5
+        RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+        guard controller.paused, !controller.limitReached, !controller.finishing, preview === controller.preview,
+              feed.readCount == reads, writes == 0, copies == 0, output == nil else {
+            throw UserFacingError("Smoke: manual pause crossed 180 s and sampled or exported the changed viewport")
+        }
+        controller.annotate()
+        guard controller.editorWindow != nil else { throw UserFacingError("Smoke: paused capture could not annotate") }
+        time += 10
+        controller.resumeCapture()
+        try wait { controller.count == 2 && !controller.processing }
+        let resumedReads = feed.readCount
+        time += 1
+        feed.set(image(offset: 130))
+        try wait { controller.limitReached }
+        guard controller.paused, controller.height == 305, feed.readCount == resumedReads,
+              writes == 0, copies == 0, output == nil else {
+            throw UserFacingError("Smoke: active time limit appended a frame or automatically saved/copied")
+        }
+        controller.finish()
+        if let exportError { throw exportError }
+        guard writes == 1, copies == 1, feed.readCount == resumedReads, output?.frames == 2 else {
+            throw UserFacingError("Smoke: explicit save at the limit must export the existing rows exactly once")
+        }
+
+        let limitedFeed = Feed()
+        let limited = ScrollingCaptureController(frameProvider: { _, _ in limitedFeed.read() })
+        defer { limited.cancel() }
+        var pin: ScrollingCaptureController.Output?
+        limited.prepareSyntheticCheck(autoStart: true, pixelLimit: 320 * 240) { pin = $0 }
+        try wait { limited.started && !limited.processing }
+        limitedFeed.set(image(offset: 65))
+        try wait { limited.limitReached }
+        let limitedReads = limitedFeed.readCount
+        limited.annotate()
+        guard let workspace = limited.editorWindow?.contentView as? ScrollingAnnotationWorkspace else {
+            throw UserFacingError("Smoke: size limit did not allow annotation")
+        }
+        workspace.canvas.document.add(Annotation(tool: .rectangle, points: [.init(x: 15, y: 40), .init(x: 95, y: 80)], color: .red, width: 3))
+        limited.resumeCapture()
+        guard limited.paused, limited.height == 240, pin == nil else { throw UserFacingError("Smoke: size limit resumed or exported") }
+        limited.finish(as: .temporaryPin)
+        guard let pin, pin.frames == 1, pin.disposition == .temporaryPin, pin.document.marks.count == 1,
+              limitedFeed.readCount == limitedReads else { throw UserFacingError("Smoke: size limit lost the reviewed annotation or pin choice") }
+        try RegionCaptureSmokeChecks.checkTemporaryPin(pin.document, disposition: pin.disposition, frames: pin.frames)
+        print("PASS: 179→184 s pause had zero reads, writes and copies; resumed time and size limits wait for explicit save or temporary pin")
     }
 
     private static func checkPartialCapture() throws {
@@ -417,6 +575,15 @@ enum ScrollingCaptureSmokeChecks {
         }
         guard let target = windows.filter({ $0.pid == fixture.processIdentifier }).max(by: { $0.bounds.width*$0.bounds.height < $1.bounds.width*$1.bounds.height }) else {
             throw UserFacingError("Smoke: synthetic fixture has no visible window")
+        }
+        if ProcessInfo.processInfo.arguments.contains("--recording-fixture-only") {
+            let center = CGPoint(x: target.bounds.midX, y: display.frame.maxY - target.bounds.midY)
+            guard let screen = NSScreen.screens.compactMap(\.captureGeometry).first(where: { $0.frame.contains(center) }) else {
+                throw UserFacingError("Smoke: recording fixture is outside the available displays")
+            }
+            try RecordingSmokeChecks.runLive(display: screen, fixture: target, primaryTop: display.frame.maxY,
+                                              destination: FileManager.default.temporaryDirectory)
+            return
         }
         let bounds = target.bounds.insetBy(dx: 80, dy: 80)
         guard let targetIndex = windows.firstIndex(where: { $0.pid == fixture.processIdentifier && $0.bounds == target.bounds }),

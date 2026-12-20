@@ -71,17 +71,17 @@ extension FileService {
         createFile(template: templates[index])
     }
     func favoriteSelection() {
-        for url in selection {
-            let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? url : url.deletingLastPathComponent()
-            if !favorites.contains(folder) { favorites.append(folder) }
-        }
-        NoticeCenter.shared.perform { try Storage.save(favorites, "folders.json"); result = "已添加到常用目录" }
+        updateFavorites(adding: selection.map { url in
+            (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? url : url.deletingLastPathComponent()
+        })
     }
     func openFavorite() {
-        guard !favorites.isEmpty else { result = "请先添加常用目录。"; return }
-        if finderDirect && favorites.count == 1 { NSWorkspace.shared.open(favorites[0]); return }
-        guard let index = FilePanels.choose("打开常用目录", items: favorites.map(\.path)) else { return }
-        NSWorkspace.shared.open(favorites[index])
+        guard refreshFavorites() else { return }
+        let folders = favorites
+        guard !folders.isEmpty else { result = "请先添加常用目录。"; return }
+        if finderDirect && folders.count == 1 { NSWorkspace.shared.open(folders[0]); return }
+        guard let index = FilePanels.choose("打开常用目录", items: folders.map(\.path)) else { return }
+        NSWorkspace.shared.open(folders[index])
     }
     func moveToSync() {
         guard (finderDirect || Panels.confirm("移动至同步文件夹", detail: "选择网盘或同步应用在本机的同步目录。文件移动后，由该应用负责上传与同步。", action: "选择目录…")),
@@ -173,10 +173,10 @@ extension FileService {
         guard finderDirect || Panels.confirm("增加所有者写入权限？", detail: "仅修改当前用户拥有的所选文件或目录，不递归修改子文件。不改变其他用户的权限，也不解除系统保护或只读磁盘限制。", action: "授予写入") else { return }
         applyMetadata { try AdvancedFiles.grantOwnerWrite($0) }
     }
-    func permanentlyDelete() {
+    func permanentlyDelete(confirm: (FileDeletionConfirmation) -> Bool = { $0.run() }) {
         NoticeCenter.shared.perform {
             let files = selection; try AdvancedFiles.validateDeletion(files)
-            guard FileDeletionConfirmation(files: files).run() else { return }
+            guard confirm(FileDeletionConfirmation(files: files)) else { return }
             working = true
             queue.async {
                 var failures: [URL] = []; var messages: [String] = []
@@ -197,14 +197,53 @@ extension FileService {
     }
     func repairNames() {
         guard !selection.isEmpty, let plan = FileRenamePanel(files: selection, repair: true).run() else { return }
-        NoticeCenter.shared.perform {
-            try FileOperations.executeRename(plan); selection = selection.map { file in plan.first { $0.0 == file }?.1 ?? file }
-            result = "已修复 \(plan.count) 个名称"
-            if finderDirect { reveal(selection) }
+        applyRename(plan, repair: true)
+    }
+    struct ScanScope {
+        let roots: [URL]
+        let includesFiles: Bool
+        var title: String {
+            if roots.isEmpty || roots.count > 1 { return "选择扫描目录…" }
+            return includesFiles ? "扫描所在文件夹" : "扫描此目录"
+        }
+        var detail: String {
+            guard let first = roots.first else { return "请选择可读取的文件或文件夹。" }
+            if roots.count > 1 { return "涉及 \(roots.count) 个目录，开始前请选择其中一个。每次扫描整个目录。" }
+            return "将扫描整个目录，包含子目录和隐藏文件。\n" + first.path
         }
     }
-    func scanDisk() {
-        guard let root = directory else { return }
+
+    var scanScope: ScanScope {
+        var roots = [URL](), seen = Set<String>(), includesFiles = false
+        for item in selection {
+            guard let isFolder = try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory else {
+                return ScanScope(roots: [], includesFiles: false)
+            }
+            if !isFolder { includesFiles = true }
+            let root = (isFolder ? item : item.deletingLastPathComponent()).standardizedFileURL
+            if seen.insert(root.path).inserted { roots.append(root) }
+        }
+        return ScanScope(roots: roots, includesFiles: includesFiles)
+    }
+
+    func scanDisk(preview: ScanScope? = nil, choose: ([String]) -> Int? = {
+        FilePanels.choose("选择一个扫描目录", items: $0, detail: "将统计选定目录中的所有子目录和隐藏文件。")
+    }) {
+        guard !working else { return }
+        let scope = preview ?? scanScope
+        guard let first = scope.roots.first else {
+            NoticeCenter.shared.report(UserFacingError(scope.detail))
+            return
+        }
+        let root: URL
+        if scope.roots.count > 1 {
+            guard let index = choose(scope.roots.map(\.path)), scope.roots.indices.contains(index) else { return }
+            root = scope.roots[index]
+        } else {
+            if preview == nil && scope.includesFiles,
+               !Panels.confirm("扫描文件所在的整个目录？", detail: scope.detail, action: "扫描所在文件夹") { return }
+            root = first
+        }
         let cancellation = ScanCancellation(); scanCancellation = cancellation; scanEntries = []; scanSummary = "正在扫描 " + root.path; working = true
         queue.async {
             do {

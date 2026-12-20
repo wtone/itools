@@ -3,8 +3,13 @@ import Combine
 import IToolsCore
 
 final class FileService: ObservableObject {
-    @Published var selection: [URL] = []
-    @Published var favorites: [URL] = []
+    @Published var selection: [URL] = [] {
+        didSet {
+            if selection != oldValue, pendingFinderAction != nil { pendingFinderAction = nil }
+        }
+    }
+    @Published private(set) var favorites: [URL] = []
+    private let favoriteStore: FavoriteFolderStore
     @Published var templates: [URL] = []
     @Published var result = ""
     @Published var working = false
@@ -30,9 +35,15 @@ final class FileService: ObservableObject {
     var pendingActionTitle: String {
         FinderActions.action(pendingFinderAction ?? "")?.title ?? "选择文件"
     }
+    var pendingActionPrompt: String? {
+        guard let action = pendingFinderAction else { return nil }
+        return FinderActions.action(action)?.requiresPaths == false
+            ? "已接收访达显示设置请求。请确认后执行操作。" : "已接收访达选择。请检查文件后执行操作。"
+    }
     let queue = DispatchQueue(label: "itools.files", qos: .userInitiated)
-    init() {
-        favorites = Storage.load([URL].self, "folders.json", fallback: [])
+    init(favoriteStore: FavoriteFolderStore = FavoriteFolderStore()) {
+        self.favoriteStore = favoriteStore
+        refreshFavorites()
         refreshTemplates()
     }
     var directory: URL? {
@@ -73,10 +84,26 @@ final class FileService: ObservableObject {
         }
     }
     func addFavorite() {
-        guard let url = Panels.chooseFiles(multiple: false, directories: true).first, !favorites.contains(url) else { return }
-        favorites.append(url); NoticeCenter.shared.perform { try Storage.save(favorites, "folders.json") }
+        guard let url = Panels.chooseFiles(multiple: false, directories: true).first else { return }
+        updateFavorites(adding: [url])
     }
-    func removeFavorite(_ url: URL) { favorites.removeAll { $0 == url }; NoticeCenter.shared.perform { try Storage.save(favorites, "folders.json") } }
+    func removeFavorite(_ url: URL) { updateFavorites(removing: url) }
+    @discardableResult func refreshFavorites() -> Bool {
+        do { favorites = try favoriteStore.read(); return true }
+        catch {
+            NoticeCenter.shared.report(UserFacingError("无法读取常用目录，原数据已保留。\n\(error.localizedDescription)"))
+            return false
+        }
+    }
+    func updateFavorites(adding folders: [URL] = [], removing folder: URL? = nil) {
+        do {
+            favorites = try favoriteStore.update(adding: folders, removing: folder)
+            result = folder == nil ? "已添加到常用目录" : "已从常用目录移除"
+        } catch {
+            result = "常用目录未更新。"
+            NoticeCenter.shared.report(UserFacingError(result + "\n" + error.localizedDescription))
+        }
+    }
     func copyPaths() { copyText(selection.map(\.path).joined(separator: "\n")); NoticeCenter.shared.success("已复制文件路径") }
     func terminal() {
         guard let directory = directory else { return }
@@ -213,10 +240,19 @@ final class FileService: ObservableObject {
         guard !selection.isEmpty else { return }
         let panel = FileRenamePanel(files: selection)
         guard let plan = panel.run() else { return }
-        NoticeCenter.shared.perform {
-            try FileOperations.executeRename(plan); selection = plan.map { $0.1 }; result = "重命名完成"
+        applyRename(plan)
+    }
+    func applyRename(_ plan: [(URL, URL)], repair: Bool = false) {
+        do {
+            try FileOperations.executeRename(plan)
+            selection = repair ? selection.map { file in plan.first { $0.0 == file }?.1 ?? file } : plan.map { $0.1 }
+            result = repair ? "已修复 \(plan.count) 个名称" : "重命名完成"
             if finderDirect { reveal(selection) }
-        }
+        } catch let failure as RenameRollbackError {
+            selection = []
+            result = failure.localizedDescription
+            RenameRecoveryPanel(failure).run()
+        } catch { NoticeCenter.shared.report(error) }
     }
     func receive(_ url: URL) {
         guard url.absoluteString.utf8.count < 32768, url.scheme == "itools", url.host == "finder",
@@ -227,10 +263,9 @@ final class FileService: ObservableObject {
               FinderActions.action(action) != nil || action == "hidden",
               !paths.isEmpty || FinderActions.action(action)?.requiresPaths == false else { return }
         selection = paths.map { URL(fileURLWithPath: $0).standardizedFileURL }
-        pendingFinderAction = components.queryItems?.first { $0.name == "action" }?.value
-        // Custom URL schemes have no authenticated sender. Only stage a request; require an in-app click.
-        result = FinderActions.action(action)?.requiresPaths == false
-            ? "已接收访达显示设置请求。请确认后执行操作。" : "已接收访达选择。请检查文件后执行操作。"
+        // Only stage the request. A selection change cancels this confirmation.
+        result = ""
+        pendingFinderAction = action
     }
     func executePending() {
         guard let action = pendingFinderAction else { return }; pendingFinderAction = nil

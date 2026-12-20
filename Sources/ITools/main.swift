@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.quickPanelController?.close(); self?.clipboardPanelController?.close(); self?.shortcutGuideController?.close(returnFocus: false)
         }
         PermissionCenter.shared.relaunch = { [weak self] in self?.relaunchForPermissions() }
+        PermissionCenter.shared.shortcuts = model.shortcuts
         PermissionCenter.shared.onContinue = { [weak self] task, target in
             self?.continueAfterPermission(task, target: target)
         }
@@ -301,7 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let launcher = Process(); launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
         // Positional arguments carry the path; no path or user text is interpreted as shell code.
         launcher.arguments = ["-c", "i=0; while kill -0 \"$1\" 2>/dev/null; do i=$((i+1)); [ \"$i\" -lt 100 ] || exit 1; sleep 0.1; done; exec /usr/bin/open \"$2\"", "itools-relaunch", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path]
-        if let step = PermissionCenter.shared.nextStep {
+        if let step = PermissionCenter.shared.requestedStep {
             launcher.arguments?[1] += " --args \"$3\""
             launcher.arguments?.append("--permission-return=" + step.rawValue)
         }
@@ -454,6 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func registerShortcuts() { model.shortcuts.start() }
     func application(_ application: NSApplication, open urls: [URL]) {
         guard readyForOpenRequests else { queuedOpenURLs.append(contentsOf: urls.prefix(20)); return }
+        var offeredCaptureSettings = false
         for url in urls {
             if let message = FinderLaunchFailure.message(in: url) {
                 model.navigate(.files); NoticeCenter.shared.report(UserFacingError(message)); continue
@@ -462,7 +464,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 guard model.filesEnabled else { model.navigate(.settings); continue }
                 model.files.receive(url); model.navigate(.files)
                 writeFinderTestReceipt()
-            } else if url.isFileURL { model.capture.openImage(url) }
+            } else if url.isFileURL && !offeredCaptureSettings {
+                offeredCaptureSettings = !model.captureEnabled
+                model.openExternalImage(url)
+            }
         }
     }
     /// Test-only receipt for LaunchServices cold/warm delivery. Normal launches never log file paths.

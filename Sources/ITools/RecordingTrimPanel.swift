@@ -102,8 +102,8 @@ final class RecordingTrimPanel: NSPanel {
 
         add(button("", "play.fill", "播放选段（空格）", #selector(preview), primary: true, control: play), 20, 159, 36, 36)
         play.layer?.cornerRadius = 18
-        add(button("", "backward.end.fill", "上一帧（←）", #selector(previousFrame)), 66, 162, 32, 30)
-        add(button("", "forward.end.fill", "下一帧（→）", #selector(nextFrame)), 104, 162, 32, 30)
+        add(button("", "backward.end.fill", "向左微调播放头（←，按标称帧率移动）", #selector(previousFrame)), 66, 162, 32, 30)
+        add(button("", "forward.end.fill", "向右微调播放头（→，按标称帧率移动）", #selector(nextFrame)), 104, 162, 32, 30)
         clock.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         add(clock, 146, 166, 223, 21)
         length.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
@@ -235,7 +235,7 @@ final class RecordingTrimPanel: NSPanel {
 
     private func showHint(_ error: String? = nil) {
         hint.textColor = error == nil ? muted : .systemRed
-        hint.stringValue = error ?? "拖动两端选择片段，点击时间轴定位。空格播放或暂停，← → 逐帧查看。导出保留原片。"
+        hint.stringValue = error ?? "拖动两端选段，点击定位，空格预览。← → 按标称帧率微调，30 fps 时每次约 0.033 秒。导出保留原片。"
     }
 
     private func seek(_ seconds: Double) {

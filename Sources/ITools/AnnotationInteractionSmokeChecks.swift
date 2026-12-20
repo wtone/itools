@@ -160,6 +160,7 @@ enum AnnotationInteractionSmokeChecks {
         }
         let region = AnnotationDocument(image: image)
         region.add(.init(tool: .rectangle, points: [.init(x: 20, y: 30), .init(x: 80, y: 90)], color: .red, width: 4))
+        try checkCaptureRecovery(capture, region: region, board: board, destination: destination)
         try capture.acceptRegionCapture(region, scrollingFrames: 2, pasteboard: board, showResult: false)
         guard capture.document === document, capture.recognizedText.isEmpty, capture.recognitionOutdated,
               capture.previousTextDraft == "OCR draft",
@@ -199,5 +200,62 @@ enum AnnotationInteractionSmokeChecks {
         }
         print("PASS: pending text, undo/redo, copy and incoming screenshots retain editor drafts until successful export or explicit discard")
         print("PASS: quit and restart share the editor draft guard, including cancel, failed export and clean exit")
+    }
+
+    private static func checkCaptureRecovery(_ capture: CaptureService, region: AnnotationDocument,
+                                             board: NSPasteboard, destination: URL) throws {
+        let draft = capture.document, marks = draft.marks, recent = capture.recent, changeCount = board.changeCount
+        let choose = capture.chooseExportDestination
+        defer { capture.chooseExportDestination = choose }
+        do {
+            try capture.acceptRegionCapture(region, scrollingFrames: 2, pasteboard: board,
+                                            write: { _, _ in throw CocoaError(.fileWriteOutOfSpace) })
+            throw UserFacingError("Smoke: simulated full disk did not interrupt capture")
+        } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {}
+        guard let editor = capture.resultEditors.first, editor.isVisible,
+              let workspace = editor.contentView as? ScrollingAnnotationWorkspace,
+              workspace.canvas.document === region, region.canUndo, board.changeCount == changeCount,
+              capture.recent == recent, capture.document === draft, draft.marks == marks, draft.canUndo else {
+            throw UserFacingError("Smoke: write failure lost a draft or changed the clipboard or recent captures")
+        }
+        let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: editor.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        capture.chooseExportDestination = { nil }
+        editor.sendEvent(enter)
+        guard editor.isVisible, board.changeCount == changeCount else {
+            throw UserFacingError("Smoke: cancelling Save As discarded the unsaved capture")
+        }
+        region.add(.init(tool: .redact, points: [.init(x: 30, y: 40), .init(x: 70, y: 80)], color: .black, width: 4))
+        editor.copyDraft()
+        let exported = destination.appendingPathComponent("capture-recovered.png")
+        capture.chooseExportDestination = { exported }
+        editor.sendEvent(enter)
+        guard capture.resultEditors.isEmpty, let png = region.render()?.png, board.data(forType: .png) == png,
+              let bitmap = NSBitmapImageRep(data: try Data(contentsOf: exported)),
+              let ink = bitmap.colorAt(x: 50, y: bitmap.pixelsHigh - 60)?.usingColorSpace(.deviceRGB),
+              ink.redComponent < 0.05, capture.document === draft, capture.hasUnsavedChanges, draft.marks == marks else {
+            throw UserFacingError("Smoke: recovered copy or Save As lost annotations or changed the main editor")
+        }
+        draft.undo()
+        guard !capture.hasUnsavedChanges else { throw UserFacingError("Smoke: recovered export changed the main undo baseline") }
+        draft.redo()
+        board.clearContents()
+        do {
+            try capture.acceptRegionCapture(region, scrollingFrames: 2, pasteboard: board, copy: { _, _ in false })
+            throw UserFacingError("Smoke: simulated copy failure did not interrupt capture")
+        } catch let error as UserFacingError {
+            guard let file = capture.recent.first(where: { !recent.contains($0) }), error.message.contains(file.path),
+                  try Data(contentsOf: file) == png, let panel = capture.resultPanel, panel.isVisible,
+                  capture.resultEditors.isEmpty, capture.document === draft, draft.marks == marks, draft.canUndo else {
+                throw UserFacingError("Smoke: clipboard failure did not point to the saved capture or preserve the draft")
+            }
+            panel.performSecondary()
+        }
+        draft.undo()
+        guard board.data(forType: .png) == png, !capture.hasUnsavedChanges else {
+            throw UserFacingError("Smoke: retry copied the wrong image or changed the main undo baseline")
+        }
+        draft.redo()
+        print("PASS: failed write keeps both drafts and clipboard; Save As and copy preserve marks; failed copy locates the saved file and retries")
     }
 }

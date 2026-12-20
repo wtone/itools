@@ -2,9 +2,6 @@
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
-#include <ifaddrs.h>
-#include <net/if.h>
-#include <net/if_dl.h>
 #include <IOKit/IOKitLib.h>
 #include <math.h>
 #include <string.h>
@@ -33,18 +30,6 @@ ITSystemSample it_system_sample(void) {
     mach_port_deallocate(mach_task_self(), host);
     struct xsw_usage swap = {0}; size = sizeof(swap);
     if (!sysctlbyname("vm.swapusage", &swap, &size, NULL, 0)) sample.swap_used = swap.xsu_used;
-    struct ifaddrs *interfaces = NULL;
-    if (!getifaddrs(&interfaces)) {
-        sample.network_valid = 1;
-        for (struct ifaddrs *p = interfaces; p; p = p->ifa_next) {
-            if (!p->ifa_addr || !p->ifa_data || p->ifa_addr->sa_family != AF_LINK || !(p->ifa_flags & IFF_UP)) continue;
-            // Count physical interfaces once; avoid VPN, loopback and peer-to-peer double counting.
-            if (strncmp(p->ifa_name, "en", 2) != 0) continue;
-            const struct if_data *data = p->ifa_data;
-            sample.network_in += data->ifi_ibytes; sample.network_out += data->ifi_obytes;
-        }
-        freeifaddrs(interfaces);
-    }
     return sample;
 }
 

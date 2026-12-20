@@ -18,10 +18,16 @@ struct ClipboardHoverLift: ViewModifier {
 }
 
 extension View {
-    @ViewBuilder func clipboardImageTarget(_ entry: ClipEntry) -> some View {
+    @ViewBuilder func clipboardImageTarget(_ entry: ClipEntry, pinSelected: (() -> Void)? = nil) -> some View {
         if entry.kind == .image {
-            background(ClipboardImageTarget(id: entry.id))
-                .help("悬停时按空格贴图 · " + ClipboardRecordInteraction.hint)
+            let image = background(ClipboardImageTarget(id: entry.id))
+            if let pinSelected {
+                image.accessibilityAddTraits(.isSelected)
+                    .accessibilityAction(named: Text("贴出选中图片"), pinSelected)
+                    .help("⌘T 贴出选中图片 · 空格贴出鼠标下的图片")
+            } else {
+                image.help("悬停时按空格贴图 · " + ClipboardRecordInteraction.hint)
+            }
         } else { self }
     }
 
@@ -55,12 +61,16 @@ struct ClipboardImageTarget: NSViewRepresentable {
 
     // Resolve at key-down so scrolling or filtering under a stationary pointer cannot leave a stale hover.
     static func image(in view: NSView, at point: CGPoint) -> (id: UUID, frame: CGRect)? {
+        image(in: view, matching: { $0.visibleArea.contains($0.convert(point, from: nil)) })
+    }
+
+    static func image(in view: NSView, matching matches: (Marker) -> Bool) -> (id: UUID, frame: CGRect)? {
         if let marker = view as? Marker, let id = marker.id, let window = marker.window,
-           !marker.isHiddenOrHasHiddenAncestor, marker.visibleArea.contains(marker.convert(point, from: nil)) {
+           !marker.isHiddenOrHasHiddenAncestor, !marker.visibleArea.isEmpty, matches(marker) {
             return (id, window.convertToScreen(marker.convert(marker.visibleArea, to: nil)))
         }
         for child in view.subviews {
-            if let match = image(in: child, at: point) { return match }
+            if let match = image(in: child, matching: matches) { return match }
         }
         return nil
     }

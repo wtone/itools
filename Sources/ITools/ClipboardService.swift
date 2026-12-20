@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import IToolsCore
+import UniformTypeIdentifiers
 
 final class ClipboardService: ObservableObject {
     struct QueuedClip: Identifiable {
@@ -193,18 +194,28 @@ final class ClipboardService: ObservableObject {
         entries = result.entries
         persist()
     }
-    @discardableResult func copy(_ entry: ClipEntry, plain: Bool = false, paste: Bool = false, to pb: NSPasteboard = .general) -> Bool {
+    @discardableResult func copy(_ entry: ClipEntry, plain: Bool = false, paste: Bool = false, to pb: NSPasteboard = .general,
+                                 queued: Bool = false) -> Bool {
         if paste && pb.name == NSPasteboard.general.name {
             return AppFocus.shared.paste(prepare: { self.copy(entry, plain: plain) })
+        }
+        let files = entry.fileURLs
+        if entry.kind == .files {
+            let hint = queued ? "未发出粘贴按键，队首和剪贴板已保留。请恢复文件后重试，或从队列移除这一组。" : "剪贴板未更改，请恢复文件后重试。"
+            guard let files else {
+                NoticeCenter.shared.report(UserFacingError("无法读取这组附件的文件地址。" + hint))
+                return false
+            }
+            if let missing = files.first(where: { !FileManager.default.isReadableFile(atPath: $0.path) }) {
+                NoticeCenter.shared.report(UserFacingError("找不到或无法读取「\(missing.lastPathComponent)」。" + hint))
+                return false
+            }
         }
         pb.clearContents()
         let success: Bool
         if plain && entry.kind == .text { success = pb.setString(entry.text, forType: .string) }
-        else if entry.kind == .files, let data = entry.payload.first?.data,
-                let paths = try? JSONDecoder().decode([String].self, from: data) {
-            let urls = paths.compactMap(URL.init(string:)).filter { $0.isFileURL }
-            success = !urls.isEmpty && pb.writeObjects(urls as [NSURL])
-        } else {
+        else if let files { success = pb.writeObjects(files as [NSURL]) }
+        else {
             var wrote = false
             for part in entry.payload { if pb.setData(part.data, forType: .init(part.type)) { wrote = true } }
             if entry.kind == .text, pb.string(forType: .string) == nil { wrote = pb.setString(entry.text, forType: .string) || wrote }
@@ -216,9 +227,32 @@ final class ClipboardService: ObservableObject {
         NoticeCenter.shared.success("已复制到剪贴板")
         return true
     }
-    func pin(_ entry: ClipEntry) {
-        guard let i = entries.firstIndex(where: { $0.id == entry.id }) else { return }
-        entries[i].pinned.toggle(); persist()
+    func pin(_ entry: ClipEntry, confirm: (String) -> Bool = {
+        Panels.confirm("取消收藏并清除这条记录？", detail: $0, action: "取消收藏并清除")
+    }) {
+        var approved: (entry: ClipEntry, reason: String)?
+        while let i = entries.firstIndex(where: { $0.id == entry.id }), entries[i].pinned == entry.pinned {
+            var next = entries
+            next[i].pinned.toggle()
+            let now = Date()
+            if entry.pinned && !policy.prune(next, now: now).contains(where: { $0.id == entry.id }) {
+                let expired = rules.retentionDays > 0 && now.timeIntervalSince(next[i].date) > Double(rules.retentionDays) * 86400
+                let reason = expired ? "这条记录已超过 \(rules.retentionDays) 天的保留期" : "这条记录超出历史条数或容量限制"
+                if approved?.entry != entries[i] || approved?.reason != reason {
+                    approved = (entries[i], reason)
+                    let accepted = confirm(reason + "，取消收藏后将从历史中清除。如需保留内容，请先取消并复制。")
+                    if started && enabled && changeCount != pasteboard.changeCount {
+                        poll(source: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+                    }
+                    guard accepted else { return }
+                    continue
+                }
+                next.remove(at: i)
+            }
+            entries = next
+            persist()
+            return
+        }
     }
     func assignGroup(_ entry: ClipEntry) {
         guard let value = Panels.text("分组名称（留空可移出分组）", initial: entry.group),
@@ -228,10 +262,17 @@ final class ClipboardService: ObservableObject {
         entries[i].group = name; persist()
     }
     enum QueueDeletion { case historyOnly, includingQueue, cancel }
-    private static func confirmQueuedDeletion(_ count: Int) -> QueueDeletion {
+    struct QueueCopies: Equatable {
+        let pending: [UUID]
+        let previous: UUID?
+        var deletionDetail: String {
+            "这条记录待发 \(pending.count) 份，可通过「放回上一项」恢复 \(previous == nil ? 0 : 1) 份。\n「只删历史」保留这些副本。「一并移除」同时删除这些副本，不清空系统剪贴板，也不撤回已粘贴的内容。"
+        }
+    }
+    private static func confirmQueuedDeletion(_ copies: QueueCopies) -> QueueDeletion {
         let alert = NSAlert()
         alert.messageText = "删除这条剪贴板历史？"
-        alert.informativeText = "只删历史后，粘贴队列仍有 \(count) 份这条记录。选择「一并移除」会删除这 \(count) 份待发内容。"
+        alert.informativeText = copies.deletionDetail
         alert.addButton(withTitle: "只删历史")
         alert.addButton(withTitle: "一并移除").hasDestructiveAction = true
         alert.addButton(withTitle: "取消")
@@ -241,19 +282,27 @@ final class ClipboardService: ObservableObject {
         default: return .cancel
         }
     }
-    func delete(_ entry: ClipEntry, resolve: (Int) -> QueueDeletion = ClipboardService.confirmQueuedDeletion) {
+    func delete(_ entry: ClipEntry, resolve: (QueueCopies) -> QueueDeletion = ClipboardService.confirmQueuedDeletion) {
         guard entries.contains(where: { $0.id == entry.id }) else { return }
-        let queued = stack.filter { $0.entry.id == entry.id }.map(\.id)
-        if !queued.isEmpty {
-            let choice = resolve(queued.count)
+        func copies() -> QueueCopies {
+            QueueCopies(pending: stack.filter { $0.entry.id == entry.id }.map(\.id),
+                        previous: lastSent?.entry.id == entry.id ? lastSent?.id : nil)
+        }
+        let snapshot = copies()
+        if !snapshot.pending.isEmpty || snapshot.previous != nil {
+            let choice = resolve(snapshot)
             guard choice != .cancel else { return }
-            guard stack.filter({ $0.entry.id == entry.id }).map(\.id) == queued else {
+            guard copies() == snapshot else {
                 NoticeCenter.shared.success("队列已变化，请重新确认删除。")
                 return
             }
             if choice == .includingQueue {
-                hideQueueProgress()
                 stack.removeAll { $0.entry.id == entry.id }
+                if snapshot.previous != nil { lastSent = nil }
+                if progress?.isVisible == true {
+                    if stack.isEmpty && lastSent == nil { hideQueueProgress() }
+                    else { showQueueProgress() }
+                }
             }
         }
         entries.removeAll { $0.id == entry.id }
@@ -263,8 +312,29 @@ final class ClipboardService: ObservableObject {
         guard Panels.confirm("清空所有剪贴板历史？", detail: "同时清空收藏、待发队列和可放回的上一项。此操作无法撤销，不会删除原始文件。", action: "清空") else { return }
         clearIncludingQueue()
     }
-    func clearIncludingQueue() {
-        entries = []; stack = []; lastSent = nil; hideQueueProgress(); persist()
+    func clearIncludingQueue(save: ([ClipEntry]) throws -> Void = { try Storage.save($0, "clipboard.json") },
+                             retry: (String) -> Bool = { Panels.confirm("清空失败", detail: $0, action: "重试清空") }) {
+        while true {
+            var warning: Error?
+            do { try saveQueue.sync { try save([]) } }
+            catch {
+                guard historyOnDiskMatches([]) else {
+                    guard retry("历史、收藏、待发队列和可放回项未清空。本机仍可能保留旧记录。\n\(error.localizedDescription)") else { return }
+                    continue
+                }
+                warning = error
+            }
+            entries = []; stack = []; lastSent = nil; hideQueueProgress(); scheduleExpiration()
+            if let warning {
+                NoticeCenter.shared.report(UserFacingError("剪贴板历史已清空，但未能确认文件权限。\n\(warning.localizedDescription)"))
+            } else { NoticeCenter.shared.success("剪贴板历史、收藏和粘贴队列已清空") }
+            return
+        }
+    }
+    private func historyOnDiskMatches(_ expected: [ClipEntry]) -> Bool {
+        // Storage.save can fail while setting permissions after the atomic write.
+        guard let data = try? Data(contentsOf: Storage.url("clipboard.json")) else { return false }
+        return (try? JSONDecoder().decode([ClipEntry].self, from: data)) == expected
     }
     func enqueue(_ entry: ClipEntry) {
         hideQueueProgress()
@@ -290,7 +360,7 @@ final class ClipboardService: ObservableObject {
     func pasteNext(to target: NSRunningApplication? = nil) {
         submitNext { item, finish in
             AppFocus.shared.paste(to: target, protectQueue: true, prepare: {
-                self.stack.first?.id == item.id && self.copy(item.entry)
+                self.stack.first?.id == item.id && self.copy(item.entry, queued: true)
             }, completion: finish)
         }
     }
@@ -305,7 +375,7 @@ final class ClipboardService: ObservableObject {
     func showQueueProgress() {
         guard !stack.isEmpty || lastSent != nil else { return }
         if progress == nil { progress = ClipboardQueueProgress() }
-        progress?.present(next: stack.first?.entry, count: stack.count, canRestore: lastSent != nil) { [weak self] in
+        progress?.present(next: stack.first?.entry, count: stack.count, lastSent: lastSent?.entry.kind) { [weak self] in
             self?.putBack()
         }
     }
@@ -378,8 +448,12 @@ final class ClipboardService: ObservableObject {
         do { try Storage.save(next, "snippets.json"); snippets = next; return true }
         catch { NoticeCenter.shared.report(error); return false }
     }
+    final class SnippetSession {
+        fileprivate var copied: (id: UUID, body: String, board: NSPasteboard.Name, version: Int)?
+    }
     @discardableResult func useSnippet(_ snippet: Snippet, paste: Bool, to board: NSPasteboard = .general,
-                                      target: NSRunningApplication? = nil, requestInput: () -> String? = {
+                                      target: NSRunningApplication? = nil, session: SnippetSession? = nil,
+                                      requestInput: () -> String? = {
         NSApp.activate(ignoringOtherApps: true)
         return Panels.text("剪贴板内容受保护，请手动填写替换文字。取消将保留原剪贴板。")
     }) -> Bool {
@@ -389,6 +463,10 @@ final class ClipboardService: ObservableObject {
             if isProtected(board) {
                 guard let manual = requestInput(), !manual.isEmpty else { return false }
                 value = manual
+            } else if paste, let copy = session?.copied, copy.id == snippet.id, copy.body == snippet.body,
+                      copy.board == board.name, copy.version == version {
+                let unchanged = { board.changeCount == version && !self.isProtected(board) }
+                return board.name == NSPasteboard.general.name ? AppFocus.shared.paste(to: target, prepare: unchanged) : unchanged()
             } else {
                 value = board.string(forType: .string) ?? ""
             }
@@ -405,27 +483,91 @@ final class ClipboardService: ObservableObject {
             return true
         }
         if paste && board.name == NSPasteboard.general.name { return AppFocus.shared.paste(to: target, prepare: prepare) }
-        let copied = prepare(); if copied { NoticeCenter.shared.success("已复制短语") }; return copied
+        guard prepare() else { return false }
+        if !paste { session?.copied = (snippet.id, snippet.body, board.name, board.changeCount) }
+        NoticeCenter.shared.success("已复制短语")
+        return true
     }
-    func exportHistory() {
-        guard let url = Panels.save(name: "iTools-剪贴板.json", types: ["json"]) else { return }
-        NoticeCenter.shared.perform { try JSONEncoder().encode(entries).write(to: url, options: .atomic) }
+    func exportHistory(_ snapshot: [ClipEntry]) {
+        let window = NSApp.keyWindow ?? NSApp.mainWindow
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "iTools-剪贴板.json"
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        panel.message = "本次导出已选定的 \(snapshot.count) 条记录，包含原始数据和文件完整路径，未加密。请使用新文件名，不会覆盖同名文件。"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { @MainActor in
+            do {
+                let backup = try await Task.detached { try ClipboardBackup(snapshot, destination: url) }.value
+                let count = backup.files.count
+                if count > 1 {
+                    let names = backup.files.map(\.lastPathComponent).joined(separator: "\n")
+                    guard Panels.confirm("这份备份需要分为 \(count) 卷",
+                        detail: "每卷最多 5000 条、150 MiB。恢复时请按编号依次导入。\n\(names)", action: "分卷导出") else { return }
+                }
+                let job = Task.detached { try backup.write() }
+                let progress = NSAlert()
+                if count > 1, let window {
+                    progress.messageText = "正在导出 \(count) 卷剪贴板备份…"
+                    progress.informativeText = "取消会保留已经写完的分卷。"
+                    progress.addButton(withTitle: "取消导出")
+                    progress.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { job.cancel() } }
+                }
+                defer { progress.window.sheetParent?.endSheet(progress.window, returnCode: .stop) }
+                try await job.value
+                NoticeCenter.shared.success("已导出 \(snapshot.count) 条记录，共 \(count) 卷。")
+            } catch { NoticeCenter.shared.report(error) }
+        }
     }
     func importHistory() {
         guard let url = Panels.chooseFiles(types: ["json"], multiple: false).first else { return }
         NoticeCenter.shared.perform {
-            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size <= 150 * 1024 * 1024 else { throw UserFacingError("导入文件超过 150 MB。") }
-            let imported = try JSONDecoder().decode([ClipEntry].self, from: Data(contentsOf: url))
-            guard imported.count <= 5000, imported.allSatisfy({ $0.byteCount <= 10 * 1024 * 1024 }) else { throw UserFacingError("条目过多或单项超过 10 MB。") }
-            let result = policy.merging(imported, into: entries)
-            if result.entries != entries {
-                try saveQueue.sync { try Storage.save(result.entries, "clipboard.json") }
-                entries = result.entries
-                scheduleExpiration()
+            let imported = try ClipboardBackup.read(url)
+            let result = try mergeHistory(imported) { preview, changed in
+                let title = "导入将移除本机 \(preview.removed) 条记录，继续吗？"
+                let warning = changed ? "记录或规则已变化，已重新计算。请再次核对。\n" : ""
+                return Panels.confirm(title, detail: warning + Self.importSummary(preview) + "\n移除后无法撤销。",
+                                      action: "继续导入")
             }
-            NoticeCenter.shared.success(result.skipped == 0 ? "已合并导入剪贴板记录" :
-                "已跳过 \(result.skipped) 条预览与内容不符、格式异常或标识冲突的记录。")
+            if let result {
+                NoticeCenter.shared.success("导入结果　" + Self.importSummary(result) + "本机移除 \(result.removed) 条。")
+            }
         }
+    }
+    private static func importSummary(_ result: HistoryMerge) -> String {
+        var summary = "备份新增 \(result.added) 条，更新 \(result.updated) 条，未保留 \(result.notRetained) 条"
+        if result.notRetained > 0 { summary += "（重复、过期或超限）" }
+        if result.skipped > 0 { summary += "，另跳过 \(result.skipped) 条无效或标识冲突的记录" }
+        return summary + "。"
+    }
+    func mergeHistory(_ imported: [ClipEntry],
+                      save: ([ClipEntry]) throws -> Void = { try Storage.save($0, "clipboard.json") },
+                      confirm: (HistoryMerge, Bool) -> Bool) throws -> HistoryMerge? {
+        var result = policy.merging(imported, into: entries)
+        var changed = false
+        while result.removed > 0 {
+            let snapshot = entries, previousRules = rules
+            let accepted = confirm(result, changed)
+            // A modal alert can delay the normal pasteboard polling timer.
+            if started && enabled && changeCount != pasteboard.changeCount {
+                poll(source: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+            }
+            guard accepted else { return nil }
+            let current = policy.merging(imported, into: entries)
+            if entries == snapshot && rules == previousRules && current == result { break }
+            result = current
+            changed = true
+        }
+        guard result.entries != entries else { return result }
+        do { try saveQueue.sync { try save(result.entries) } }
+        catch {
+            guard historyOnDiskMatches(result.entries) else { throw error }
+            entries = result.entries
+            scheduleExpiration()
+            throw UserFacingError("导入已写入，但后续操作失败。\(error.localizedDescription)")
+        }
+        entries = result.entries
+        scheduleExpiration()
+        return result
     }
 }

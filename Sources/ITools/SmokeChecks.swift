@@ -4,19 +4,135 @@ import SwiftUI
 import IToolsCore
 
 enum SmokeChecks {
+    private static func verifyUtilitiesNavigation() throws {
+        let model = AppModel()
+        guard ToolPage.utilities.shortcutID == "page.窗口与效率", ToolPage.utilities.title == "分屏与效率",
+              ToolPage.utilities.overviewTitle == "分屏", ToolPage.utilities.overviewAction == .splitScreen else {
+            throw UserFacingError("Smoke: utilities navigation changed existing window action or shortcut")
+        }
+        let host = NSHostingView(rootView: RootView(model: model))
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 970, height: 680), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderFront(nil)
+        defer { window.close() }
+        func scrolls(_ view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView { return [scroll] }
+            return view.subviews.flatMap(scrolls)
+        }
+        model.performCommand("page.窗口与效率")
+        guard model.page == .utilities, RootView.utilityLinks.map(\.id) == ["utility.note", "utility.link", "utility.qr"] else {
+            throw UserFacingError("Smoke: utility shortcuts or header links missing")
+        }
+        for link in RootView.utilityLinks {
+            host.layoutSubtreeIfNeeded()
+            model.performCommand(link.id)
+            guard model.utilityAnchor == link.id else { throw UserFacingError("Smoke: incorrect utility anchor") }
+            let limit = Date().addingTimeInterval(2)
+            while !model.utilityAnchor.isEmpty && Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+            host.layoutSubtreeIfNeeded()
+            guard model.utilityAnchor.isEmpty, let scroll = scrolls(host).first,
+                  scroll.documentVisibleRect.minY > 0 else { throw UserFacingError("Smoke: utility did not scroll to " + link.id) }
+            scroll.contentView.scroll(to: .zero)
+        }
+        print("PASS: old page shortcut, overview split action and three utility header links at minimum width")
+    }
+
+    private static func verifyExternalImage(_ directory: URL) throws {
+        let file = directory.appendingPathComponent("local-\(UUID()).png")
+        let image = try RegionCaptureSmokeChecks.syntheticImage(width: 420, height: 300)
+        try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let disabled = AppModel(captureEnabled: false)
+        let draft = disabled.capture.document
+        draft.image = NSImage(cgImage: image, size: .zero)
+        var attempts = 0
+        disabled.openExternalImage(file, offerSettings: { attempts += 1; return false }, decide: { .discard })
+        guard attempts == 1, disabled.page == .overview, disabled.capture.document === draft,
+              disabled.capture.hasUnsavedChanges else { throw UserFacingError("Smoke: cancelled module prompt changed draft or page") }
+        disabled.openExternalImage(file, offerSettings: { true }, decide: { .discard })
+        guard disabled.page == .settings, disabled.requestedSettingsTopic == .modules,
+              disabled.capture.document === draft else { throw UserFacingError("Smoke: missing module settings or draft") }
+        let enabled = AppModel(captureEnabled: true)
+        enabled.openExternalImage(file, offerSettings: { attempts += 1; return false })
+        let opened = enabled.capture.document
+        guard attempts == 1, enabled.page == .capture, opened.image != nil, !enabled.capture.hasUnsavedChanges else {
+            throw UserFacingError("Smoke: local image not opened in enabled module")
+        }
+        opened.image = NSImage(cgImage: image, size: .zero)
+        enabled.openExternalImage(file, decide: { attempts += 1; return .cancel })
+        guard attempts == 2, enabled.capture.document === opened, enabled.capture.hasUnsavedChanges else {
+            throw UserFacingError("Smoke: external image bypassed draft protection")
+        }
+        print("PASS: disabled local file open offers module settings before editing, cancellation keeps draft; enabled local image respects replacement decisions")
+    }
+
+    private static func verifyFinderConfirmation(_ directory: URL) throws {
+        let service = FileService()
+        let a = directory.appendingPathComponent("A-\(UUID()).txt")
+        let b = directory.appendingPathComponent("B-\(UUID()).txt")
+        try Data("fixture".utf8).write(to: b)
+        defer { try? FileManager.default.removeItem(at: b) }
+        func stage(_ action: String, _ file: URL) throws {
+            var request = URLComponents(string: "itools://finder")!
+            request.queryItems = [.init(name: "action", value: action), .init(name: "path", value: file.path)]
+            service.receive(request.url!)
+            guard service.pendingFinderAction == action, service.pendingActionPrompt != nil,
+                  service.selection == [file.standardizedFileURL] else { throw UserFacingError("Smoke: Finder request mismatch") }
+        }
+        try stage("copy-path", a)
+        service.selection = [b]
+        guard service.pendingFinderAction == nil, service.pendingActionPrompt == nil, service.result.isEmpty else {
+            throw UserFacingError("Smoke: stale Finder action after manual selection")
+        }
+        try stage("copy-path", a)
+        try stage("hash", b)
+        service.executePending()
+        let end = Date().addingTimeInterval(5)
+        while service.working && Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        let hash = try FileOperations.sha256(b)
+        guard !service.working, service.pendingActionPrompt == nil,
+              service.result == b.lastPathComponent + "\n" + hash else { throw UserFacingError("Smoke: latest Finder request not executed") }
+        print("PASS: switching selection clears Finder action and prompt, consecutive requests confirm only B and compute its hash")
+    }
+
     // Default checks use synthetic content and do not capture the desktop or touch the general pasteboard.
     // The optional fixture check captures the dedicated synthetic window for live verification.
     static func run(model: AppModel, destination: URL) throws {
+        try verifyFinderConfirmation(destination)
+        try PermissionFlowSmokeChecks.run(destination: destination)
+        try MainActor.assumeIsolated { try AppUpdateWindow.verifyReleasePreview(destination: destination) }
+        try ClipboardPersistenceSmokeChecks.run()
+        try MenuBarRenderingSmokeChecks.verifySampling(destination: destination)
+        try MonitorReadingSmokeChecks.run(destination: destination)
+        try MenuBarRenderingSmokeChecks.verifyMetricReordering(destination: destination)
+        try SnippetSessionSmokeChecks.run()
+        try ClipboardScopeSmokeChecks.run(shortcuts: model.shortcuts, destination: destination)
+        try ClipboardAttachmentSmokeChecks.run(shortcuts: model.shortcuts, destination: destination)
         if ProcessInfo.processInfo.arguments.contains("--scroll-fixture-check") { try ScrollingCaptureSmokeChecks.runLiveFixture(model: model) }
         try CaptureRegionSmokeChecks.run(destination: destination)
         try ScrollingCaptureSmokeChecks.run(destination: destination)
         try AnnotationInteractionSmokeChecks.run(destination: destination)
+        try verifyExternalImage(destination)
         try RegionCaptureSmokeChecks.run(destination: destination)
+        try RegionCaptureKeyboardSmokeChecks.run()
         try HistoryPreviewSmokeChecks.run(destination: destination)
+        try ClipboardSelectedImageSmokeChecks.run()
         try RecordingSmokeChecks.run(destination: destination)
+        try RecordingRecoverySmokeChecks.run(destination: destination)
         try WindowLayoutSmokeChecks.run()
+        try verifyUtilitiesNavigation()
+        try MonitorLifecycleSmokeChecks.run()
         try ClipboardQueueSmokeChecks.run(model: model, destination: destination)
         try ClipboardSafetySmokeChecks.run()
+        try ClipboardNavigationSmokeChecks.run()
+        try NativeFileSmokeChecks.verifyDeletion()
+        try NativeFileSmokeChecks.verifyScanScope(destination)
+        try NativeFileSmokeChecks.run(destination: destination)
+        try FavoriteFolderSmokeChecks.run()
+        try ArchiveRemovalSmokeChecks.run()
         let qrText = "https://example.com/测试?message=你好"
         let qr = try QRCodeRenderer.image(text: qrText)
         let barcode = VNDetectBarcodesRequest(); barcode.symbologies = [.qr]
@@ -286,6 +402,5 @@ enum SmokeChecks {
         model.files.selection = prior; model.files.result = ""
         print("PASS: all Finder routes staged, unknown routes rejected, extension attribute, custom icon/reset, Finder alias, bundled ZIP/7z encryption")
         print("PASS: pixel resolution, opaque redaction, offline OCR, crop dimensions, Finder request staging")
-        try NativeFileSmokeChecks.run(destination: destination)
     }
 }

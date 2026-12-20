@@ -69,11 +69,11 @@ struct OverviewView: View {
                         Spacer(minLength: 0)
                         ShortcutBadge(keys: keys)
                     }
-                    Text(page.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text(page.overviewTitle).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 }.padding(15).frame(maxWidth: .infinity, alignment: .leading).instrumentSurface(tint: color)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).help(detail ?? command.detail)
-                .accessibilityLabel(page.title).accessibilityValue(keys)
+                .accessibilityLabel(page.overviewTitle).accessibilityValue(keys)
         }
     }
 }
@@ -87,9 +87,9 @@ private struct OverviewStatus: View {
                 Label("系统状态", systemImage: "waveform.path.ecg").font(.system(size: 13, weight: .medium))
                 Spacer()
                 if monitor.enabled {
-                    Text("CPU  " + MetricFormatting.percent(monitor.snapshot.cpu))
-                    Text("内存  " + MetricFormatting.percent(monitor.snapshot.memoryAvailable ? monitor.snapshot.memoryPercent : nil))
-                    Text("可用磁盘  " + (monitor.snapshot.diskTotal > 0 ? bytes(monitor.snapshot.diskFree) : "—"))
+                    Text("CPU  " + monitor.snapshot.cpuReading)
+                    Text("内存  " + monitor.snapshot.memoryReading)
+                    Text("可用磁盘  " + monitor.snapshot.diskFreeReading)
                 } else { Text("监控已暂停") }
                 Image(systemName: "chevron.right")
             }.font(.system(size: 12)).monospacedDigit().padding(15).instrumentSurface(radius: 13).contentShape(Rectangle())

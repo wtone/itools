@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CryptoKit
 
 public enum FileOperationError: LocalizedError {
@@ -12,6 +13,38 @@ public enum FileOperationError: LocalizedError {
         }
     }
 }
+public struct RenameRollbackError: LocalizedError {
+    public struct Item {
+        public let original: URL
+        fileprivate let temporary: URL
+        fileprivate let destination: URL
+        fileprivate let identity: stat
+
+        fileprivate func matches(_ url: URL) -> Bool {
+            var info = stat()
+            return lstat(url.path, &info) == 0 && info.st_dev == identity.st_dev && info.st_ino == identity.st_ino &&
+                info.st_birthtimespec.tv_sec == identity.st_birthtimespec.tv_sec &&
+                info.st_birthtimespec.tv_nsec == identity.st_birthtimespec.tv_nsec
+        }
+        public var current: URL? { [original, temporary, destination].first(where: matches) }
+
+        fileprivate func move(from source: URL, to target: URL) throws {
+            guard matches(source) else { throw FileTaskError("项目已变化或无法访问。\n" + source.path) }
+            guard renamex_np(source.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
+                if errno == EEXIST { throw FileOperationError.conflict(target.lastPathComponent) }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+    }
+
+    public let cause: String
+    public let unrestored: [Item]
+    public var errorDescription: String? {
+        let lines = unrestored.map { $0.original.path + " → " + ($0.current?.path ?? "当前位置无法确认") }
+        return "重命名失败，\(unrestored.count) 项未能恢复原名。\n" + cause + "\n" + lines.joined(separator: "\n")
+    }
+}
+
 public enum FileOperations {
     public static func validateName(_ name: String) throws {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -79,29 +112,39 @@ public enum FileOperations {
                 (!sources.contains(path) && AdvancedFiles.exists(destination)))
         }
     }
-    public static func executeRename(_ plan: [(URL, URL)]) throws {
-        let fm = FileManager.default
+    public static func executeRename(_ plan: [(URL, URL)], beforeCommit: (URL, URL) throws -> Void = { _, _ in }) throws {
         if let index = renameConflicts(plan).first {
             let destination = plan[index].1
             guard AdvancedFiles.exists(destination) else { throw FileOperationError.invalidSelection }
             throw FileOperationError.conflict(destination.lastPathComponent)
         }
         let changes = plan.filter { $0.0 != $0.1 }
-        var staged: [(original: URL, temporary: URL, destination: URL)] = []
-        var completed: [(original: URL, temporary: URL, destination: URL)] = []
+        var staged: [RenameRollbackError.Item] = []
+        var completed = 0
         do {
             for (source, destination) in changes {
                 let temp = source.deletingLastPathComponent().appendingPathComponent(".itools-rename-" + UUID().uuidString)
-                try fm.moveItem(at: source, to: temp)
-                staged.append((source, temp, destination))
+                var identity = stat()
+                guard lstat(source.path, &identity) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                let item = RenameRollbackError.Item(original: source, temporary: temp, destination: destination, identity: identity)
+                try item.move(from: source, to: temp)
+                staged.append(item)
             }
             for item in staged {
-                try fm.moveItem(at: item.temporary, to: item.destination)
-                completed.append(item)
+                try beforeCommit(item.temporary, item.destination)
+                try item.move(from: item.temporary, to: item.destination)
+                completed += 1
             }
         } catch {
-            for item in completed.reversed() { try? fm.moveItem(at: item.destination, to: item.temporary) }
-            for item in staged.reversed() { try? fm.moveItem(at: item.temporary, to: item.original) }
+            for item in staged.prefix(completed).reversed() {
+                try? item.move(from: item.destination, to: item.temporary)
+            }
+            for item in staged.reversed() {
+                try? item.move(from: item.temporary, to: item.original)
+            }
+            // Verify the final paths, including any files replaced by another process during rollback.
+            let unrestored = staged.filter { !$0.matches($0.original) }
+            if !unrestored.isEmpty { throw RenameRollbackError(cause: error.localizedDescription, unrestored: unrestored) }
             throw error
         }
     }
