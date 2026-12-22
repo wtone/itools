@@ -52,6 +52,7 @@ enum ToolPage: String, CaseIterable, Identifiable {
 }
 final class AppModel: ObservableObject {
     @Published var page: ToolPage = .overview
+    @Published private(set) var clipboardHistoryHidden = false
     @Published var practicingPin = ProcessInfo.processInfo.arguments.contains("--smoke-test") ||
         !UserDefaults.standard.bool(forKey: "overview.pinLessonCompleted")
     @Published var captureEnabled = true { didSet { UserDefaults.standard.set(captureEnabled, forKey: "capture.enabled") } }
@@ -105,8 +106,14 @@ final class AppModel: ObservableObject {
         filesEnabled = UserDefaults.standard.object(forKey: "files.enabled") as? Bool ?? true
         capture.onShow = { [weak self] in self?.navigate(.capture) }
     }
+    func selectPage(_ target: ToolPage, onHover: Bool = false) {
+        guard !onHover || page != target else { return }
+        let hideHistory = onHover && target == .clipboard && !clipboard.showingSnippets
+        if clipboardHistoryHidden != hideHistory { clipboardHistoryHidden = hideHistory }
+        if page != target { page = target }
+    }
     func navigate(_ page: ToolPage) {
-        self.page = page; showWindow?()
+        selectPage(page); showWindow?()
     }
     func showHistoryRules() {
         requestedSettingsTopic = .history

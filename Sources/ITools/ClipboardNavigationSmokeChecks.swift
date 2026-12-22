@@ -12,10 +12,27 @@ enum ClipboardNavigationSmokeChecks {
         service.entries = [client, picture]
         service.snippets = []
         service.showingSnippets = false
-        model.navigateOnHover(.clipboard)
-        guard model.page == .overview else { throw UserFacingError("Smoke: sidebar hover exposed history") }
-        model.navigateOnHover(.settings)
+        model.selectPage(.recording, onHover: true)
+        model.selectPage(.clipboard, onHover: true)
+        guard model.page == .clipboard, model.clipboardHistoryHidden else {
+            throw UserFacingError("Smoke: hovering clipboard left the recording page visible or exposed history")
+        }
+        model.selectPage(.clipboard)
+        guard !model.clipboardHistoryHidden else { throw UserFacingError("Smoke: sidebar click did not reveal history") }
+        model.selectPage(.settings, onHover: true)
         guard model.page == .settings else { throw UserFacingError("Smoke: ordinary sidebar hover disabled") }
+        model.selectPage(.clipboard, onHover: true)
+        guard model.clipboardHistoryHidden else { throw UserFacingError("Smoke: returning hover exposed history") }
+        model.performCommand(ToolPage.clipboard.shortcutID)
+        guard model.page == .clipboard, !model.clipboardHistoryHidden else {
+            throw UserFacingError("Smoke: clipboard shortcut did not reveal history")
+        }
+        model.selectPage(.recording, onHover: true)
+        service.showingSnippets = true
+        model.selectPage(.clipboard, onHover: true)
+        guard model.page == .clipboard, !model.clipboardHistoryHidden, service.showingSnippets else {
+            throw UserFacingError("Smoke: sidebar hover blocked the snippets tab")
+        }
         service.snippetDraft.body = "回复草稿"
         service.filter = "模拟客户"
         var visits = [Bool]()

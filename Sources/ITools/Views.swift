@@ -128,6 +128,16 @@ struct RootView: View {
                                               editShortcuts: { model.showShortcutSettings?(.recording) })
                             }
                             else { DisabledView(title: "录制模块已关闭") }
+                        case .clipboard where model.clipboardHistoryHidden:
+                            HStack(spacing: 12) {
+                                InstrumentIcon(name: "eye.slash", color: InterfaceStyle.color(for: .clipboard))
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("剪贴板历史已隐藏").font(.headline)
+                                    Text("点击左侧「剪贴板」或按 ⌘4 即可查看。").font(.callout).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Button("查看历史") { model.selectPage(.clipboard) }.buttonStyle(.borderedProminent)
+                            }.padding(18).instrumentSurface()
                         case .clipboard: ClipboardPage(service: model.clipboard, shortcuts: model.shortcuts, showPanel: { model.showClipboard?(false) }, showRules: model.showHistoryRules)
                         case .files:
                             if model.filesEnabled { FilesPage(service: model.files, menuPreferences: model.finderMenu) }
@@ -145,13 +155,6 @@ struct RootView: View {
                 }
             }
         }
-    }
-}
-
-extension AppModel {
-    func navigateOnHover(_ target: ToolPage) {
-        guard target != page, target != .clipboard || clipboard.showingSnippets else { return }
-        page = target
     }
 }
 
@@ -173,8 +176,7 @@ private struct MainSidebar: View {
 
     private func select(_ page: ToolPage) {
         pendingPage = nil
-        guard model.page != page else { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { model.page = page }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { model.selectPage(page) }
     }
 
     @MainActor private func commitHover() async {
@@ -188,8 +190,8 @@ private struct MainSidebar: View {
             guard hoverWindow === window else { pendingPage = nil; return }
             if abs(window.mouseLocationOutsideOfEventStream.y - start) < 6 { break }
         }
-        model.navigateOnHover(page)
-        if model.page == page { pendingPage = nil }
+        model.selectPage(page, onHover: true)
+        pendingPage = nil
     }
 
     var body: some View {
